@@ -65,6 +65,24 @@ class SettingsStore(context: Context) {
         edit { it.copy(keysSet = loadKeys()) }
     }
 
+    /**
+     * Keys supplied at build time (GitHub secrets). Each is stored once, encrypted like a typed key,
+     * and never re-added after the user removes it.
+     */
+    fun applySeedKeys(seeds: Map<String, String>) {
+        var changed = false
+        seeds.forEach { (providerId, key) ->
+            val flag = "seeded_$providerId"
+            if (key.isBlank() || prefs.getBoolean(flag, false)) return@forEach
+            if (!vault.has(providerId)) {
+                vault.put(providerId, key.trim())
+                changed = true
+            }
+            prefs.edit().putBoolean(flag, true).apply()
+        }
+        if (changed) edit { it.copy(keysSet = loadKeys()) }
+    }
+
     fun setBaseUrl(providerId: String, url: String) =
         edit { it.copy(baseUrls = it.baseUrls + (providerId to url.trim())) }
 

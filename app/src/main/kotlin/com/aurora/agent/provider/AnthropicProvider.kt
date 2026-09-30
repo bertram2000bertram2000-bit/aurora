@@ -39,7 +39,8 @@ class AnthropicProvider(
 
     private fun cacheControl(): JSONObject {
         val cc = JSONObject().put("type", "ephemeral")
-        if (settings.cacheLongTtl) cc.put("ttl", "1h")
+        // The 1-hour lifetime is a Claude feature; Anthropic-compatible APIs of other models may reject it.
+        if (settings.cacheLongTtl && model.id.lowercase().contains("claude")) cc.put("ttl", "1h")
         return cc
     }
 

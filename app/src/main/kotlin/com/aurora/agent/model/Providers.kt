@@ -6,8 +6,11 @@ enum class Modality(val label: String) {
     TEXT("Text"), IMAGE("Image"), PDF("PDF"), AUDIO("Audio"), VIDEO("Video")
 }
 
-/** Wire format a provider speaks. */
-enum class ApiFormat { OPENAI, ANTHROPIC, MOCK }
+/**
+ * Wire format of a request. OPENAI is Chat Completions, RESPONSES is OpenAI's Responses API,
+ * GOOGLE is Gemini's native generateContent. Gateways like OpenCode mix them per model.
+ */
+enum class ApiFormat { OPENAI, ANTHROPIC, RESPONSES, GOOGLE, MOCK }
 
 /** How a model's reasoning is requested. Anthropic reports this per model; others stream it when present. */
 enum class ThinkingMode { NONE, BUDGET, ADAPTIVE, UNKNOWN }
@@ -46,8 +49,16 @@ object Providers {
             "https://generativelanguage.googleapis.com/v1beta/openai", ApiFormat.OPENAI, "aistudio.google.com/apikey",
         ),
         ProviderPreset(
-            "opencode", "OpenCode Zen", "OpenCode's model gateway",
-            "https://opencode.ai/zen/v1", ApiFormat.OPENAI, "opencode.ai/zen",
+            "opencode", "OpenCode Zen", "OpenCode's pay-as-you-go model gateway",
+            "https://opencode.ai/zen/v1", ApiFormat.OPENAI, "opencode.ai/auth",
+        ),
+        ProviderPreset(
+            "opencode-go", "OpenCode Go", "OpenCode's subscription plan with open models",
+            "https://opencode.ai/zen/go/v1", ApiFormat.OPENAI, "opencode.ai/auth",
+        ),
+        ProviderPreset(
+            "cline", "Cline", "Cline's API: Claude, GPT, Gemini and more with one key",
+            "https://api.cline.bot/api/v1", ApiFormat.OPENAI, "app.cline.bot",
         ),
         ProviderPreset(
             "custom", "Custom", "Any OpenAI-compatible server: Groq, DeepSeek, LM Studio, Ollama…",
@@ -60,9 +71,22 @@ object Providers {
     fun byId(id: String): ProviderPreset? = withDemo.firstOrNull { it.id == id }
 }
 
-/** OpenCode Zen serves Claude models through the Anthropic messages format; everything else is OpenAI-style. */
-fun apiFormatFor(preset: ProviderPreset, modelId: String): ApiFormat =
-    if (preset.id == "opencode" && modelId.lowercase().startsWith("claude")) ApiFormat.ANTHROPIC else preset.format
+/**
+ * Format for one model. Models carry their own format when the catalog says so (OpenCode's gateways
+ * route Claude/MiniMax/Qwen to the Anthropic API, GPT/Grok to the Responses API, Gemini to Google's).
+ * Without catalog data, the model name decides for OpenCode, and the provider's format otherwise.
+ */
+fun apiFormatFor(preset: ProviderPreset, model: ModelInfo): ApiFormat {
+    model.apiFormat?.let { return it }
+    if (preset.id != "opencode" && preset.id != "opencode-go") return preset.format
+    val id = model.id.lowercase()
+    return when {
+        id.startsWith("claude") || id.startsWith("minimax") || id.startsWith("qwen") -> ApiFormat.ANTHROPIC
+        id.startsWith("gpt") || id.startsWith("grok") || id.startsWith("muse") -> ApiFormat.RESPONSES
+        id.startsWith("gemini") -> ApiFormat.GOOGLE
+        else -> ApiFormat.OPENAI
+    }
+}
 
 /**
  * A model as reported by its provider. Null means the provider didn't say,
@@ -86,6 +110,8 @@ data class ModelInfo(
     val thinking: ThinkingMode = ThinkingMode.UNKNOWN,
     /** Where metadata the provider didn't report came from, if anywhere. */
     val metaSource: String? = null,
+    /** Per-model wire format, when it differs from the provider's (see [apiFormatFor]). */
+    val apiFormat: ApiFormat? = null,
 ) {
     /** "anthropic" for "anthropic/claude-x", null for ids without a vendor prefix. */
     val vendor: String? get() = id.substringBefore('/', "").ifBlank { null }

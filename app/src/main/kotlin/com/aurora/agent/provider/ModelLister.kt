@@ -40,9 +40,15 @@ object ModelLister {
         val models = when (preset.format) {
             ApiFormat.ANTHROPIC -> enrich(listAnthropic(preset, base, apiKey), withPrices = true)
             else -> {
-                val raw = listOpenAi(preset, base, apiKey)
+                val raw = if (preset.id == "cline") listCline(base, apiKey) else listOpenAi(preset, base, apiKey)
                 if (preset.id == "openrouter") {
                     raw
+                } else if (preset.id == "cline") {
+                    enrich(raw, withPrices = true)
+                } else if (preset.id == "opencode" || preset.id == "opencode-go") {
+                    val chat = raw.filterNot { NON_CHAT.containsMatchIn(it.id) }
+                    // Their own prices and per-model API formats come from models.dev, which OpenCode itself uses.
+                    enrich(withModelsDev(chat, preset.id), withPrices = false)
                 } else {
                     val chat = raw.filterNot { NON_CHAT.containsMatchIn(it.id) }
                     // OpenCode and custom servers set their own prices, so only capabilities are borrowed.
@@ -71,6 +77,19 @@ object ModelLister {
         return out
             .sortedWith(compareByDescending<Pair<ModelInfo, Long>> { it.second }.thenBy { it.first.name.lowercase() })
             .map { it.first }
+    }
+
+    /**
+     * Cline's model ids match OpenRouter's. If its /models endpoint isn't available, the public
+     * OpenRouter catalog stands in, which lists the same ids with full metadata.
+     */
+    private suspend fun listCline(base: String, apiKey: String?): List<ModelInfo> = try {
+        listOpenAi(ProviderPreset("cline", "Cline", "", base, ApiFormat.OPENAI, ""), base, apiKey)
+    } catch (e: ApiException) {
+        if (e.code == 401 || e.code == 403) throw e
+        catalog().values.map { it.copy(providerId = "cline", metaSource = "OpenRouter catalog") }
+            .sortedBy { it.name.lowercase() }
+            .ifEmpty { throw e }
     }
 
     /** Reads the rich fields OpenRouter returns; plain servers just leave them null. */
@@ -106,7 +125,7 @@ object ModelLister {
         when (a.optString(i).lowercase()) {
             "text" -> Modality.TEXT
             "image" -> Modality.IMAGE
-            "file" -> Modality.PDF
+            "file", "pdf" -> Modality.PDF
             "audio" -> Modality.AUDIO
             "video" -> Modality.VIDEO
             else -> null
@@ -176,6 +195,61 @@ object ModelLister {
         return thinkingCap.toString().contains("\"adaptive\"")
     }
 
+    // ---------------------------------------------------------------- models.dev (OpenCode gateways)
+
+    private const val MODELS_DEV = "https://models.dev/api.json"
+
+    @Volatile private var modelsDevCache: JSONObject? = null
+
+    private suspend fun modelsDevProvider(key: String): JSONObject? {
+        val root = modelsDevCache ?: try {
+            Http.getJson(MODELS_DEV, emptyMap()).also { modelsDevCache = it }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return null
+        }
+        return root.optJSONObject(key)?.optJSONObject("models")
+    }
+
+    /**
+     * Adds what the gateway's /models list leaves out: its own prices (including cache rates),
+     * context and output limits, input types, and which API format each model is served through.
+     */
+    private suspend fun withModelsDev(models: List<ModelInfo>, providerKey: String): List<ModelInfo> {
+        val catalog = modelsDevProvider(providerKey) ?: return models
+        return models.map { m ->
+            val md = catalog.optJSONObject(m.id) ?: return@map m
+            val cost = md.optJSONObject("cost")
+            val limit = md.optJSONObject("limit")
+            val inputs = md.optJSONObject("modalities")?.optJSONArray("input")?.let { modalitySet(it) }
+            val outputs = md.optJSONObject("modalities")?.optJSONArray("output")?.let { modalitySet(it) }
+            val prov = md.optJSONObject("provider")
+            val format = when (prov?.str("npm")) {
+                "@ai-sdk/anthropic" -> ApiFormat.ANTHROPIC
+                "@ai-sdk/google" -> ApiFormat.GOOGLE
+                "@ai-sdk/openai" -> if (prov.str("shape") == "completions") ApiFormat.OPENAI else ApiFormat.RESPONSES
+                null -> ApiFormat.OPENAI
+                else -> ApiFormat.OPENAI
+            }
+            fun price(key: String): Double? = cost?.let { c -> if (c.has(key) && !c.isNull(key)) c.optDouble(key, 0.0) else null }
+            m.copy(
+                name = if (m.name == m.id) md.str("name") ?: m.name else m.name,
+                contextTokens = m.contextTokens ?: limit?.optInt("context", 0)?.takeIf { it > 0 },
+                maxOutputTokens = m.maxOutputTokens ?: limit?.optInt("output", 0)?.takeIf { it > 0 },
+                inputs = m.inputs ?: inputs,
+                outputs = m.outputs ?: outputs,
+                inputPerM = m.inputPerM ?: price("input"),
+                outputPerM = m.outputPerM ?: price("output"),
+                cacheReadPerM = m.cacheReadPerM ?: price("cache_read"),
+                cacheWritePerM = m.cacheWritePerM ?: price("cache_write"),
+                reasoning = m.reasoning ?: if (md.has("reasoning")) md.optBoolean("reasoning", false) else null,
+                metaSource = "models.dev",
+                apiFormat = format,
+            )
+        }
+    }
+
     // ---------------------------------------------------------------- metadata enrichment
 
     /** Matches ids across providers: "claude-sonnet-5-5" and "anthropic/claude-sonnet-5.5" both become "claudesonnet55". */
@@ -222,7 +296,7 @@ object ModelLister {
                 cacheReadPerM = m.cacheReadPerM ?: if (withPrices) c.cacheReadPerM else null,
                 cacheWritePerM = m.cacheWritePerM ?: if (withPrices) c.cacheWritePerM else null,
                 reasoning = m.reasoning ?: c.reasoning,
-                metaSource = "OpenRouter catalog",
+                metaSource = m.metaSource ?: "OpenRouter catalog",
             )
         }
     }

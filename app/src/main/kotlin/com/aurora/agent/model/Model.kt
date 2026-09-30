@@ -56,6 +56,8 @@ data class ToolBlock(
     /** Set when the change can be reverted from the card. */
     val undoId: String? = null,
     val undone: Boolean = false,
+    /** Gemini thought signature, which must be sent back with the call. */
+    val signature: String? = null,
 ) : Block
 
 /** A request that failed: bad key, network error, rejected file. Shown as a red card. */
@@ -125,7 +127,7 @@ sealed interface ModelEvent {
     data class RedactedThinking(val data: String) : ModelEvent
     data class ReasoningDetails(val json: String) : ModelEvent
     data class Text(val delta: String) : ModelEvent
-    data class ToolCall(val id: String, val name: String, val args: String) : ModelEvent
+    data class ToolCall(val id: String, val name: String, val args: String, val signature: String? = null) : ModelEvent
     data class Usage(val usage: com.aurora.agent.model.Usage) : ModelEvent
 }
 

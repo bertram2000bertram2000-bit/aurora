@@ -106,6 +106,7 @@ internal object ChatCodec {
                     .put("undone", b.undone)
                 b.durationMs?.let { o.put("dur", it) }
                 b.undoId?.let { o.put("undo", it) }
+                b.signature?.let { o.put("sig", it) }
                 val diff = JSONArray()
                 b.diff.forEach { d -> diff.put(JSONArray().put(d.kind.name).put(d.text)) }
                 o.put("diff", diff)
@@ -151,6 +152,7 @@ internal object ChatCodec {
                     durationMs = if (o.has("dur")) o.getLong("dur") else null,
                     undoId = if (o.has("undo")) o.getString("undo") else null,
                     undone = o.optBoolean("undone", false),
+                    signature = if (o.has("sig")) o.getString("sig") else null,
                 )
             }
             else -> null

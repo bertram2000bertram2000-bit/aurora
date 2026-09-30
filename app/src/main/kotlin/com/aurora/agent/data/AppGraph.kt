@@ -1,6 +1,7 @@
 package com.aurora.agent.data
 
 import android.content.Context
+import com.aurora.agent.BuildConfig
 
 /** Process-wide singletons shared by all screens. */
 object AppGraph {
@@ -19,7 +20,17 @@ object AppGraph {
 
     fun store(context: Context): SettingsStore =
         storeRef ?: synchronized(this) {
-            storeRef ?: SettingsStore(context.applicationContext).also { storeRef = it }
+            storeRef ?: SettingsStore(context.applicationContext).also {
+                it.applySeedKeys(
+                    mapOf(
+                        "openrouter" to BuildConfig.SEED_OPENROUTER,
+                        "opencode" to BuildConfig.SEED_OPENCODE,
+                        "opencode-go" to BuildConfig.SEED_OPENCODE,
+                        "cline" to BuildConfig.SEED_CLINE,
+                    ),
+                )
+                storeRef = it
+            }
         }
 
     fun models(context: Context): ModelRepository =

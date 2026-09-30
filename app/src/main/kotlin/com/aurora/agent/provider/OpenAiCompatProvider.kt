@@ -44,8 +44,11 @@ class OpenAiCompatProvider(
      * OpenAI, Gemini, DeepSeek and most others cache identical prompt prefixes automatically.
      * Claude and Gemini models behind OpenRouter need explicit cache_control breakpoints.
      */
+    /** OpenRouter and Cline share the same request extensions (reasoning, cache_control, usage cost). */
+    private val openRouterLike: Boolean = preset.id == "openrouter" || preset.id == "cline"
+
     private val explicitCache: Boolean =
-        preset.id == "openrouter" && (model.id.startsWith("anthropic/") || model.id.startsWith("google/"))
+        openRouterLike && (model.id.startsWith("anthropic/") || model.id.startsWith("google/"))
 
     private fun cacheControl(): JSONObject {
         val cc = JSONObject().put("type", "ephemeral")
@@ -82,7 +85,7 @@ class OpenAiCompatProvider(
             .put("model", model.id)
             .put("stream", true)
             .put("messages", messages)
-        if (preset.id == "openai" || preset.id == "openrouter" || preset.id == "google") {
+        if (preset.id == "openai" || openRouterLike || preset.id == "google") {
             body.put("stream_options", JSONObject().put("include_usage", true))
         }
         // Routes requests of the same chat to the same cache shard, which raises OpenAI's hit rate.
@@ -99,13 +102,13 @@ class OpenAiCompatProvider(
             }
             body.put("tools", arr)
         }
-        if (preset.id == "openrouter" && !settings.showThinking) {
+        if (openRouterLike && !settings.showThinking) {
             body.put("reasoning", JSONObject().put("exclude", true))
         }
 
         val headers = HashMap<String, String>()
         if (!apiKey.isNullOrBlank()) headers["Authorization"] = "Bearer $apiKey"
-        if (preset.id == "openrouter") headers["X-Title"] = "Aurora"
+        if (openRouterLike) headers["X-Title"] = "Aurora"
 
         val pending = TreeMap<Int, PendingCall>()
         val details = TreeMap<Int, JSONObject>()
@@ -208,7 +211,7 @@ class OpenAiCompatProvider(
             )
         }
         o.put("tool_calls", calls)
-        if (preset.id == "openrouter") {
+        if (openRouterLike) {
             e.reasoningDetails?.let { raw -> runCatching { JSONArray(raw) }.getOrNull()?.let { o.put("reasoning_details", it) } }
         }
         return o

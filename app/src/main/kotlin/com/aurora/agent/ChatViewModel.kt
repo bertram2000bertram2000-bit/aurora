@@ -667,6 +667,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 batch = batch,
                 summary = runtime.runningSummary(call),
                 startedAt = now(),
+                signature = call.signature,
             )
         }
 

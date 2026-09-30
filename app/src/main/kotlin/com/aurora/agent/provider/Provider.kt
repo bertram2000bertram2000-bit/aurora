@@ -36,9 +36,11 @@ object ProviderFactory {
         val base = settings.baseUrl(preset).trim().trimEnd('/')
         if (base.isEmpty()) throw ApiException(null, "Set a base URL for ${preset.name} in Settings.")
         val encoder = AttachmentEncoder(context.applicationContext)
-        return when (apiFormatFor(preset, model.id)) {
+        return when (apiFormatFor(preset, model)) {
             ApiFormat.ANTHROPIC -> AnthropicProvider(preset, base, key, model, settings, encoder)
-            else -> OpenAiCompatProvider(preset, base, key, model, settings, encoder)
+            ApiFormat.RESPONSES -> ResponsesProvider(preset, base, key, model, settings, encoder)
+            ApiFormat.GOOGLE -> GeminiProvider(base, key, model, settings, encoder)
+            ApiFormat.OPENAI, ApiFormat.MOCK -> OpenAiCompatProvider(preset, base, key, model, settings, encoder)
         }
     }
 }

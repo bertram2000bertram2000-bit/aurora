@@ -1,5 +1,6 @@
 package com.aurora.agent.data
 
+import com.aurora.agent.model.ApiFormat
 import com.aurora.agent.model.Modality
 import com.aurora.agent.model.ModelInfo
 import com.aurora.agent.model.ThinkingMode
@@ -22,6 +23,7 @@ internal fun ModelInfo.toJson(): JSONObject {
     reasoning?.let { o.put("reasoning", it) }
     o.put("thinking", thinking.name)
     metaSource?.let { o.put("meta", it) }
+    apiFormat?.let { o.put("fmt", it.name) }
     return o
 }
 
@@ -42,6 +44,7 @@ internal fun modelFromJson(o: JSONObject): ModelInfo {
         reasoning = if (o.has("reasoning")) o.getBoolean("reasoning") else null,
         thinking = runCatching { ThinkingMode.valueOf(o.optString("thinking")) }.getOrDefault(ThinkingMode.UNKNOWN),
         metaSource = if (o.has("meta")) o.getString("meta") else null,
+        apiFormat = if (o.has("fmt")) runCatching { ApiFormat.valueOf(o.getString("fmt")) }.getOrNull() else null,
     )
 }
 

@@ -39,6 +39,10 @@ jobs:
         run: "(yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses > /dev/null) || true"
 
       - name: Build release APK
+        env:
+          AURORA_SEED_OPENROUTER: ${{ secrets.AURORA_SEED_OPENROUTER }}
+          AURORA_SEED_OPENCODE: ${{ secrets.AURORA_SEED_OPENCODE }}
+          AURORA_SEED_CLINE: ${{ secrets.AURORA_SEED_CLINE }}
         run: gradle :app:assembleRelease --no-daemon --stacktrace
 
       - uses: actions/upload-artifact@v4

@@ -265,6 +265,7 @@ private fun ProviderCard(
     var keyInput by rememberSaveable(preset.id + "k") { mutableStateOf("") }
     var urlInput by rememberSaveable(preset.id + "u") { mutableStateOf(settings.baseUrls[preset.id].orEmpty()) }
     var reveal by rememberSaveable(preset.id + "r") { mutableStateOf(false) }
+    var editUrl by rememberSaveable(preset.id + "e") { mutableStateOf(settings.baseUrls[preset.id].orEmpty().isNotBlank()) }
     val hasKey = settings.hasKey(preset)
     val configured = settings.isConfigured(preset)
 
@@ -323,23 +324,47 @@ private fun ProviderCard(
                     colors = fieldColors(),
                     modifier = Modifier.fillMaxWidth(),
                 )
-                OutlinedTextField(
-                    value = urlInput,
-                    onValueChange = { urlInput = it.trim() },
-                    label = { Text(if (preset.defaultBaseUrl.isEmpty()) "Base URL (required)" else "Base URL") },
-                    placeholder = {
+                // Built-in providers already know their endpoint; only Custom needs one typed in.
+                if (preset.defaultBaseUrl.isNotEmpty() && !editUrl) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            preset.defaultBaseUrl.ifEmpty { "https://api.example.com/v1" },
+                            settings.baseUrl(preset),
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace,
+                            color = Aurora.InkFaint,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
                         )
-                    },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                    colors = fieldColors(),
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace, fontSize = 13.sp),
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                        Text(
+                            "Change",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Aurora.Cyan,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable { editUrl = true }
+                                .padding(horizontal = 6.dp, vertical = 4.dp),
+                        )
+                    }
+                } else {
+                    OutlinedTextField(
+                        value = urlInput,
+                        onValueChange = { urlInput = it.trim() },
+                        label = { Text(if (preset.defaultBaseUrl.isEmpty()) "Base URL" else "Base URL (leave empty for default)") },
+                        placeholder = {
+                            Text(
+                                preset.defaultBaseUrl.ifEmpty { "https://api.groq.com/openai/v1" },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                        colors = fieldColors(),
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace, fontSize = 13.sp),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
                 if (urlInput.startsWith("http://")) {
                     Text(
                         "Plain http sends your key unencrypted. Only use it for servers on your own network.",
@@ -350,9 +375,9 @@ private fun ProviderCard(
                 if (preset.keyUrl.isNotEmpty()) {
                     Text("Get a key at ${preset.keyUrl}", style = MaterialTheme.typography.bodySmall, color = Aurora.InkFaint)
                 }
-                if (preset.id == "opencode") {
+                if (preset.id == "opencode" || preset.id == "opencode-go") {
                     Text(
-                        "Claude models go through OpenCode's Anthropic endpoint, everything else through chat/completions.",
+                        "Each model is sent through the API format OpenCode serves it with (Chat Completions, Anthropic, Responses or Gemini), looked up automatically.",
                         style = MaterialTheme.typography.bodySmall,
                         color = Aurora.InkFaint,
                     )

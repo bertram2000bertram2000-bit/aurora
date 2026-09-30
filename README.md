@@ -5,7 +5,7 @@ An Android AI agent: chat with any model through your own API keys, and let it w
 ## Features
 
 **Models and providers**
-- OpenRouter, Anthropic, OpenAI, Google Gemini, OpenCode Zen, and any OpenAI-compatible server (Groq, DeepSeek, LM Studio, Ollama…) via a custom base URL
+- OpenRouter, Anthropic, OpenAI, Google Gemini, OpenCode Zen, OpenCode Go, Cline, and any OpenAI-compatible server (Groq, DeepSeek, LM Studio, Ollama…) via a custom base URL
 - API keys encrypted with AES-256-GCM under a key held in the Android Keystore
 - Live model lists fetched with your key: context size, max output, input/output types and $/1M prices (OpenAI/Gemini details filled in from OpenRouter's public catalog, labelled as such)
 - Picker grouped by provider, then by vendor for OpenRouter, with search and refresh
@@ -61,3 +61,7 @@ app/src/main/kotlin/com/aurora/agent/
   ui/chat/    screen, thinking/tool views, markdown, input, attachments, model picker
   ChatViewModel.kt   agent loop, approvals, steering
 ```
+
+## Built-in keys (optional)
+
+Keys can be baked into your own build without committing them: set repository secrets `AURORA_SEED_OPENROUTER`, `AURORA_SEED_OPENCODE` (used for OpenCode Zen and Go) and `AURORA_SEED_CLINE`. On first launch the app stores each one encrypted, exactly like a typed key. Removing a key in Settings is permanent; it won't be re-added.

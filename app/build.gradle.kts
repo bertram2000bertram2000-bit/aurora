@@ -6,6 +6,9 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
+/** API keys baked in from CI secrets, so they never live in the repository. Empty when unset. */
+fun seedKey(env: String): String = "\"" + (System.getenv(env) ?: "").filter { it.isLetterOrDigit() || it == '-' || it == '_' } + "\""
+
 android {
     namespace = "com.aurora.agent"
     compileSdk = 36
@@ -14,8 +17,12 @@ android {
         applicationId = "com.aurora.agent"
         minSdk = 33
         targetSdk = 36
-        versionCode = 3
-        versionName = "1.0.0"
+        versionCode = 4
+        versionName = "1.2.0"
+
+        buildConfigField("String", "SEED_OPENROUTER", seedKey("AURORA_SEED_OPENROUTER"))
+        buildConfigField("String", "SEED_OPENCODE", seedKey("AURORA_SEED_OPENCODE"))
+        buildConfigField("String", "SEED_CLINE", seedKey("AURORA_SEED_CLINE"))
     }
 
     // Personal-sideload signing. CI can override with real secrets (see README).
@@ -49,6 +56,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     packaging {
