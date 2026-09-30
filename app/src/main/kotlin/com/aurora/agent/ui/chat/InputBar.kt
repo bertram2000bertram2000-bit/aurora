@@ -29,6 +29,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.aurora.agent.model.Attachment
@@ -46,7 +47,7 @@ fun InputBar(
     value: String,
     onValueChange: (String) -> Unit,
     attachments: List<Attachment>,
-    model: ModelInfo,
+    model: ModelInfo?,
     running: Boolean,
     canSend: Boolean,
     onAttach: () -> Unit,
@@ -83,9 +84,15 @@ fun InputBar(
             ) {
                 if (value.isEmpty()) {
                     Text(
-                        if (running) "Steer the agent…" else "Message Aurora…",
+                        when {
+                            model == null -> "Choose a model first"
+                            running -> "Steer the agent…"
+                            else -> "Message ${model.name}…"
+                        },
                         style = MaterialTheme.typography.bodyLarge,
                         color = Aurora.InkFaint,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
                 BasicTextField(

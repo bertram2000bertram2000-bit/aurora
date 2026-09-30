@@ -1,0 +1,232 @@
+package com.aurora.agent.provider
+
+import com.aurora.agent.data.Settings
+import com.aurora.agent.model.AttachmentKind
+import com.aurora.agent.model.ChatMessage
+import com.aurora.agent.model.ModelEvent
+import com.aurora.agent.model.ModelInfo
+import com.aurora.agent.model.ProviderPreset
+import com.aurora.agent.model.ThinkingMode
+import com.aurora.agent.model.Usage
+import com.aurora.agent.model.modelKeyOf
+import com.aurora.agent.tools.ToolSpec
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * Anthropic Messages API streaming with tool use. Thinking follows what the models endpoint reports:
+ * adaptive thinking for models that support it, a token budget for older ones, nothing when
+ * unsupported or turned off. Signed thinking is sent back with tool results, as the API requires.
+ */
+class AnthropicProvider(
+    private val preset: ProviderPreset,
+    private val baseUrl: String,
+    private val apiKey: String?,
+    private val model: ModelInfo,
+    private val settings: Settings,
+    private val encoder: AttachmentEncoder,
+) : Provider {
+
+    override val name: String = preset.name
+
+    private class PendingTool(val id: String, val name: String) {
+        val json = StringBuilder()
+    }
+
+    private fun cacheControl(): JSONObject {
+        val cc = JSONObject().put("type", "ephemeral")
+        if (settings.cacheLongTtl) cc.put("ttl", "1h")
+        return cc
+    }
+
+    override fun stream(history: List<ChatMessage>, systemPrompt: String, tools: List<ToolSpec>, sessionId: String): Flow<ModelEvent> = flow {
+        val blobs = LinkedHashMap<String, Blob>()
+        val messages = JSONArray()
+        val entries = toEntries(history, modelKeyOf(model), withTools = tools.isNotEmpty())
+        var i = 0
+        while (i < entries.size) {
+            when (val e = entries[i]) {
+                is Entry.User -> messages.put(JSONObject().put("role", "user").put("content", userBlocks(e.parts, blobs, JSONArray())))
+                is Entry.Assistant -> messages.put(JSONObject().put("role", "assistant").put("content", assistantBlocks(e)))
+                is Entry.ToolResults -> {
+                    val content = JSONArray()
+                    e.results.forEach { r ->
+                        val (text, isError) = toolResultText(r)
+                        content.put(
+                            JSONObject().put("type", "tool_result").put("tool_use_id", r.id)
+                                .put("content", text).put("is_error", isError),
+                        )
+                    }
+                    // A steer sent during the tool calls rides along in the same user turn, after the results.
+                    val next = entries.getOrNull(i + 1)
+                    if (next is Entry.User) {
+                        userBlocks(next.parts, blobs, content)
+                        i++
+                    }
+                    messages.put(JSONObject().put("role", "user").put("content", content))
+                }
+            }
+            i++
+        }
+
+        val maxTokens = (model.maxOutputTokens?.let { minOf(it, settings.maxOutputTokens) } ?: settings.maxOutputTokens)
+            .coerceAtLeast(1024)
+        val body = JSONObject()
+            .put("model", model.id)
+            .put("max_tokens", maxTokens)
+            .put("stream", true)
+            .put("messages", messages)
+        // Cache layout (3 of the 4 allowed breakpoints): tools + system prompt, then the newest
+        // message and the user turn before it, so every request reads the whole earlier conversation
+        // from cache. Everything before a breakpoint is kept byte-identical between requests.
+        val toolArr = JSONArray()
+        tools.forEach { t ->
+            toolArr.put(JSONObject().put("name", t.name).put("description", t.description).put("input_schema", t.schema))
+        }
+        if (systemPrompt.isNotBlank()) {
+            body.put("system", JSONArray().put(textPart(systemPrompt).put("cache_control", cacheControl())))
+        } else if (toolArr.length() > 0) {
+            toolArr.optJSONObject(toolArr.length() - 1)?.put("cache_control", cacheControl())
+        }
+        if (toolArr.length() > 0) body.put("tools", toolArr)
+        markCacheBreakpoints(messages)
+        if (settings.showThinking) {
+            when (model.thinking) {
+                ThinkingMode.ADAPTIVE -> body.put("thinking", JSONObject().put("type", "adaptive"))
+                ThinkingMode.BUDGET -> if (maxTokens > 2048) {
+                    val budget = (maxTokens / 2).coerceIn(1024, 16_000)
+                    body.put("thinking", JSONObject().put("type", "enabled").put("budget_tokens", budget))
+                }
+                ThinkingMode.NONE, ThinkingMode.UNKNOWN -> Unit
+            }
+        }
+
+        val toolsInFlight = HashMap<Int, PendingTool>()
+        var inputTokens = 0
+        var cacheRead = 0
+        var cacheWrite = 0
+        var outputTokens = 0
+        fun readUsage(u: JSONObject?) {
+            if (u == null) return
+            if (u.has("input_tokens")) inputTokens = u.optInt("input_tokens", inputTokens)
+            if (u.has("cache_read_input_tokens")) cacheRead = u.optInt("cache_read_input_tokens", cacheRead)
+            if (u.has("cache_creation_input_tokens")) cacheWrite = u.optInt("cache_creation_input_tokens", cacheWrite)
+            if (u.has("output_tokens")) outputTokens = u.optInt("output_tokens", outputTokens)
+        }
+
+        Http.postSse("$baseUrl/messages", anthropicHeaders(preset.id, apiKey), JsonBody(body.toString(), blobs)).collect { line ->
+            val data = sseData(line) ?: return@collect
+            if (data.isEmpty()) return@collect
+            val obj = runCatching { JSONObject(data) }.getOrNull() ?: return@collect
+            val index = obj.optInt("index", -1)
+            when (obj.str("type")) {
+                "message_start" -> readUsage(obj.optJSONObject("message")?.optJSONObject("usage"))
+                "message_delta" -> readUsage(obj.optJSONObject("usage"))
+                "content_block_start" -> {
+                    val block = obj.optJSONObject("content_block") ?: return@collect
+                    when (block.str("type")) {
+                        "tool_use" -> toolsInFlight.put(index, PendingTool(block.str("id").orEmpty(), block.str("name").orEmpty()))
+                        "redacted_thinking" -> block.str("data")?.let { emit(ModelEvent.RedactedThinking(it)) }
+                        else -> Unit
+                    }
+                }
+                "content_block_delta" -> {
+                    val delta = obj.optJSONObject("delta") ?: return@collect
+                    when (delta.str("type")) {
+                        "text_delta" -> delta.str("text")?.takeIf { it.isNotEmpty() }?.let { emit(ModelEvent.Text(it)) }
+                        "thinking_delta" -> delta.str("thinking")?.takeIf { it.isNotEmpty() }?.let { emit(ModelEvent.Thinking(it)) }
+                        "signature_delta" -> delta.str("signature")?.takeIf { it.isNotEmpty() }?.let { emit(ModelEvent.ThinkingSignature(it)) }
+                        "input_json_delta" -> delta.str("partial_json")?.let { toolsInFlight[index]?.json?.append(it) }
+                        else -> Unit
+                    }
+                }
+                "content_block_stop" -> {
+                    val t = toolsInFlight.remove(index) ?: return@collect
+                    emit(ModelEvent.ToolCall(t.id, t.name, t.json.toString().ifBlank { "{}" }))
+                }
+                "error" -> {
+                    val err = obj.optJSONObject("error")
+                    throw ApiException(null, err?.str("message") ?: obj.toString())
+                }
+                else -> Unit
+            }
+        }
+        val totalIn = inputTokens + cacheRead + cacheWrite
+        if (totalIn > 0 || outputTokens > 0) {
+            emit(ModelEvent.Usage(Usage(input = totalIn, cached = cacheRead, cacheWrite = cacheWrite, output = outputTokens)))
+        }
+    }.flowOn(Dispatchers.IO)
+
+    /** Marks the last block of the newest message and of the user turn before it. */
+    private fun markCacheBreakpoints(messages: JSONArray) {
+        val targets = ArrayList<Int>()
+        for (i in messages.length() - 1 downTo 0) {
+            if (messages.optJSONObject(i)?.str("role") == "user") targets += i
+            if (targets.size == 2) break
+        }
+        targets.forEach { i ->
+            val content = messages.optJSONObject(i)?.optJSONArray("content") ?: return@forEach
+            content.optJSONObject(content.length() - 1)?.put("cache_control", cacheControl())
+        }
+    }
+
+    private fun assistantBlocks(e: Entry.Assistant): JSONArray {
+        val arr = JSONArray()
+        e.thinking.forEach { t ->
+            val redacted = t.redacted
+            if (redacted != null) {
+                arr.put(JSONObject().put("type", "redacted_thinking").put("data", redacted))
+            } else {
+                arr.put(JSONObject().put("type", "thinking").put("thinking", t.text).put("signature", t.signature))
+            }
+        }
+        if (e.text.isNotEmpty()) arr.put(textPart(e.text))
+        e.toolCalls.forEach { c ->
+            val input = runCatching { JSONObject(c.args.ifBlank { "{}" }) }.getOrElse { JSONObject() }
+            arr.put(JSONObject().put("type", "tool_use").put("id", c.id).put("name", c.name).put("input", input))
+        }
+        return arr
+    }
+
+    /** Appends [parts] to [into] and returns it. */
+    private fun userBlocks(parts: List<Part>, blobs: MutableMap<String, Blob>, into: JSONArray): JSONArray {
+        for (p in parts) {
+            when (p) {
+                is Part.Text -> into.put(textPart(p.text))
+                is Part.File -> into.put(filePart(p, blobs))
+            }
+        }
+        return into
+    }
+
+    private fun filePart(p: Part.File, blobs: MutableMap<String, Blob>): JSONObject {
+        val a = p.attachment
+        val id = "b${blobs.size}"
+        return when (a.kind) {
+            AttachmentKind.TEXT -> textPart(encoder.fileAsText(a))
+            AttachmentKind.IMAGE -> {
+                val img = encoder.image(a)
+                blobs[id] = Blob("", img.source)
+                JSONObject().put("type", "image").put(
+                    "source",
+                    JSONObject().put("type", "base64").put("media_type", img.mime).put("data", JsonBody.token(id)),
+                )
+            }
+            AttachmentKind.PDF -> {
+                blobs[id] = Blob("", encoder.raw(a))
+                JSONObject().put("type", "document").put(
+                    "source",
+                    JSONObject().put("type", "base64").put("media_type", "application/pdf").put("data", JsonBody.token(id)),
+                )
+            }
+            AttachmentKind.AUDIO, AttachmentKind.VIDEO, AttachmentKind.OTHER ->
+                textPart("[${a.name} was attached but Claude can't read ${a.kind.name.lowercase()} files.]")
+        }
+    }
+
+    private fun textPart(text: String): JSONObject = JSONObject().put("type", "text").put("text", text)
+}

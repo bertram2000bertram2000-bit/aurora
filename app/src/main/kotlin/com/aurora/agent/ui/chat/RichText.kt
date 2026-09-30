@@ -33,6 +33,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import com.aurora.agent.ui.theme.Aurora
 
@@ -121,11 +122,11 @@ private fun inlineFormat(s: String): AnnotatedString = buildAnnotatedString {
                     withStyle(
                         SpanStyle(
                             fontFamily = FontFamily.Monospace,
-                            fontSize = 13.sp,
+                            fontSize = 0.9.em,
                             color = Aurora.Peach,
-                            background = Aurora.CodeBg,
+                            background = InlineCodeBg,
                         ),
-                    ) { append(" " + s.substring(i + 1, end) + " ") }
+                    ) { append(s.substring(i + 1, end)) }
                     i = end + 1
                 } else {
                     append(s[i]); i++
@@ -218,6 +219,9 @@ fun CodeBlock(code: String, lang: String = "", modifier: Modifier = Modifier) {
 }
 
 private val CodeHeaderBg = androidx.compose.ui.graphics.Color(0x0FFFFFFF)
+
+/** Subtle tint instead of a black box, so inline code reads as part of the sentence. */
+private val InlineCodeBg = androidx.compose.ui.graphics.Color(0x1AFFB38A)
 
 private fun copyToClipboard(context: Context, text: String) {
     val cm = context.getSystemService(ClipboardManager::class.java)

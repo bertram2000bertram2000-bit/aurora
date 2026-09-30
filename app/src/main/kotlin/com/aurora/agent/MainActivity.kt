@@ -6,7 +6,8 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import com.aurora.agent.ui.chat.ChatScreen
+import com.aurora.agent.service.AgentService
+import com.aurora.agent.ui.AuroraApp
 import com.aurora.agent.ui.theme.AuroraTheme
 
 class MainActivity : ComponentActivity() {
@@ -18,8 +19,19 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         setContent {
             AuroraTheme {
-                ChatScreen()
+                AuroraApp()
             }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        AgentService.appVisible = true
+        AgentService.cancelApproval(this)
+    }
+
+    override fun onStop() {
+        AgentService.appVisible = false
+        super.onStop()
     }
 }

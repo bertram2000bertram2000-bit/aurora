@@ -81,7 +81,12 @@ private fun StatusBadge(status: ToolStatus) {
 
 /** One tool call. Collapsed: name and one-line summary. Expanded: arguments, diff, output. */
 @Composable
-fun ToolCard(block: ToolBlock, onDecision: (String, Boolean) -> Unit, modifier: Modifier = Modifier) {
+fun ToolCard(
+    block: ToolBlock,
+    onDecision: (String, Boolean) -> Unit,
+    onUndo: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
     // 0 = automatic (open while waiting for approval), 1 = user opened, 2 = user closed
     var pref by rememberSaveable(block.id) { mutableIntStateOf(0) }
     val awaiting = block.status == ToolStatus.AWAITING_APPROVAL
@@ -157,6 +162,16 @@ fun ToolCard(block: ToolBlock, onDecision: (String, Boolean) -> Unit, modifier: 
                     }
                 }
 
+                if (block.undoId != null && block.status == ToolStatus.DONE) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        if (block.undone) {
+                            Text("Undone", style = MaterialTheme.typography.labelMedium, color = Aurora.InkFaint)
+                        } else {
+                            PillButton("Undo", { onUndo(block.id) }, filled = false, color = Aurora.Amber)
+                        }
+                    }
+                }
+
                 block.durationMs?.let {
                     Text(
                         "%.1f s".format(it / 1000.0),
@@ -204,6 +219,7 @@ private fun DiffView(lines: List<DiffLine>) {
                 DiffLine.Kind.ADD -> Triple(Aurora.Mint.copy(alpha = 0.14f), Aurora.Mint, "+ ")
                 DiffLine.Kind.REMOVE -> Triple(Aurora.Danger.copy(alpha = 0.14f), Aurora.Danger, "- ")
                 DiffLine.Kind.CONTEXT -> Triple(Color.Transparent, Aurora.InkFaint, "  ")
+                DiffLine.Kind.GAP -> Triple(Color.White.copy(alpha = 0.04f), Aurora.Violet, "")
             }
             Text(
                 sign + l.text,
@@ -223,9 +239,14 @@ private fun DiffView(lines: List<DiffLine>) {
 
 /** Tool calls from one model response. A single call is just a card; several share a header. */
 @Composable
-fun ToolGroup(blocks: List<ToolBlock>, onDecision: (String, Boolean) -> Unit, modifier: Modifier = Modifier) {
+fun ToolGroup(
+    blocks: List<ToolBlock>,
+    onDecision: (String, Boolean) -> Unit,
+    onUndo: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
     if (blocks.size == 1) {
-        ToolCard(blocks[0], onDecision, modifier)
+        ToolCard(blocks[0], onDecision, onUndo, modifier)
         return
     }
     val active = blocks.any { it.status == ToolStatus.RUNNING || it.status == ToolStatus.AWAITING_APPROVAL }
@@ -265,7 +286,7 @@ fun ToolGroup(blocks: List<ToolBlock>, onDecision: (String, Boolean) -> Unit, mo
                 Modifier.padding(start = 8.dp, end = 8.dp, bottom = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                blocks.forEach { b -> key(b.id) { ToolCard(b, onDecision) } }
+                blocks.forEach { b -> key(b.id) { ToolCard(b, onDecision, onUndo) } }
             }
         }
     }

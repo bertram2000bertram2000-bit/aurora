@@ -1,0 +1,124 @@
+package com.aurora.agent.data
+
+import android.content.Context
+import com.aurora.agent.model.ChatMessage
+import com.aurora.agent.model.ChatSummary
+import com.aurora.agent.model.Role
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+
+/**
+ * Saved conversations, one JSON file each in app-private storage, plus a small index for the list.
+ * All methods do file IO; call them off the main thread.
+ */
+class ChatStore(context: Context) {
+    private val dir = File(context.applicationContext.filesDir, "chats").apply { mkdirs() }
+    private val indexFile = File(dir, "index.json")
+
+    private val _index = MutableStateFlow<List<ChatSummary>>(emptyList())
+    val index: StateFlow<List<ChatSummary>> = _index.asStateFlow()
+
+    @Volatile private var indexLoaded = false
+
+    fun loadIndex() {
+        if (indexLoaded) return
+        val list = runCatching { readIndex() }.getOrNull() ?: rebuildIndex()
+        _index.value = list.sortedByDescending { it.updatedAt }
+        indexLoaded = true
+    }
+
+    fun save(id: String, workspaceId: String?, messages: List<ChatMessage>) {
+        if (messages.none { it.role == Role.USER }) return
+        loadIndex()
+        val title = titleOf(messages)
+        val now = System.currentTimeMillis()
+        val o = JSONObject()
+            .put("id", id)
+            .put("title", title)
+            .put("updated", now)
+            .put("messages", ChatCodec.messagesToJson(messages))
+        workspaceId?.let { o.put("workspace", it) }
+        writeAtomically(File(dir, "$id.json"), o.toString())
+        val summary = ChatSummary(id, title, workspaceId, now, messages.size)
+        _index.update { list -> (listOf(summary) + list.filterNot { it.id == id }).sortedByDescending { it.updatedAt } }
+        writeIndex()
+    }
+
+    /** Returns the messages and workspace id, or null if the chat is gone or unreadable. */
+    fun load(id: String): Pair<List<ChatMessage>, String?>? = runCatching {
+        val o = JSONObject(File(dir, "$id.json").readText())
+        val ws = if (o.has("workspace")) o.getString("workspace") else null
+        ChatCodec.messagesFromJson(o.getJSONArray("messages")) to ws
+    }.getOrNull()
+
+    fun delete(id: String) {
+        File(dir, "$id.json").delete()
+        _index.update { list -> list.filterNot { it.id == id } }
+        writeIndex()
+    }
+
+    private fun titleOf(messages: List<ChatMessage>): String {
+        val first = messages.firstOrNull { it.role == Role.USER }
+        val text = first?.text?.trim().orEmpty()
+        return when {
+            text.isNotEmpty() -> text.lineSequence().first().take(80)
+            first != null && first.attachments.isNotEmpty() -> first.attachments.first().name
+            else -> "New chat"
+        }
+    }
+
+    private fun readIndex(): List<ChatSummary> {
+        val a = JSONArray(indexFile.readText())
+        return List(a.length()) { i ->
+            val o = a.getJSONObject(i)
+            ChatSummary(
+                id = o.getString("id"),
+                title = o.optString("title", "Chat"),
+                workspaceId = if (o.has("workspace")) o.getString("workspace") else null,
+                updatedAt = o.optLong("updated", 0L),
+                messageCount = o.optInt("count", 0),
+            )
+        }
+    }
+
+    /** Recovers the index from the chat files if it's missing or corrupt. */
+    private fun rebuildIndex(): List<ChatSummary> {
+        val files = dir.listFiles()?.filter { f -> f.name.endsWith(".json") && f.name != indexFile.name }.orEmpty()
+        return files.mapNotNull { f ->
+            runCatching {
+                val o = JSONObject(f.readText())
+                ChatSummary(
+                    id = o.getString("id"),
+                    title = o.optString("title", "Chat"),
+                    workspaceId = if (o.has("workspace")) o.getString("workspace") else null,
+                    updatedAt = o.optLong("updated", f.lastModified()),
+                    messageCount = o.optJSONArray("messages")?.length() ?: 0,
+                )
+            }.getOrNull()
+        }
+    }
+
+    private fun writeIndex() {
+        val a = JSONArray()
+        _index.value.forEach { s ->
+            val o = JSONObject().put("id", s.id).put("title", s.title).put("updated", s.updatedAt).put("count", s.messageCount)
+            s.workspaceId?.let { o.put("workspace", it) }
+            a.put(o)
+        }
+        writeAtomically(indexFile, a.toString())
+    }
+
+    private fun writeAtomically(target: File, text: String) {
+        val tmp = File(target.parentFile, target.name + ".tmp")
+        tmp.writeText(text)
+        if (!tmp.renameTo(target)) {
+            target.writeText(text)
+            tmp.delete()
+        }
+    }
+}

@@ -1,0 +1,235 @@
+package com.aurora.agent.model
+
+import java.util.Locale
+
+enum class Modality(val label: String) {
+    TEXT("Text"), IMAGE("Image"), PDF("PDF"), AUDIO("Audio"), VIDEO("Video")
+}
+
+/** Wire format a provider speaks. */
+enum class ApiFormat { OPENAI, ANTHROPIC, MOCK }
+
+/** How a model's reasoning is requested. Anthropic reports this per model; others stream it when present. */
+enum class ThinkingMode { NONE, BUDGET, ADAPTIVE, UNKNOWN }
+
+data class ProviderPreset(
+    val id: String,
+    val name: String,
+    val tagline: String,
+    val defaultBaseUrl: String,
+    val format: ApiFormat,
+    val keyUrl: String,
+    val needsKey: Boolean = true,
+)
+
+object Providers {
+    val DEMO = ProviderPreset(
+        "mock", "Demo", "Offline scripted demo. Shows the interface, no real model.",
+        "", ApiFormat.MOCK, "", needsKey = false,
+    )
+
+    val all: List<ProviderPreset> = listOf(
+        ProviderPreset(
+            "openrouter", "OpenRouter", "One key for hundreds of models, with live prices",
+            "https://openrouter.ai/api/v1", ApiFormat.OPENAI, "openrouter.ai/keys",
+        ),
+        ProviderPreset(
+            "anthropic", "Anthropic", "Claude models, direct",
+            "https://api.anthropic.com/v1", ApiFormat.ANTHROPIC, "console.anthropic.com",
+        ),
+        ProviderPreset(
+            "openai", "OpenAI", "GPT models, direct",
+            "https://api.openai.com/v1", ApiFormat.OPENAI, "platform.openai.com/api-keys",
+        ),
+        ProviderPreset(
+            "google", "Google Gemini", "Gemini through its OpenAI-compatible endpoint",
+            "https://generativelanguage.googleapis.com/v1beta/openai", ApiFormat.OPENAI, "aistudio.google.com/apikey",
+        ),
+        ProviderPreset(
+            "opencode", "OpenCode Zen", "OpenCode's model gateway",
+            "https://opencode.ai/zen/v1", ApiFormat.OPENAI, "opencode.ai/zen",
+        ),
+        ProviderPreset(
+            "custom", "Custom", "Any OpenAI-compatible server: Groq, DeepSeek, LM Studio, Ollama…",
+            "", ApiFormat.OPENAI, "", needsKey = false,
+        ),
+    )
+
+    val withDemo: List<ProviderPreset> = all + DEMO
+
+    fun byId(id: String): ProviderPreset? = withDemo.firstOrNull { it.id == id }
+}
+
+/** OpenCode Zen serves Claude models through the Anthropic messages format; everything else is OpenAI-style. */
+fun apiFormatFor(preset: ProviderPreset, modelId: String): ApiFormat =
+    if (preset.id == "opencode" && modelId.lowercase().startsWith("claude")) ApiFormat.ANTHROPIC else preset.format
+
+/**
+ * A model as reported by its provider. Null means the provider didn't say,
+ * and the UI shows it as unknown rather than guessing.
+ */
+data class ModelInfo(
+    val id: String,
+    val name: String,
+    val providerId: String,
+    val contextTokens: Int? = null,
+    val maxOutputTokens: Int? = null,
+    val inputs: Set<Modality>? = null,
+    val outputs: Set<Modality>? = null,
+    /** US dollars per 1M tokens. */
+    val inputPerM: Double? = null,
+    val outputPerM: Double? = null,
+    /** Cache read / write prices per 1M tokens, when the provider publishes them. */
+    val cacheReadPerM: Double? = null,
+    val cacheWritePerM: Double? = null,
+    val reasoning: Boolean? = null,
+    val thinking: ThinkingMode = ThinkingMode.UNKNOWN,
+    /** Where metadata the provider didn't report came from, if anywhere. */
+    val metaSource: String? = null,
+) {
+    /** "anthropic" for "anthropic/claude-x", null for ids without a vendor prefix. */
+    val vendor: String? get() = id.substringBefore('/', "").ifBlank { null }
+}
+
+object DemoModels {
+    private val ALL_INPUTS = Modality.entries.toSet()
+
+    val list: List<ModelInfo> = listOf(
+        ModelInfo(
+            id = "demo-all-inputs", name = "Demo · all inputs", providerId = "mock",
+            contextTokens = 1_000_000, maxOutputTokens = 8_000,
+            inputs = ALL_INPUTS, outputs = setOf(Modality.TEXT),
+            inputPerM = 0.0, outputPerM = 0.0, reasoning = true, thinking = ThinkingMode.NONE,
+        ),
+        ModelInfo(
+            id = "demo-text-only", name = "Demo · text only", providerId = "mock",
+            contextTokens = 32_000, maxOutputTokens = 8_000,
+            inputs = setOf(Modality.TEXT), outputs = setOf(Modality.TEXT),
+            inputPerM = 0.0, outputPerM = 0.0, reasoning = false, thinking = ThinkingMode.NONE,
+        ),
+    )
+}
+
+// ------------------------------------------------------------------ attachments
+
+enum class AttachmentKind { TEXT, IMAGE, PDF, AUDIO, VIDEO, OTHER }
+
+data class Attachment(
+    val id: String,
+    val uri: String,
+    val name: String,
+    val mime: String,
+    val sizeBytes: Long,
+    val kind: AttachmentKind,
+)
+
+sealed interface AttachCheck {
+    data object Ok : AttachCheck
+    data class Blocked(val reason: String) : AttachCheck
+}
+
+private val TEXT_EXTENSIONS = setOf(
+    "txt", "md", "markdown", "json", "yaml", "yml", "toml", "xml", "csv", "tsv", "log", "ini", "cfg", "conf",
+    "kt", "kts", "java", "py", "js", "ts", "tsx", "jsx", "html", "css", "scss", "sql", "sh", "bash", "gradle",
+    "c", "h", "cpp", "hpp", "rs", "go", "rb", "php", "swift", "dart", "lua", "properties", "gitignore",
+)
+
+fun classifyAttachment(name: String, mime: String): AttachmentKind {
+    val ext = name.substringAfterLast('.', "").lowercase()
+    return when {
+        mime.startsWith("image/") -> AttachmentKind.IMAGE
+        mime == "application/pdf" || ext == "pdf" -> AttachmentKind.PDF
+        mime.startsWith("audio/") -> AttachmentKind.AUDIO
+        mime.startsWith("video/") -> AttachmentKind.VIDEO
+        mime.startsWith("text/") ||
+            mime == "application/json" || mime == "application/xml" ||
+            mime == "application/x-yaml" || mime == "application/javascript" ||
+            ext in TEXT_EXTENSIONS -> AttachmentKind.TEXT
+        else -> AttachmentKind.OTHER
+    }
+}
+
+/**
+ * The app imposes no limit on count or size. A file is only blocked when the provider says
+ * the selected model can't read that kind of input. Text files are sent as plain text, so
+ * every model accepts them. If a provider doesn't report capabilities, nothing is blocked
+ * and the API itself decides.
+ */
+fun checkAttachment(a: Attachment, m: ModelInfo?): AttachCheck {
+    if (m == null) return AttachCheck.Ok
+    val needed = when (a.kind) {
+        AttachmentKind.TEXT -> return AttachCheck.Ok
+        AttachmentKind.IMAGE -> Modality.IMAGE
+        AttachmentKind.PDF -> Modality.PDF
+        AttachmentKind.AUDIO -> Modality.AUDIO
+        AttachmentKind.VIDEO -> Modality.VIDEO
+        AttachmentKind.OTHER ->
+            return AttachCheck.Blocked("No model reads this file type directly. Workspaces (next update) will let the agent open it with tools.")
+    }
+    val inputs = m.inputs ?: return AttachCheck.Ok
+    return if (needed in inputs) {
+        AttachCheck.Ok
+    } else {
+        AttachCheck.Blocked("${m.name} has no ${needed.label.lowercase()} input. Switch model or remove the file.")
+    }
+}
+
+// ------------------------------------------------------------------ cost
+
+/**
+ * Cost of one request. A provider-reported cost wins. Otherwise it's computed from the model's
+ * published prices, using its cache prices when known and the usual discounts when not
+ * (reads 0.1×, writes 1.25×, or 2× for Claude's 1-hour cache).
+ */
+fun priceUsage(u: Usage, m: ModelInfo?, longCacheTtl: Boolean): Usage {
+    if (u.cost != null) return u
+    val inP = m?.inputPerM ?: return u
+    val outP = m.outputPerM ?: return u
+    val claude = m.providerId == "anthropic" || m.id.contains("claude")
+    val readP = m.cacheReadPerM ?: (inP * 0.1)
+    val writeP = if (claude && longCacheTtl) inP * 2.0 else (m.cacheWritePerM ?: (inP * 1.25))
+    val usd = (u.uncached * inP + u.cached * readP + u.cacheWrite * writeP + u.output * outP) / 1_000_000.0
+    return u.copy(cost = usd, costEstimated = true)
+}
+
+// ------------------------------------------------------------------ formatting
+
+fun formatBytes(bytes: Long): String = when {
+    bytes <= 0 -> "size unknown"
+    bytes < 1024 -> "$bytes B"
+    bytes < 1024 * 1024 -> String.format(Locale.US, "%.0f KB", bytes / 1024.0)
+    bytes < 1024L * 1024 * 1024 -> String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
+    else -> String.format(Locale.US, "%.2f GB", bytes / (1024.0 * 1024.0 * 1024.0))
+}
+
+fun formatTokens(tokens: Int?): String = when {
+    tokens == null -> "?"
+    tokens >= 1_000_000 ->
+        if (tokens % 1_000_000 == 0) "${tokens / 1_000_000}M"
+        else String.format(Locale.US, "%.2f", tokens / 1_000_000.0).trimEnd('0').trimEnd('.') + "M"
+    tokens >= 1000 -> "${tokens / 1000}K"
+    else -> tokens.toString()
+}
+
+/** Large counts for summaries: 1,234 · 45.6K · 12.3M · 1.2B. */
+fun formatCount(n: Long): String = when {
+    n >= 1_000_000_000L -> String.format(Locale.US, "%.2fB", n / 1e9)
+    n >= 1_000_000L -> String.format(Locale.US, "%.2fM", n / 1e6)
+    n >= 10_000L -> String.format(Locale.US, "%.1fK", n / 1e3)
+    else -> String.format(Locale.US, "%,d", n)
+}
+
+fun formatUsd(usd: Double?): String = when {
+    usd == null -> "—"
+    usd == 0.0 -> "$0.00"
+    usd < 0.01 -> String.format(Locale.US, "$%.4f", usd)
+    usd < 1.0 -> String.format(Locale.US, "$%.3f", usd)
+    else -> String.format(Locale.US, "$%,.2f", usd)
+}
+
+fun formatPrice(perM: Double?): String = when {
+    perM == null -> "—"
+    perM == 0.0 -> "Free"
+    perM < 0.1 -> String.format(Locale.US, "$%.3f", perM)
+    else -> String.format(Locale.US, "$%.2f", perM)
+}

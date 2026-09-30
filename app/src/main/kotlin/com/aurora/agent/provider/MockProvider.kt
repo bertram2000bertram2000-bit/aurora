@@ -6,6 +6,7 @@ import com.aurora.agent.model.Role
 import com.aurora.agent.model.ToolBlock
 import com.aurora.agent.model.ToolStatus
 import com.aurora.agent.model.newId
+import com.aurora.agent.tools.ToolSpec
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.FlowCollector
@@ -19,11 +20,12 @@ import kotlinx.coroutines.flow.flow
  *  2. After those finish: thinking, then one edit_file call (needs approval in Ask mode).
  *  3. After the edit resolves: a final markdown answer.
  *  A steer message short-circuits to a short acknowledgement.
+ *  Anything that doesn't look like a task gets an explanation of what the demo is.
  */
 class MockProvider : Provider {
-    override val name = "Mock"
+    override val name = "Demo"
 
-    override fun stream(history: List<ChatMessage>): Flow<ModelEvent> = flow {
+    override fun stream(history: List<ChatMessage>, systemPrompt: String, tools: List<ToolSpec>, sessionId: String): Flow<ModelEvent> = flow {
         val lastUserIdx = history.indexOfLast { it.role == Role.USER }
         val lastUser = history[lastUserIdx]
         val tools = history.drop(lastUserIdx + 1)
@@ -32,10 +34,27 @@ class MockProvider : Provider {
 
         when {
             lastUser.steer -> acknowledge(lastUser.text)
+            tools.isEmpty() && lastUser.attachments.isEmpty() && !TASK_WORDS.containsMatchIn(lastUser.text) ->
+                introduce()
             tools.isEmpty() -> plan(lastUser)
             tools.size < 4 -> proposeEdit()
             else -> finish(tools.last())
         }
+    }
+
+    /** Anything that isn't a workspace task gets an honest answer instead of the scripted run. */
+    private suspend fun FlowCollector<ModelEvent>.introduce() {
+        think("This isn't a workspace task, so there's nothing to demo. I should explain what I am.")
+        say(
+            "I'm the **offline demo**: a scripted stand-in with no real model behind it. " +
+                "I can't actually answer questions.\n\n" +
+                "To talk to a real model:\n\n" +
+                "1. Tap the **gear** at the top right\n" +
+                "2. Add an API key (OpenRouter, Anthropic, OpenAI, Gemini or OpenCode)\n" +
+                "3. Pick a model from the model chip above the input\n\n" +
+                "To see what the demo shows off (thinking, tool cards, approvals, steering), " +
+                "ask me to **find and fix a bug**.",
+        )
     }
 
     private suspend fun FlowCollector<ModelEvent>.plan(user: ChatMessage) {
@@ -110,6 +129,13 @@ class MockProvider : Provider {
 
     private suspend fun FlowCollector<ModelEvent>.say(text: String) {
         stream(text, 22) { emit(ModelEvent.Text(it)) }
+    }
+
+    private companion object {
+        val TASK_WORDS = Regex(
+            "(fix|bug|find|workspace|file|todo|summar|explain|build|edit|refactor|search|crash|code)",
+            RegexOption.IGNORE_CASE,
+        )
     }
 
     /** Emits the text a couple of words at a time, like a real token stream. */

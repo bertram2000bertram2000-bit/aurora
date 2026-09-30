@@ -14,8 +14,8 @@ android {
         applicationId = "com.aurora.agent"
         minSdk = 33
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 3
+        versionName = "1.0.0"
     }
 
     // Personal-sideload signing. CI can override with real secrets (see README).
@@ -75,5 +75,6 @@ dependencies {
     implementation(libs.androidx.compose.foundation)
     implementation(libs.androidx.compose.material3)
     implementation(libs.androidx.compose.icons.core)
+    implementation(libs.androidx.documentfile)
     implementation(libs.kotlinx.coroutines.android)
 }

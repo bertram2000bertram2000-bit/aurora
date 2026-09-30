@@ -1,0 +1,95 @@
+package com.aurora.agent.provider
+
+import com.aurora.agent.model.Attachment
+import com.aurora.agent.model.ChatMessage
+import com.aurora.agent.model.Role
+import com.aurora.agent.model.TextBlock
+import com.aurora.agent.model.ThinkingBlock
+import com.aurora.agent.model.ToolBlock
+import com.aurora.agent.model.ToolStatus
+
+sealed interface Part {
+    data class Text(val text: String) : Part
+    data class File(val attachment: Attachment) : Part
+}
+
+/** Provider-neutral conversation, already shaped the way every API requires. */
+sealed interface Entry {
+    data class User(val parts: List<Part>) : Entry
+
+    data class Assistant(
+        val text: String,
+        /** Signed thinking to replay; only kept for the same model, and only before tool calls. */
+        val thinking: List<ThinkingBlock>,
+        val toolCalls: List<ToolBlock>,
+        val reasoningDetails: String?,
+    ) : Entry
+
+    /** Always directly follows the Assistant entry whose calls it answers. */
+    data class ToolResults(val results: List<ToolBlock>) : Entry
+}
+
+private const val MAX_RESULT_CHARS = 60_000
+
+/**
+ * Converts the chat into alternating user/assistant entries: consecutive user messages are merged
+ * (a steer right after tool results joins them), empty messages are dropped, the conversation starts
+ * with the user, and every tool call gets exactly one result. When the request carries no tools,
+ * earlier tool activity is folded into plain text, because APIs reject tool history without tools.
+ */
+fun toEntries(history: List<ChatMessage>, modelKey: String, withTools: Boolean): List<Entry> {
+    val out = mutableListOf<Entry>()
+    for (m in history) {
+        if (m.role == Role.USER) {
+            val parts = mutableListOf<Part>()
+            m.note?.let { parts += Part.Text(it) }
+            m.attachments.forEach { parts += Part.File(it) }
+            if (m.text.isNotBlank()) parts += Part.Text(m.text)
+            if (parts.isEmpty()) continue
+            val last = out.lastOrNull()
+            if (last is Entry.User) out[out.lastIndex] = Entry.User(last.parts + parts) else out += Entry.User(parts)
+            continue
+        }
+
+        val sameModel = m.modelKey == modelKey
+        var text = m.blocks.filterIsInstance<TextBlock>().joinToString("\n\n") { it.text.trim() }.trim()
+        val calls = m.blocks.filterIsInstance<ToolBlock>()
+        if (!withTools && calls.isNotEmpty()) {
+            val log = calls.joinToString("\n") { "[${it.name}: ${it.summary}]" }
+            text = if (text.isEmpty()) log else "$text\n\n$log"
+        }
+        val toolCalls = if (withTools) calls else emptyList()
+        if (text.isEmpty() && toolCalls.isEmpty()) continue
+        val thinking = if (sameModel && toolCalls.isNotEmpty()) {
+            m.blocks.filterIsInstance<ThinkingBlock>().filter { it.signature != null || it.redacted != null }
+        } else {
+            emptyList()
+        }
+        val entry = Entry.Assistant(text, thinking, toolCalls, if (sameModel && toolCalls.isNotEmpty()) m.reasoningDetails else null)
+
+        val last = out.lastOrNull()
+        if (last is Entry.Assistant && last.toolCalls.isEmpty()) {
+            val merged = listOf(last.text, entry.text).filter { it.isNotEmpty() }.joinToString("\n\n")
+            out[out.lastIndex] = entry.copy(text = merged)
+        } else {
+            out += entry
+        }
+        if (toolCalls.isNotEmpty()) out += Entry.ToolResults(toolCalls)
+    }
+    while (out.isNotEmpty() && out.first() !is Entry.User) out.removeAt(0)
+    return out
+}
+
+/** What the model is told a tool call produced, and whether it failed. */
+fun toolResultText(b: ToolBlock): Pair<String, Boolean> {
+    val (text, isError) = when (b.status) {
+        ToolStatus.DONE -> b.output.ifBlank { b.summary.ifBlank { "Done." } } to false
+        ToolStatus.DENIED -> b.output.ifBlank { "The user denied this action." } to true
+        ToolStatus.ERROR -> b.output.ifBlank { b.summary.ifBlank { "Failed." } } to true
+        ToolStatus.RUNNING, ToolStatus.AWAITING_APPROVAL -> "Cancelled by the user." to true
+    }
+    // Never changes after the call finishes (an undo is reported in the next user turn instead),
+    // so the conversation prefix stays byte-identical and cacheable.
+    val clipped = if (text.length > MAX_RESULT_CHARS) text.take(MAX_RESULT_CHARS) + "\n… output truncated" else text
+    return clipped to isError
+}

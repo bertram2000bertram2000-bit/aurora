@@ -1,0 +1,290 @@
+package com.aurora.agent.provider
+
+import com.aurora.agent.data.Settings
+import com.aurora.agent.model.AttachmentKind
+import com.aurora.agent.model.ChatMessage
+import com.aurora.agent.model.ModelEvent
+import com.aurora.agent.model.ModelInfo
+import com.aurora.agent.model.ProviderPreset
+import com.aurora.agent.model.Usage
+import com.aurora.agent.model.modelKeyOf
+import com.aurora.agent.model.newId
+import com.aurora.agent.tools.ToolSpec
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.TreeMap
+
+/**
+ * Chat Completions streaming with tool calling. Covers OpenRouter, OpenAI, Gemini's OpenAI endpoint,
+ * OpenCode Zen's non-Claude models, and any compatible server.
+ * Reasoning arrives as delta.reasoning (OpenRouter) or delta.reasoning_content (DeepSeek and others).
+ */
+class OpenAiCompatProvider(
+    private val preset: ProviderPreset,
+    private val baseUrl: String,
+    private val apiKey: String?,
+    private val model: ModelInfo,
+    private val settings: Settings,
+    private val encoder: AttachmentEncoder,
+) : Provider {
+
+    override val name: String = preset.name
+
+    private class PendingCall {
+        var id: String = ""
+        var name: String = ""
+        val args = StringBuilder()
+    }
+
+    /**
+     * OpenAI, Gemini, DeepSeek and most others cache identical prompt prefixes automatically.
+     * Claude and Gemini models behind OpenRouter need explicit cache_control breakpoints.
+     */
+    private val explicitCache: Boolean =
+        preset.id == "openrouter" && (model.id.startsWith("anthropic/") || model.id.startsWith("google/"))
+
+    private fun cacheControl(): JSONObject {
+        val cc = JSONObject().put("type", "ephemeral")
+        if (settings.cacheLongTtl && model.id.startsWith("anthropic/")) cc.put("ttl", "1h")
+        return cc
+    }
+
+    override fun stream(history: List<ChatMessage>, systemPrompt: String, tools: List<ToolSpec>, sessionId: String): Flow<ModelEvent> = flow {
+        val blobs = LinkedHashMap<String, Blob>()
+        val messages = JSONArray()
+        if (systemPrompt.isNotBlank()) {
+            val content: Any = if (explicitCache) {
+                JSONArray().put(textPart(systemPrompt).put("cache_control", cacheControl()))
+            } else {
+                systemPrompt
+            }
+            messages.put(JSONObject().put("role", "system").put("content", content))
+        }
+        for (entry in toEntries(history, modelKeyOf(model), withTools = tools.isNotEmpty())) {
+            when (entry) {
+                is Entry.User -> messages.put(JSONObject().put("role", "user").put("content", userContent(entry.parts, blobs)))
+                is Entry.Assistant -> messages.put(assistantMessage(entry))
+                is Entry.ToolResults -> entry.results.forEach { r ->
+                    messages.put(
+                        JSONObject().put("role", "tool").put("tool_call_id", r.id).put("content", toolResultText(r).first),
+                    )
+                }
+            }
+        }
+
+        if (explicitCache) markCacheBreakpoints(messages)
+
+        val body = JSONObject()
+            .put("model", model.id)
+            .put("stream", true)
+            .put("messages", messages)
+        if (preset.id == "openai" || preset.id == "openrouter" || preset.id == "google") {
+            body.put("stream_options", JSONObject().put("include_usage", true))
+        }
+        // Routes requests of the same chat to the same cache shard, which raises OpenAI's hit rate.
+        if (preset.id == "openai") body.put("prompt_cache_key", "aurora-$sessionId")
+        if (tools.isNotEmpty()) {
+            val arr = JSONArray()
+            tools.forEach { t ->
+                arr.put(
+                    JSONObject().put("type", "function").put(
+                        "function",
+                        JSONObject().put("name", t.name).put("description", t.description).put("parameters", t.schema),
+                    ),
+                )
+            }
+            body.put("tools", arr)
+        }
+        if (preset.id == "openrouter" && !settings.showThinking) {
+            body.put("reasoning", JSONObject().put("exclude", true))
+        }
+
+        val headers = HashMap<String, String>()
+        if (!apiKey.isNullOrBlank()) headers["Authorization"] = "Bearer $apiKey"
+        if (preset.id == "openrouter") headers["X-Title"] = "Aurora"
+
+        val pending = TreeMap<Int, PendingCall>()
+        val details = TreeMap<Int, JSONObject>()
+        var usage: Usage? = null
+
+        Http.postSse("$baseUrl/chat/completions", headers, JsonBody(body.toString(), blobs)).collect { line ->
+            val data = sseData(line) ?: return@collect
+            if (data.isEmpty() || data == "[DONE]") return@collect
+            val obj = runCatching { JSONObject(data) }.getOrNull() ?: return@collect
+            obj.optJSONObject("error")?.let { err ->
+                throw ApiException(null, err.str("message") ?: err.toString())
+            }
+            obj.optJSONObject("usage")?.let { usage = parseUsage(it) }
+            val delta = obj.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("delta") ?: return@collect
+
+            val reasoning = delta.str("reasoning") ?: delta.str("reasoning_content")
+            if (!reasoning.isNullOrEmpty() && settings.showThinking) emit(ModelEvent.Thinking(reasoning))
+
+            delta.optJSONArray("reasoning_details")?.let { mergeDetails(details, it) }
+
+            val text = delta.str("content")
+            if (!text.isNullOrEmpty()) emit(ModelEvent.Text(text))
+
+            delta.optJSONArray("tool_calls")?.let { calls ->
+                for (i in 0 until calls.length()) {
+                    val c = calls.optJSONObject(i) ?: continue
+                    val call = pending.getOrPut(c.optInt("index", i)) { PendingCall() }
+                    c.str("id")?.takeIf { it.isNotEmpty() }?.let { call.id = it }
+                    val fn = c.optJSONObject("function") ?: continue
+                    fn.str("name")?.takeIf { it.isNotEmpty() && call.name.isEmpty() }?.let { call.name = it }
+                    fn.str("arguments")?.let { call.args.append(it) }
+                }
+            }
+        }
+
+        usage?.let { emit(ModelEvent.Usage(it)) }
+        if (details.isNotEmpty()) {
+            val arr = JSONArray()
+            details.values.forEach { arr.put(it) }
+            emit(ModelEvent.ReasoningDetails(arr.toString()))
+        }
+        for (call in pending.values) {
+            if (call.name.isEmpty()) continue
+            val id = call.id.ifEmpty { "call_" + newId() }
+            emit(ModelEvent.ToolCall(id, call.name, call.args.toString().ifBlank { "{}" }))
+        }
+    }.flowOn(Dispatchers.IO)
+
+    private fun parseUsage(u: JSONObject): Usage {
+        val details = u.optJSONObject("prompt_tokens_details")
+        val cached = maxOf(details?.optInt("cached_tokens", 0) ?: 0, u.optInt("prompt_cache_hit_tokens", 0))
+        val written = details?.optInt("cache_write_tokens", 0) ?: 0
+        return Usage(
+            input = u.optInt("prompt_tokens", 0),
+            cached = cached,
+            cacheWrite = written,
+            output = u.optInt("completion_tokens", 0),
+            // OpenRouter reports the exact charge in USD.
+            cost = if (u.has("cost") && !u.isNull("cost")) u.optDouble("cost", 0.0) else null,
+        )
+    }
+
+    /**
+     * Two sliding breakpoints: the newest message, and the user message before it. The next request
+     * then reads everything up to one of them from cache and only pays full price for what's new.
+     */
+    private fun markCacheBreakpoints(messages: JSONArray) {
+        val targets = ArrayList<Int>()
+        for (i in messages.length() - 1 downTo 0) {
+            val role = messages.optJSONObject(i)?.str("role")
+            if (role == "user" || role == "tool") {
+                if (targets.isEmpty() || role == "user") targets += i
+                if (targets.size == 2) break
+            }
+        }
+        targets.distinct().forEach { i ->
+            val msg = messages.optJSONObject(i) ?: return@forEach
+            when (val content = msg.opt("content")) {
+                is String -> msg.put("content", JSONArray().put(textPart(content).put("cache_control", cacheControl())))
+                is JSONArray -> content.optJSONObject(content.length() - 1)?.put("cache_control", cacheControl())
+                else -> Unit
+            }
+        }
+    }
+
+    private fun assistantMessage(e: Entry.Assistant): JSONObject {
+        val o = JSONObject().put("role", "assistant")
+        if (e.toolCalls.isEmpty()) {
+            o.put("content", e.text)
+            return o
+        }
+        o.put("content", if (e.text.isEmpty()) JSONObject.NULL else e.text)
+        val calls = JSONArray()
+        e.toolCalls.forEach { t ->
+            calls.put(
+                JSONObject().put("id", t.id).put("type", "function").put(
+                    "function",
+                    JSONObject().put("name", t.name).put("arguments", t.args.ifBlank { "{}" }),
+                ),
+            )
+        }
+        o.put("tool_calls", calls)
+        if (preset.id == "openrouter") {
+            e.reasoningDetails?.let { raw -> runCatching { JSONArray(raw) }.getOrNull()?.let { o.put("reasoning_details", it) } }
+        }
+        return o
+    }
+
+    /** Streamed reasoning_details arrive in pieces; text-like fields are concatenated per index. */
+    private fun mergeDetails(into: TreeMap<Int, JSONObject>, arr: JSONArray) {
+        for (i in 0 until arr.length()) {
+            val d = arr.optJSONObject(i) ?: continue
+            val idx = d.optInt("index", into.size)
+            val cur = into[idx]
+            if (cur == null) {
+                into[idx] = JSONObject(d.toString())
+                continue
+            }
+            val keys = d.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val v = d.opt(k)
+                if (v == null || v == JSONObject.NULL) continue
+                if (v is String && k in CONCAT_KEYS && cur.opt(k) is String) {
+                    cur.put(k, cur.getString(k) + v)
+                } else {
+                    cur.put(k, v)
+                }
+            }
+        }
+    }
+
+    private fun userContent(parts: List<Part>, blobs: MutableMap<String, Blob>): Any {
+        if (parts.all { it is Part.Text }) return parts.joinToString("\n\n") { (it as Part.Text).text }
+        val arr = JSONArray()
+        for (p in parts) {
+            when (p) {
+                is Part.Text -> arr.put(textPart(p.text))
+                is Part.File -> arr.put(filePart(p, blobs))
+            }
+        }
+        return arr
+    }
+
+    private fun filePart(p: Part.File, blobs: MutableMap<String, Blob>): JSONObject {
+        val a = p.attachment
+        val id = "b${blobs.size}"
+        return when (a.kind) {
+            AttachmentKind.TEXT -> textPart(encoder.fileAsText(a))
+            AttachmentKind.IMAGE -> {
+                val img = encoder.image(a)
+                blobs[id] = Blob("data:${img.mime};base64,", img.source)
+                JSONObject().put("type", "image_url")
+                    .put("image_url", JSONObject().put("url", JsonBody.token(id)))
+            }
+            AttachmentKind.PDF -> {
+                blobs[id] = Blob("data:application/pdf;base64,", encoder.raw(a))
+                JSONObject().put("type", "file")
+                    .put("file", JSONObject().put("filename", a.name).put("file_data", JsonBody.token(id)))
+            }
+            AttachmentKind.AUDIO -> {
+                val format = encoder.audioFormat(a)
+                    ?: throw ApiException(null, "${a.name}: this API only accepts WAV or MP3 audio.")
+                blobs[id] = Blob("", encoder.raw(a))
+                JSONObject().put("type", "input_audio")
+                    .put("input_audio", JSONObject().put("data", JsonBody.token(id)).put("format", format))
+            }
+            AttachmentKind.VIDEO -> {
+                blobs[id] = Blob("data:${a.mime};base64,", encoder.raw(a))
+                JSONObject().put("type", "video_url")
+                    .put("video_url", JSONObject().put("url", JsonBody.token(id)))
+            }
+            AttachmentKind.OTHER -> textPart("[${a.name} (${a.mime}) was attached but can't be sent to a model directly.]")
+        }
+    }
+
+    private fun textPart(text: String): JSONObject = JSONObject().put("type", "text").put("text", text)
+
+    private companion object {
+        val CONCAT_KEYS = setOf("text", "summary", "data")
+    }
+}

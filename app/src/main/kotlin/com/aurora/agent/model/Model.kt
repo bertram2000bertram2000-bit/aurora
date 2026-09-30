@@ -2,7 +2,7 @@ package com.aurora.agent.model
 
 import java.util.UUID
 
-fun newId(): String = UUID.randomUUID().toString().take(8)
+fun newId(): String = UUID.randomUUID().toString().replace("-", "").take(10)
 
 enum class Role { USER, ASSISTANT }
 
@@ -16,7 +16,7 @@ enum class PermissionMode(val label: String, val blurb: String) {
 enum class ToolStatus { RUNNING, AWAITING_APPROVAL, DONE, ERROR, DENIED }
 
 data class DiffLine(val kind: Kind, val text: String) {
-    enum class Kind { ADD, REMOVE, CONTEXT }
+    enum class Kind { ADD, REMOVE, CONTEXT, GAP }
 }
 
 /** One renderable piece of an assistant message. */
@@ -30,6 +30,10 @@ data class ThinkingBlock(
     val streaming: Boolean = true,
     val startedAt: Long,
     val durationMs: Long? = null,
+    /** Anthropic signature; required to send the block back during tool use. */
+    val signature: String? = null,
+    /** Anthropic redacted_thinking payload (encrypted, not displayable). */
+    val redacted: String? = null,
 ) : Block
 
 data class TextBlock(
@@ -49,6 +53,15 @@ data class ToolBlock(
     val diff: List<DiffLine> = emptyList(),
     val startedAt: Long,
     val durationMs: Long? = null,
+    /** Set when the change can be reverted from the card. */
+    val undoId: String? = null,
+    val undone: Boolean = false,
+) : Block
+
+/** A request that failed: bad key, network error, rejected file. Shown as a red card. */
+data class ErrorBlock(
+    override val id: String,
+    val message: String,
 ) : Block
 
 data class ChatMessage(
@@ -60,7 +73,31 @@ data class ChatMessage(
     val attachments: List<Attachment> = emptyList(),
     /** True when this user message was injected mid-run as a steer. */
     val steer: Boolean = false,
+    /** Assistant messages: "provider|model" that produced it. Thinking is only replayed to the same model. */
+    val modelKey: String? = null,
+    /** Assistant messages from OpenRouter: raw reasoning_details, replayed during tool use. */
+    val reasoningDetails: String? = null,
+    /** User messages: context for the model that isn't shown in the bubble (e.g. "the user undid X"). */
+    val note: String? = null,
+    /** Assistant messages: token usage of the request that produced it. */
+    val usage: Usage? = null,
 )
+
+/** Token counts for one model request. [input] includes cached tokens. */
+data class Usage(
+    val input: Int,
+    val cached: Int,
+    val cacheWrite: Int,
+    val output: Int,
+    /** US dollars. Reported by the provider when it can (OpenRouter), otherwise estimated from list prices. */
+    val cost: Double? = null,
+    val costEstimated: Boolean = false,
+) {
+    /** Input tokens billed at the full rate. */
+    val uncached: Int get() = (input - cached - cacheWrite).coerceAtLeast(0)
+
+    val cachedPercent: Int get() = if (input <= 0) 0 else (cached * 100L / input).toInt()
+}
 
 data class QueuedSteer(
     val id: String,
@@ -69,12 +106,12 @@ data class QueuedSteer(
 )
 
 data class ChatUiState(
+    val chatId: String = newId(),
+    /** Workspace this chat is sandboxed to; null for a plain chat. */
+    val workspaceId: String? = null,
     val messages: List<ChatMessage> = emptyList(),
     val running: Boolean = false,
     val queue: List<QueuedSteer> = emptyList(),
-    val mode: PermissionMode = PermissionMode.ASK,
-    val workspace: String = "demo-workspace",
-    val model: ModelInfo = Catalog.default,
     /** Files attached to the message being written. */
     val draftAttachments: List<Attachment> = emptyList(),
     /** Bumped on every change so the list can follow streaming output. */
@@ -84,8 +121,12 @@ data class ChatUiState(
 /** What a provider streams back for one model request. */
 sealed interface ModelEvent {
     data class Thinking(val delta: String) : ModelEvent
+    data class ThinkingSignature(val signature: String) : ModelEvent
+    data class RedactedThinking(val data: String) : ModelEvent
+    data class ReasoningDetails(val json: String) : ModelEvent
     data class Text(val delta: String) : ModelEvent
     data class ToolCall(val id: String, val name: String, val args: String) : ModelEvent
+    data class Usage(val usage: com.aurora.agent.model.Usage) : ModelEvent
 }
 
 data class ToolResult(
@@ -93,4 +134,7 @@ data class ToolResult(
     val isError: Boolean = false,
     val summary: String,
     val diff: List<DiffLine> = emptyList(),
+    val undoId: String? = null,
 )
+
+fun modelKeyOf(m: ModelInfo): String = m.providerId + "|" + m.id

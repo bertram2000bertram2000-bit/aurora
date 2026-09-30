@@ -8,6 +8,11 @@ import kotlinx.coroutines.delay
 /** Fake tools so the UI can be built and tuned without touching real storage. */
 class MockTools : ToolRuntime {
 
+    /** The demo provider scripts its own calls, so nothing is advertised. */
+    override val specs: List<ToolSpec> = emptyList()
+
+    override suspend fun undo(undoId: String): String = "The demo doesn't change real files, so there is nothing to undo."
+
     override fun runningSummary(call: ModelEvent.ToolCall): String = when (call.name) {
         "list_dir" -> "Listing ${argOf(call.args, "path") ?: "."}"
         "read_file" -> "Reading ${argOf(call.args, "path") ?: "file"}"
@@ -16,7 +21,7 @@ class MockTools : ToolRuntime {
         else -> "Running ${call.name}"
     }
 
-    override fun preview(call: ModelEvent.ToolCall): List<DiffLine> {
+    override suspend fun preview(call: ModelEvent.ToolCall): List<DiffLine> {
         if (call.name != "edit_file") return emptyList()
         val old = argOf(call.args, "old_string") ?: return emptyList()
         val new = argOf(call.args, "new_string") ?: return emptyList()

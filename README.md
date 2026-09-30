@@ -1,20 +1,36 @@
 # Aurora
 
-A mobile chat + coding-agent app for Android (Kotlin, Jetpack Compose). Milestone 1: UI skeleton with a mock agent.
+An Android AI agent: chat with any model through your own API keys, and let it work on a folder you choose, under permissions you control. Kotlin + Jetpack Compose, Android 13+.
 
-## What works in this build
+## Features
 
-- Animated AGSL mesh-gradient background, glass panels, dark-first theme
-- Chat UI with streaming text, markdown and code blocks (copy button)
-- **Thinking blocks**: stream live, collapse to "Thought for Ns", tap to expand
-- **Tool cards**: collapsed one-liner, expand for arguments, diff and output; parallel calls grouped
-- **Permission modes** (Read-only, Ask, Auto-edit, Full auto) with inline Approve / Deny on the card
-- **Steering**: send while the agent runs. Queued until the current tool call finishes, or delivered immediately if only text is streaming. Queued steers can be edited or cancelled.
-- **Attachments**: no limit on count or size in the app. Only checks are what the selected model can read (image, PDF, audio, video) and any size cap its API publishes. Text files work with every model. Images get thumbnails.
-- **Model picker**: provider categories (Mock, OpenRouter, Anthropic, OpenAI, Google, OpenCode), then models with context size, input/output capabilities and input/output price per 1M tokens
-- A mock provider streams fake thinking, parallel tool calls, an edit that needs approval, and a final answer. Pick **Mock Text-only** to see attachment blocking.
+**Models and providers**
+- OpenRouter, Anthropic, OpenAI, Google Gemini, OpenCode Zen, and any OpenAI-compatible server (Groq, DeepSeek, LM Studio, Ollama…) via a custom base URL
+- API keys encrypted with AES-256-GCM under a key held in the Android Keystore
+- Live model lists fetched with your key: context size, max output, input/output types and $/1M prices (OpenAI/Gemini details filled in from OpenRouter's public catalog, labelled as such)
+- Picker grouped by provider, then by vendor for OpenRouter, with search and refresh
+- Named system prompts, switchable from the chat
 
-The model catalog is **sample data**. Real lists and prices come from the provider APIs in milestone 2.
+**Agent**
+- Workspaces: pick a folder with Android's folder picker; the agent is sandboxed to it (Android grants only that folder, and every path is resolved inside it with `..` escapes rejected)
+- Tools: list_dir, read_file, search_files, write_file, edit_file, move_file, delete_file
+- Permission modes per workspace: Read-only, Ask, Auto-edit, Full auto, plus an emergency stop that drops to Read-only
+- Approval cards with a diff before any change; deletes go to `.trash/`; every change has an Undo button
+- Activity log per workspace, exportable as JSON lines
+- `AGENTS.md` in the folder root is loaded as project instructions
+- Streaming thinking in collapsible blocks; tool cards that expand to arguments, diff and output; parallel calls grouped
+- Steering: messages sent mid-run are delivered after the current tool calls, or immediately if only text is streaming
+- Runs continue in the background (foreground service) with an approval notification when needed
+
+**Usage and caching**
+- Usage dashboard (Settings → Usage & costs): today / 7 days / 30 days, spend with trend vs the previous period, cache-hit ring, spending or token bar chart, token mix (cache hits, misses, writes, output), per-model breakdown, and every request with provider, model, tokens and cost
+- Exact cost from OpenRouter; other providers estimated from published prices including cache read/write rates
+- Token, cache and cost line under every reply
+- Prompt caching tuned for high hit rates: tools and system prompt never change within a chat, history is append-only (undo is reported in the next turn instead of rewriting old results), Claude gets cache breakpoints with an optional 1-hour lifetime (direct and via OpenRouter), OpenAI gets a per-chat prompt_cache_key, others cache the stable prefix automatically
+
+**Chat**
+- Attachments with no app-side limit (images, PDFs, text/code, WAV/MP3, video where the model accepts it), streamed into requests without loading whole files into memory; only blocked when the provider says the model can't read that type
+- Saved chat history per folder
 
 ## Build the APK
 

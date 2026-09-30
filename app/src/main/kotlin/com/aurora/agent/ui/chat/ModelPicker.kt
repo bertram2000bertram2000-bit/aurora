@@ -23,7 +23,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -31,6 +33,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -46,43 +49,70 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.aurora.agent.model.Catalog
+import com.aurora.agent.data.ModelListState
+import com.aurora.agent.data.Settings
+import com.aurora.agent.model.ApiFormat
 import com.aurora.agent.model.Modality
 import com.aurora.agent.model.ModelInfo
-import com.aurora.agent.model.formatContext
+import com.aurora.agent.model.Providers
 import com.aurora.agent.model.formatPrice
+import com.aurora.agent.model.formatTokens
 import com.aurora.agent.ui.theme.Aurora
 import com.aurora.agent.ui.theme.glass
 
-/** Small pill used for providers, modalities and tags. */
 @Composable
-private fun Tag(text: String, color: Color = Aurora.InkDim, modifier: Modifier = Modifier) {
+private fun Tag(text: String, color: Color = Aurora.InkDim) {
     Text(
         text,
         style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
         color = color,
-        modifier = modifier
+        modifier = Modifier
             .clip(RoundedCornerShape(50))
-            .background(color.copy(alpha = 0.12f))
+            .background(color.copy(alpha = 0.13f))
             .padding(horizontal = 8.dp, vertical = 3.dp),
     )
 }
 
 @Composable
-private fun CapabilityRow(
-    label: String,
-    modalities: Set<Modality>,
-    price: Double?,
-) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+private fun Chip(label: String, count: Int?, selected: Boolean, onClick: () -> Unit) {
+    Row(
+        Modifier
+            .clip(RoundedCornerShape(50))
+            .then(
+                if (selected) Modifier.background(Aurora.Accent)
+                else Modifier.border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(50)),
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         Text(
             label,
-            style = MaterialTheme.typography.labelSmall,
-            color = Aurora.InkFaint,
-            modifier = Modifier.width(30.dp),
+            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+            color = if (selected) Color.White else Aurora.InkDim,
         )
+        if (count != null) {
+            Spacer(Modifier.width(6.dp))
+            Text(
+                count.toString(),
+                style = MaterialTheme.typography.labelSmall,
+                color = if (selected) Color.White.copy(alpha = 0.8f) else Aurora.InkFaint,
+            )
+        }
+    }
+}
+
+/** "IN  Text Image PDF   $3.00 /1M" */
+@Composable
+private fun CapabilityRow(label: String, modalities: Set<Modality>?, price: Double?) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, style = MaterialTheme.typography.labelSmall, color = Aurora.InkFaint, modifier = Modifier.width(32.dp))
         Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            Modality.entries.filter { it in modalities }.forEach { Tag(it.label, Aurora.Cyan) }
+            if (modalities == null) {
+                Tag("unknown", Aurora.InkFaint)
+            } else {
+                Modality.entries.filter { it in modalities }.forEach { Tag(it.label, Aurora.Cyan) }
+            }
         }
         Text(
             formatPrice(price),
@@ -90,11 +120,9 @@ private fun CapabilityRow(
             fontFamily = FontFamily.Monospace,
             color = if (price == 0.0) Aurora.Mint else Aurora.Ink,
         )
-        Text(
-            if (price != null && price > 0.0) " /1M" else "",
-            style = MaterialTheme.typography.labelSmall,
-            color = Aurora.InkFaint,
-        )
+        if (price != null && price > 0.0) {
+            Text(" /1M", style = MaterialTheme.typography.labelSmall, color = Aurora.InkFaint)
+        }
     }
 }
 
@@ -127,35 +155,75 @@ private fun ModelCard(model: ModelInfo, selected: Boolean, onClick: () -> Unit) 
                 )
             }
             if (selected) {
-                Box(
-                    Modifier.size(26.dp).background(Aurora.Accent, CircleShape),
-                    contentAlignment = Alignment.Center,
-                ) {
+                Box(Modifier.size(26.dp).background(Aurora.Accent, CircleShape), contentAlignment = Alignment.Center) {
                     Icon(Icons.Default.Check, "Selected", tint = Color.White, modifier = Modifier.size(16.dp))
                 }
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Tag("${formatContext(model.contextTokens)} context", Aurora.Violet)
-            if (model.reasoning) Tag("reasoning", Aurora.Magenta)
-            model.maxAttachmentBytes?.let { Tag("files ≤ ${it / (1024 * 1024)} MB", Aurora.Amber) }
+            Tag("${formatTokens(model.contextTokens)} context", Aurora.Violet)
+            model.maxOutputTokens?.let { Tag("${formatTokens(it)} out", Aurora.Violet) }
+            if (model.reasoning == true) Tag("reasoning", Aurora.Magenta)
         }
         CapabilityRow("IN", model.inputs, model.inputPerM)
         CapabilityRow("OUT", model.outputs, model.outputPerM)
+        model.metaSource?.let {
+            Text("Details from $it", style = MaterialTheme.typography.labelSmall, color = Aurora.InkFaint)
+        }
     }
 }
 
+private fun ageLabel(fetchedAt: Long): String {
+    if (fetchedAt <= 1L) return ""
+    val mins = (System.currentTimeMillis() - fetchedAt) / 60_000
+    return when {
+        mins < 1 -> "Updated just now"
+        mins < 60 -> "Updated ${mins}m ago"
+        mins < 60 * 24 -> "Updated ${mins / 60}h ago"
+        else -> "Updated ${mins / (60 * 24)}d ago"
+    }
+}
+
+/**
+ * Provider categories on top (only ones with a key), vendor filter for aggregators like
+ * OpenRouter, search, then the live model list with context, inputs/outputs and prices.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ModelPickerSheet(current: ModelInfo, onSelect: (ModelInfo) -> Unit, onDismiss: () -> Unit) {
+fun ModelPickerSheet(
+    settings: Settings,
+    lists: Map<String, ModelListState>,
+    current: ModelInfo?,
+    onSelect: (ModelInfo) -> Unit,
+    onRefresh: (String) -> Unit,
+    onOpenSettings: () -> Unit,
+    onDismiss: () -> Unit,
+) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var providerId by remember { mutableStateOf(current.providerId) }
+    val providers = Providers.withDemo.filter { settings.isConfigured(it) }
+    var providerId by remember {
+        mutableStateOf(current?.providerId?.takeIf { id -> providers.any { it.id == id } } ?: providers.first().id)
+    }
+    var vendor by remember(providerId) { mutableStateOf<String?>(null) }
     var query by remember { mutableStateOf("") }
-    val provider = Catalog.provider(providerId)
-    val models = remember(providerId, query) {
+    val preset = Providers.byId(providerId) ?: Providers.DEMO
+    val listState = lists[providerId] ?: ModelListState()
+
+    // First visit to a provider with no cached list: fetch it.
+    LaunchedEffect(providerId) {
+        if (preset.format != ApiFormat.MOCK && listState.models.isEmpty() && !listState.loading) onRefresh(providerId)
+    }
+
+    val vendors = remember(listState.models) {
+        listState.models.mapNotNull { it.vendor }.groupingBy { it }.eachCount()
+            .entries.sortedByDescending { it.value }.map { it.key to it.value }
+    }
+    val shown = remember(listState.models, vendor, query) {
         val q = query.trim().lowercase()
-        if (q.isEmpty()) provider.models
-        else provider.models.filter { it.name.lowercase().contains(q) || it.id.lowercase().contains(q) }
+        listState.models.filter { m ->
+            (vendor == null || m.vendor == vendor) &&
+                (q.isEmpty() || m.name.lowercase().contains(q) || m.id.lowercase().contains(q))
+        }
     }
 
     ModalBottomSheet(
@@ -164,69 +232,82 @@ fun ModelPickerSheet(current: ModelInfo, onSelect: (ModelInfo) -> Unit, onDismis
         containerColor = Color(0xFF0C0719),
         contentColor = Aurora.Ink,
     ) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .fillMaxHeight(0.85f)
-                .navigationBarsPadding(),
-        ) {
-            Text(
-                "Choose a model",
-                style = MaterialTheme.typography.titleLarge,
-                color = Aurora.Ink,
-                modifier = Modifier.padding(horizontal = 20.dp),
-            )
-            Text(
-                "Sample catalog. Live lists with real prices from each provider arrive with the API adapters.",
-                style = MaterialTheme.typography.bodySmall,
-                color = Aurora.InkFaint,
-                modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 12.dp),
-            )
+        Column(Modifier.fillMaxWidth().fillMaxHeight(0.88f).navigationBarsPadding()) {
+            Text("Choose a model", style = MaterialTheme.typography.titleLarge, color = Aurora.Ink, modifier = Modifier.padding(horizontal = 20.dp))
 
-            // Provider categories
+            if (providers.size == 1) {
+                // Only the demo is available.
+                Column(
+                    Modifier.padding(16.dp).fillMaxWidth().glass(RoundedCornerShape(16.dp), tint = 0.5f, glow = Aurora.Amber).padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text("No API keys yet", style = MaterialTheme.typography.titleMedium, color = Aurora.Ink)
+                    Text(
+                        "Add a key for OpenRouter, Anthropic, OpenAI, Gemini or OpenCode and its models appear here, fetched live.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Aurora.InkDim,
+                    )
+                    PillButton("Open settings", onOpenSettings)
+                }
+            }
+
             LazyRow(
-                contentPadding = PaddingValues(horizontal = 16.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                items(Catalog.providers, key = { it.id }) { p ->
-                    val sel = p.id == providerId
-                    Row(
-                        Modifier
-                            .clip(RoundedCornerShape(50))
-                            .then(
-                                if (sel) Modifier.background(Aurora.Accent)
-                                else Modifier.border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(50)),
-                            )
-                            .clickable { providerId = p.id }
-                            .padding(horizontal = 14.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            p.name,
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = if (sel) Color.White else Aurora.InkDim,
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            p.models.size.toString(),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (sel) Color.White.copy(alpha = 0.8f) else Aurora.InkFaint,
-                        )
+                items(providers, key = { it.id }) { p ->
+                    val count = lists[p.id]?.models?.size?.takeIf { it > 0 }
+                    Chip(p.name, count, p.id == providerId) {
+                        providerId = p.id
+                        query = ""
                     }
                 }
             }
 
-            Text(
-                provider.tagline,
-                style = MaterialTheme.typography.bodySmall,
-                color = Aurora.InkDim,
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
-            )
+            Row(Modifier.padding(horizontal = 20.dp).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(preset.tagline, style = MaterialTheme.typography.bodySmall, color = Aurora.InkDim)
+                    val age = ageLabel(listState.fetchedAt)
+                    if (age.isNotEmpty()) Text(age, style = MaterialTheme.typography.labelSmall, color = Aurora.InkFaint)
+                }
+                if (preset.format != ApiFormat.MOCK) {
+                    Box(
+                        Modifier.size(40.dp).clip(CircleShape).clickable(enabled = !listState.loading) { onRefresh(providerId) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (listState.loading) {
+                            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = Aurora.Cyan)
+                        } else {
+                            Icon(Icons.Default.Refresh, "Refresh models", tint = Aurora.InkDim)
+                        }
+                    }
+                }
+            }
 
-            // Search
+            listState.error?.let { err ->
+                Text(
+                    err,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Aurora.Danger,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
+                )
+            }
+
+            if (vendors.size > 1) {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    item(key = "all") { Chip("All", listState.models.size, vendor == null) { vendor = null } }
+                    items(vendors, key = { it.first }) { (v, n) ->
+                        Chip(v, n, vendor == v) { vendor = if (vendor == v) null else v }
+                    }
+                }
+            }
+
             Row(
                 Modifier
-                    .padding(horizontal = 16.dp)
+                    .padding(horizontal = 16.dp, vertical = 6.dp)
                     .fillMaxWidth()
                     .glass(RoundedCornerShape(14.dp), tint = 0.5f)
                     .padding(horizontal = 12.dp, vertical = 10.dp),
@@ -236,7 +317,7 @@ fun ModelPickerSheet(current: ModelInfo, onSelect: (ModelInfo) -> Unit, onDismis
                 Spacer(Modifier.width(8.dp))
                 Box(Modifier.weight(1f)) {
                     if (query.isEmpty()) {
-                        Text("Search ${provider.name} models", style = MaterialTheme.typography.bodyMedium, color = Aurora.InkFaint)
+                        Text("Search ${preset.name} models", style = MaterialTheme.typography.bodyMedium, color = Aurora.InkFaint)
                     }
                     BasicTextField(
                         value = query,
@@ -251,16 +332,18 @@ fun ModelPickerSheet(current: ModelInfo, onSelect: (ModelInfo) -> Unit, onDismis
 
             LazyColumn(
                 Modifier.weight(1f),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 16.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                items(models, key = { it.id }) { m ->
-                    ModelCard(m, selected = m.id == current.id && m.providerId == current.providerId) { onSelect(m) }
+                items(shown, key = { it.providerId + "|" + it.id }) { m ->
+                    ModelCard(m, selected = current != null && m.id == current.id && m.providerId == current.providerId) {
+                        onSelect(m)
+                    }
                 }
-                if (models.isEmpty()) {
-                    item {
+                if (shown.isEmpty() && !listState.loading) {
+                    item(key = "empty") {
                         Text(
-                            "No models match.",
+                            if (listState.models.isEmpty()) "No models loaded yet." else "No models match.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = Aurora.InkFaint,
                             modifier = Modifier.padding(8.dp),

@@ -187,7 +187,7 @@ fun AttachmentChip(
 @Composable
 fun AttachmentStrip(
     attachments: List<Attachment>,
-    model: ModelInfo,
+    model: ModelInfo?,
     onRemove: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {

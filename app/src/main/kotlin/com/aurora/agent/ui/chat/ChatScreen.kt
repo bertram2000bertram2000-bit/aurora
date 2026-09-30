@@ -33,6 +33,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -40,38 +43,48 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.viewmodel.compose.viewModel
 import com.aurora.agent.ChatViewModel
+import com.aurora.agent.data.Settings
 import com.aurora.agent.model.AttachCheck
 import com.aurora.agent.model.ChatMessage
 import com.aurora.agent.model.ChatUiState
+import com.aurora.agent.model.DemoModels
+import com.aurora.agent.model.ErrorBlock
 import com.aurora.agent.model.ModelInfo
 import com.aurora.agent.model.PermissionMode
+import com.aurora.agent.model.Providers
 import com.aurora.agent.model.Role
 import com.aurora.agent.model.TextBlock
 import com.aurora.agent.model.ThinkingBlock
 import com.aurora.agent.model.ToolBlock
+import com.aurora.agent.model.Usage
+import com.aurora.agent.model.Workspace
+import com.aurora.agent.model.formatTokens
+import com.aurora.agent.model.formatUsd
 import com.aurora.agent.model.checkAttachment
 import com.aurora.agent.ui.theme.Aurora
-import com.aurora.agent.ui.theme.AuroraBackground
 import com.aurora.agent.ui.theme.glass
-import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.launch
 
 // ------------------------------------------------------------------ list rows
@@ -96,6 +109,14 @@ private data class ToolsRow(val blocks: List<ToolBlock>) : ListRow {
     override val key: String get() = "g-${blocks.first().id}"
 }
 
+private data class ErrorRow(val block: ErrorBlock) : ListRow {
+    override val key: String get() = "e-${block.id}"
+}
+
+private data class UsageRow(val messageId: String, val usage: Usage) : ListRow {
+    override val key: String get() = "n-$messageId"
+}
+
 /** Flattens messages into one row per block so long answers scroll smoothly. */
 private fun buildRows(messages: List<ChatMessage>): List<ListRow> {
     val rows = mutableListOf<ListRow>()
@@ -116,6 +137,10 @@ private fun buildRows(messages: List<ChatMessage>): List<ListRow> {
                     rows += TextRow(b)
                     i++
                 }
+                is ErrorBlock -> {
+                    rows += ErrorRow(b)
+                    i++
+                }
                 is ToolBlock -> {
                     val group = mutableListOf(b)
                     var j = i + 1
@@ -133,6 +158,7 @@ private fun buildRows(messages: List<ChatMessage>): List<ListRow> {
                 }
             }
         }
+        m.usage?.let { rows += UsageRow(m.id, it) }
     }
     return rows
 }
@@ -140,109 +166,182 @@ private fun buildRows(messages: List<ChatMessage>): List<ListRow> {
 // ------------------------------------------------------------------ screen
 
 @Composable
-fun ChatScreen(vm: ChatViewModel = viewModel()) {
+fun ChatScreen(
+    vm: ChatViewModel,
+    onOpenSettings: () -> Unit,
+    onOpenChats: () -> Unit,
+    onOpenActivity: (String) -> Unit,
+) {
     val state by vm.state.collectAsStateWithLifecycle()
+    val settings by vm.settings.collectAsStateWithLifecycle()
+    val lists by vm.modelLists.collectAsStateWithLifecycle()
+    val wsState by vm.workspaces.collectAsStateWithLifecycle()
+    val demoMode by vm.demoMode.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var draft by rememberSaveable { mutableStateOf("") }
     var showPicker by remember { mutableStateOf(false) }
+    var showWorkspaces by remember { mutableStateOf(false) }
+    val model = settings.selectedModel
+    val workspace = wsState.workspaces.firstOrNull { it.id == state.workspaceId }
+    val mode = workspace?.mode ?: demoMode
+    val isDemo = model?.providerId == Providers.DEMO.id
 
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         vm.addAttachments(uris.map { attachmentFromUri(context, it) })
     }
 
-    val blocked = state.draftAttachments.any { checkAttachment(it, state.model) is AttachCheck.Blocked }
-    val canSend = (draft.isNotBlank() || state.draftAttachments.isNotEmpty()) && !blocked
+    val blocked = state.draftAttachments.any { checkAttachment(it, model) is AttachCheck.Blocked }
+    val canSend = model != null && (draft.isNotBlank() || state.draftAttachments.isNotEmpty()) && !blocked
 
-    Box(Modifier.fillMaxSize().background(Aurora.Bg)) {
-        AuroraBackground()
+    Column(Modifier.fillMaxSize().systemBarsPadding().imePadding()) {
+        Header(
+            workspace = workspace,
+            running = state.running,
+            onWorkspace = { showWorkspaces = true },
+            onChats = onOpenChats,
+            onNewChat = {
+                vm.newChat()
+                draft = ""
+            },
+            onOpenSettings = onOpenSettings,
+        )
 
-        Column(Modifier.fillMaxSize().systemBarsPadding().imePadding()) {
-            Header(state.workspace, onNewChat = { vm.newChat(); draft = "" })
-
-            Box(Modifier.weight(1f)) {
-                if (state.messages.isEmpty()) {
-                    EmptyState(state, onPick = { vm.send(it) })
-                } else {
-                    MessageList(state, onDecision = vm::decide)
-                }
+        Box(Modifier.weight(1f)) {
+            if (state.messages.isEmpty()) {
+                EmptyState(
+                    settings = settings,
+                    workspace = workspace,
+                    onPickWorkspace = { showWorkspaces = true },
+                    onPick = { vm.send(it) },
+                    onOpenSettings = onOpenSettings,
+                    onUseDemo = { vm.selectModel(DemoModels.list.first()) },
+                    onChooseModel = { showPicker = true },
+                )
+            } else {
+                MessageList(state, onDecision = vm::decide, onUndo = vm::undo)
             }
-
-            QueuePanel(
-                queue = state.queue,
-                onEdit = { id -> vm.takeQueuedForEdit(id)?.let { draft = it } },
-                onCancel = vm::cancelQueued,
-                modifier = Modifier.padding(bottom = 8.dp),
-            )
-
-            ComposerToolbar(
-                model = state.model,
-                mode = state.mode,
-                onModel = { showPicker = true },
-                onMode = vm::setMode,
-            )
-
-            InputBar(
-                value = draft,
-                onValueChange = { draft = it },
-                attachments = state.draftAttachments,
-                model = state.model,
-                running = state.running,
-                canSend = canSend,
-                onAttach = { filePicker.launch(arrayOf("*/*")) },
-                onRemoveAttachment = vm::removeAttachment,
-                onSend = {
-                    vm.send(draft)
-                    draft = ""
-                },
-                onStop = vm::stop,
-                modifier = Modifier.padding(bottom = 10.dp),
-            )
         }
 
-        if (showPicker) {
-            ModelPickerSheet(
-                current = state.model,
-                onSelect = {
-                    vm.selectModel(it)
-                    showPicker = false
-                },
-                onDismiss = { showPicker = false },
-            )
-        }
+        QueuePanel(
+            queue = state.queue,
+            onEdit = { id -> vm.takeQueuedForEdit(id)?.let { draft = it } },
+            onCancel = vm::cancelQueued,
+            modifier = Modifier.padding(bottom = 8.dp),
+        )
+
+        ComposerToolbar(
+            model = model,
+            settings = settings,
+            mode = mode,
+            showMode = workspace != null || isDemo,
+            running = state.running,
+            onModel = { showPicker = true },
+            onMode = vm::setMode,
+            onEmergencyStop = vm::emergencyStop,
+            onPrompt = vm::setActivePrompt,
+            onEditPrompts = onOpenSettings,
+        )
+
+        InputBar(
+            value = draft,
+            onValueChange = { draft = it },
+            attachments = state.draftAttachments,
+            model = model,
+            running = state.running,
+            canSend = canSend,
+            onAttach = { filePicker.launch(arrayOf("*/*")) },
+            onRemoveAttachment = vm::removeAttachment,
+            onSend = {
+                vm.send(draft)
+                draft = ""
+            },
+            onStop = vm::stop,
+            modifier = Modifier.padding(bottom = 10.dp),
+        )
+    }
+
+    if (showWorkspaces) {
+        WorkspaceSheet(
+            state = wsState,
+            currentId = state.workspaceId,
+            running = state.running,
+            onSelect = { id ->
+                vm.selectWorkspace(id)
+                showWorkspaces = false
+            },
+            onAdd = { uri -> vm.addWorkspace(uri) },
+            onRemove = vm::removeWorkspace,
+            onActivity = { id ->
+                showWorkspaces = false
+                onOpenActivity(id)
+            },
+            onDismiss = { showWorkspaces = false },
+        )
+    }
+
+    if (showPicker) {
+        ModelPickerSheet(
+            settings = settings,
+            lists = lists,
+            current = model,
+            onSelect = {
+                vm.selectModel(it)
+                showPicker = false
+            },
+            onRefresh = vm::refreshModels,
+            onOpenSettings = {
+                showPicker = false
+                onOpenSettings()
+            },
+            onDismiss = { showPicker = false },
+        )
     }
 }
 
 @Composable
-private fun Header(workspace: String, onNewChat: () -> Unit) {
+private fun Header(
+    workspace: Workspace?,
+    running: Boolean,
+    onWorkspace: () -> Unit,
+    onChats: () -> Unit,
+    onNewChat: () -> Unit,
+    onOpenSettings: () -> Unit,
+) {
     Row(
         Modifier
             .fillMaxWidth()
-            .padding(start = 20.dp, end = 12.dp, top = 8.dp, bottom = 6.dp),
+            .padding(start = 8.dp, end = 4.dp, top = 8.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            "Aurora",
-            style = MaterialTheme.typography.titleLarge.copy(brush = Aurora.AccentWarm),
-        )
-        Spacer(Modifier.weight(1f))
+        Box(Modifier.size(42.dp).clip(CircleShape).clickable(onClick = onChats), contentAlignment = Alignment.Center) {
+            Icon(Icons.Default.Menu, "Chat history", tint = Aurora.Ink, modifier = Modifier.size(22.dp))
+        }
+        Text("Aurora", style = MaterialTheme.typography.titleLarge.copy(brush = Aurora.AccentWarm))
+        Spacer(Modifier.width(10.dp))
         Row(
             Modifier
-                .glass(RoundedCornerShape(50), tint = 0.5f)
-                .padding(horizontal = 12.dp, vertical = 7.dp),
+                .weight(1f, fill = false)
+                .glass(RoundedCornerShape(50), tint = 0.45f, glow = if (workspace != null) Aurora.Mint else null)
+                .clickable(enabled = !running, onClick = onWorkspace)
+                .padding(horizontal = 10.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            StaticDot(Aurora.Mint, Modifier.size(8.dp))
-            Spacer(Modifier.width(8.dp))
-            Text(workspace, style = MaterialTheme.typography.labelMedium, color = Aurora.Ink)
+            StaticDot(if (workspace != null) Aurora.Mint else Aurora.InkFaint, Modifier.size(7.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(
+                workspace?.name ?: "No folder",
+                style = MaterialTheme.typography.labelMedium,
+                color = if (workspace != null) Aurora.Ink else Aurora.InkDim,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Icon(Icons.Default.KeyboardArrowDown, null, tint = Aurora.InkFaint, modifier = Modifier.size(16.dp))
         }
-        Spacer(Modifier.width(8.dp))
-        Box(
-            Modifier
-                .size(40.dp)
-                .clip(CircleShape)
-                .clickable(onClick = onNewChat),
-            contentAlignment = Alignment.Center,
-        ) {
+        Spacer(Modifier.weight(0.01f))
+        Box(Modifier.size(42.dp).clip(CircleShape).clickable(onClick = onOpenSettings), contentAlignment = Alignment.Center) {
+            Icon(Icons.Default.Settings, "Settings", tint = Aurora.Ink, modifier = Modifier.size(22.dp))
+        }
+        Box(Modifier.size(42.dp).clip(CircleShape).clickable(onClick = onNewChat), contentAlignment = Alignment.Center) {
             Icon(Icons.Default.Add, "New chat", tint = Aurora.Ink, modifier = Modifier.size(24.dp))
         }
     }
@@ -256,13 +355,49 @@ private fun modeColor(m: PermissionMode): Color = when (m) {
 }
 
 @Composable
+private fun ToolbarChip(
+    label: String,
+    dot: Color,
+    onClick: () -> Unit,
+    glow: Color? = null,
+    maxWidth: Int = 170,
+) {
+    Row(
+        Modifier
+            .glass(RoundedCornerShape(50), tint = 0.6f, glow = glow)
+            .clickable(onClick = onClick)
+            .padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(8.dp).background(dot, CircleShape))
+        Spacer(Modifier.width(8.dp))
+        Text(
+            label,
+            style = MaterialTheme.typography.labelMedium,
+            color = Aurora.Ink,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.widthIn(max = maxWidth.dp),
+        )
+        Icon(Icons.Default.KeyboardArrowDown, null, tint = Aurora.InkFaint, modifier = Modifier.size(18.dp))
+    }
+}
+
+@Composable
 private fun ComposerToolbar(
-    model: ModelInfo,
+    model: ModelInfo?,
+    settings: Settings,
     mode: PermissionMode,
+    showMode: Boolean,
+    running: Boolean,
     onModel: () -> Unit,
     onMode: (PermissionMode) -> Unit,
+    onEmergencyStop: () -> Unit,
+    onPrompt: (String) -> Unit,
+    onEditPrompts: () -> Unit,
 ) {
-    var menu by remember { mutableStateOf(false) }
+    var modeMenu by remember { mutableStateOf(false) }
+    var promptMenu by remember { mutableStateOf(false) }
     Row(
         Modifier
             .fillMaxWidth()
@@ -271,42 +406,67 @@ private fun ComposerToolbar(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        // Model chip opens the picker sheet.
-        Row(
-            Modifier
-                .glass(RoundedCornerShape(50), tint = 0.6f)
-                .clickable(onClick = onModel)
-                .padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(Modifier.size(8.dp).background(Aurora.Accent, CircleShape))
-            Spacer(Modifier.width(8.dp))
-            Text(
-                model.name,
-                style = MaterialTheme.typography.labelMedium,
-                color = Aurora.Ink,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.widthIn(max = 170.dp),
-            )
-            Icon(Icons.Default.KeyboardArrowDown, null, tint = Aurora.InkFaint, modifier = Modifier.size(18.dp))
+        ToolbarChip(
+            label = model?.name ?: "Choose model",
+            dot = if (model == null) Aurora.Amber else Aurora.Magenta,
+            onClick = onModel,
+            glow = if (model == null) Aurora.Amber else null,
+        )
+
+        Box {
+            ToolbarChip(label = settings.activePrompt.name, dot = Aurora.Cyan, onClick = { promptMenu = true }, maxWidth = 120)
+            DropdownMenu(expanded = promptMenu, onDismissRequest = { promptMenu = false }) {
+                settings.prompts.forEach { p ->
+                    DropdownMenuItem(
+                        text = {
+                            Column {
+                                Text(
+                                    p.name,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = if (p.id == settings.activePromptId) Aurora.Magenta else Aurora.Ink,
+                                )
+                                Text(
+                                    p.text.lineSequence().firstOrNull().orEmpty(),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Aurora.InkDim,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        },
+                        onClick = {
+                            onPrompt(p.id)
+                            promptMenu = false
+                        },
+                    )
+                }
+                DropdownMenuItem(
+                    text = { Text("Edit system prompts…", color = Aurora.Cyan) },
+                    onClick = {
+                        promptMenu = false
+                        onEditPrompts()
+                    },
+                )
+            }
         }
 
-        // Permission mode chip: tap to switch instantly.
-        Box {
-            Row(
-                Modifier
-                    .glass(RoundedCornerShape(50), tint = 0.6f, glow = modeColor(mode))
-                    .clickable { menu = true }
-                    .padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(Modifier.size(8.dp).background(modeColor(mode), CircleShape))
-                Spacer(Modifier.width(8.dp))
-                Text(mode.label, style = MaterialTheme.typography.labelMedium, color = Aurora.Ink)
-                Icon(Icons.Default.KeyboardArrowDown, null, tint = Aurora.InkFaint, modifier = Modifier.size(18.dp))
-            }
-            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+        if (showMode) Box {
+            ToolbarChip(label = mode.label, dot = modeColor(mode), onClick = { modeMenu = true }, glow = modeColor(mode))
+            DropdownMenu(expanded = modeMenu, onDismissRequest = { modeMenu = false }) {
+                if (running) {
+                    DropdownMenuItem(
+                        text = {
+                            Column {
+                                Text("Emergency stop", style = MaterialTheme.typography.titleMedium, color = Aurora.Danger)
+                                Text("Stop now and switch to Read-only", style = MaterialTheme.typography.bodySmall, color = Aurora.InkDim)
+                            }
+                        },
+                        onClick = {
+                            onEmergencyStop()
+                            modeMenu = false
+                        },
+                    )
+                }
                 PermissionMode.entries.forEach { m ->
                     DropdownMenuItem(
                         text = {
@@ -317,7 +477,7 @@ private fun ComposerToolbar(
                         },
                         onClick = {
                             onMode(m)
-                            menu = false
+                            modeMenu = false
                         },
                     )
                 }
@@ -327,62 +487,121 @@ private fun ComposerToolbar(
 }
 
 @Composable
-private fun EmptyState(state: ChatUiState, onPick: (String) -> Unit) {
+private fun EmptyState(
+    settings: Settings,
+    workspace: Workspace?,
+    onPickWorkspace: () -> Unit,
+    onPick: (String) -> Unit,
+    onOpenSettings: () -> Unit,
+    onUseDemo: () -> Unit,
+    onChooseModel: () -> Unit,
+) {
+    val model = settings.selectedModel
+    val hasRealProvider = Providers.all.any { settings.isConfigured(it) }
     Column(
-        Modifier
-            .fillMaxSize()
-            .padding(horizontal = 28.dp),
+        Modifier.fillMaxSize().padding(horizontal = 28.dp),
         verticalArrangement = Arrangement.Center,
     ) {
-        Text(
-            "What shall we build?",
-            style = MaterialTheme.typography.titleLarge.copy(brush = Aurora.AccentWarm),
-        )
-        Spacer(Modifier.size(8.dp))
-        Text(
-            "Sandboxed to ${state.workspace}. ${state.mode.label} mode: ${state.mode.blurb.lowercase()}",
-            style = MaterialTheme.typography.bodyMedium,
-            color = Aurora.InkDim,
-        )
-        Spacer(Modifier.size(20.dp))
-        listOf(
-            "Explain what's in this workspace",
-            "Find and fix a bug in the main file",
-            "Summarise my notes and list the TODOs",
-        ).forEach { s ->
-            Text(
-                s,
-                style = MaterialTheme.typography.bodyMedium,
-                color = Aurora.Ink,
-                modifier = Modifier
-                    .padding(bottom = 8.dp)
-                    .glass(RoundedCornerShape(50), tint = 0.55f)
-                    .clickable { onPick(s) }
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-            )
+        Text("What shall we build?", style = MaterialTheme.typography.titleLarge.copy(brush = Aurora.AccentWarm))
+        Spacer(Modifier.size(10.dp))
+        when {
+            !hasRealProvider && model == null -> {
+                Text(
+                    "Add an API key to talk to a real model. Keys are encrypted with the Android Keystore " +
+                        "and only ever sent to the provider they belong to.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Aurora.InkDim,
+                )
+                Spacer(Modifier.size(18.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    PillButton("Add API key", onOpenSettings)
+                    PillButton("Try offline demo", onUseDemo, filled = false)
+                }
+            }
+            model == null -> {
+                Text("Pick a model to start.", style = MaterialTheme.typography.bodyMedium, color = Aurora.InkDim)
+                Spacer(Modifier.size(18.dp))
+                PillButton("Choose model", onChooseModel)
+            }
+            else -> {
+                Text(
+                    "${model.name} · prompt: ${settings.activePrompt.name}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Aurora.InkDim,
+                )
+                Spacer(Modifier.size(6.dp))
+                Text(
+                    if (workspace != null) {
+                        "Working in \"${workspace.name}\". ${workspace.mode.label} mode: ${workspace.mode.blurb.lowercase()}"
+                    } else {
+                        "No folder attached, so the model can't see your files."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Aurora.InkFaint,
+                )
+                if (workspace == null && model.providerId != Providers.DEMO.id) {
+                    Spacer(Modifier.size(10.dp))
+                    PillButton("Attach a folder", onPickWorkspace, filled = false)
+                }
+                Spacer(Modifier.size(20.dp))
+                val suggestions = when {
+                    model.providerId == Providers.DEMO.id ->
+                        listOf("Find and fix a bug in the main file", "Summarise my notes and list the TODOs")
+                    workspace != null -> listOf(
+                        "Give me an overview of this folder",
+                        "Find TODOs and list them by file",
+                        "Look for bugs in the main source file",
+                    )
+                    else -> listOf(
+                        "Explain how HTTPS keeps my data safe",
+                        "Write a Kotlin function that reverses the words in a sentence",
+                        "Help me plan a productive week",
+                    )
+                }
+                suggestions.forEach { s ->
+                    Text(
+                        s,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Aurora.Ink,
+                        modifier = Modifier
+                            .padding(bottom = 8.dp)
+                            .glass(RoundedCornerShape(50), tint = 0.55f)
+                            .clickable { onPick(s) }
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                    )
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun MessageList(state: ChatUiState, onDecision: (String, Boolean) -> Unit) {
+private fun MessageList(state: ChatUiState, onDecision: (String, Boolean) -> Unit, onUndo: (String) -> Unit) {
     val rows = remember(state.messages) { buildRows(state.messages) }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
+
+    // Follow the stream until the user drags upward; resume once they're back at the bottom.
     var follow by remember { mutableStateOf(true) }
-
-    // Stop following when the user scrolls away from the bottom; resume when they return.
-    LaunchedEffect(listState) {
-        snapshotFlow { listState.isScrollInProgress }
-            .filter { !it }
-            .collect { follow = !listState.canScrollForward }
+    val atBottom by remember { derivedStateOf { !listState.canScrollForward } }
+    val dragWatcher = remember(listState) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput && available.y > 0f && listState.canScrollBackward) {
+                    follow = false
+                }
+                return Offset.Zero
+            }
+        }
     }
-    // Keep the newest streamed text in view while following.
+    LaunchedEffect(atBottom) {
+        if (atBottom) follow = true
+    }
     LaunchedEffect(state.revision, follow) {
-        if (follow) listState.scrollBy(1_000_000f)
+        if (follow && rows.isNotEmpty()) listState.scrollBy(1_000_000f)
     }
 
-    Box(Modifier.fillMaxSize()) {
+    Box(Modifier.fillMaxSize().nestedScroll(dragWatcher)) {
         LazyColumn(
             state = listState,
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 16.dp),
@@ -398,21 +617,23 @@ private fun MessageList(state: ChatUiState, onDecision: (String, Boolean) -> Uni
                             .glass(RoundedCornerShape(20.dp), tint = 0.6f)
                             .padding(horizontal = 16.dp, vertical = 14.dp),
                     ) { RichText(row.block.text) }
-                    is ToolsRow -> ToolGroup(row.blocks, onDecision)
+                    is ToolsRow -> ToolGroup(row.blocks, onDecision, onUndo)
+                    is ErrorRow -> ErrorCard(row.block.message)
+                    is UsageRow -> UsageLine(row.usage)
                 }
             }
         }
 
         AnimatedVisibility(
-            visible = !follow,
+            visible = !follow && !atBottom,
             enter = fadeIn(),
             exit = fadeOut(),
-            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp),
+            modifier = Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = 12.dp),
         ) {
             Box(
                 Modifier
                     .size(42.dp)
-                    .glass(CircleShape, tint = 0.8f)
+                    .glass(CircleShape, tint = 0.85f)
                     .clickable {
                         follow = true
                         scope.launch { listState.scrollBy(1_000_000f) }
@@ -422,6 +643,46 @@ private fun MessageList(state: ChatUiState, onDecision: (String, Boolean) -> Uni
                 Icon(Icons.Default.KeyboardArrowDown, "Jump to latest", tint = Aurora.Ink)
             }
         }
+    }
+}
+
+/** "18.4K in · 96% cached · 812 out" under each reply, so cache hits are visible. */
+@Composable
+private fun UsageLine(u: Usage) {
+    val pct = u.cachedPercent
+    val color = when {
+        u.cached == 0 -> Aurora.InkFaint
+        pct >= 70 -> Aurora.Mint
+        else -> Aurora.Amber
+    }
+    val parts = buildList {
+        add("${formatTokens(u.input)} in")
+        if (u.cached > 0) add("$pct% cached")
+        if (u.cacheWrite > 0) add("${formatTokens(u.cacheWrite)} cache write")
+        add("${formatTokens(u.output)} out")
+        u.cost?.let { add((if (u.costEstimated) "≈" else "") + formatUsd(it)) }
+    }
+    Text(
+        parts.joinToString(" · "),
+        style = MaterialTheme.typography.labelSmall,
+        color = color,
+        modifier = Modifier.fillMaxWidth().padding(end = 6.dp),
+        textAlign = TextAlign.End,
+    )
+}
+
+@Composable
+private fun ErrorCard(message: String) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .glass(RoundedCornerShape(16.dp), tint = 0.7f, glow = Aurora.Danger)
+            .padding(14.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
+        Icon(Icons.Default.Warning, null, tint = Aurora.Danger, modifier = Modifier.size(20.dp))
+        Spacer(Modifier.width(10.dp))
+        Text(message, style = MaterialTheme.typography.bodyMedium, color = Aurora.Ink)
     }
 }
 
@@ -453,10 +714,7 @@ private fun UserBubble(msg: ChatMessage) {
                     )
                     .padding(horizontal = 16.dp, vertical = 11.dp),
             ) {
-                Text(
-                    msg.text,
-                    style = MaterialTheme.typography.bodyLarge.merge(TextStyle(color = Color.White)),
-                )
+                Text(msg.text, style = MaterialTheme.typography.bodyLarge.merge(TextStyle(color = Color.White)))
             }
         }
     }

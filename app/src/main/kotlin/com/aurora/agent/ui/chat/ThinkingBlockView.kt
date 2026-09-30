@@ -59,6 +59,7 @@ fun ThinkingBlockView(block: ThinkingBlock, modifier: Modifier = Modifier) {
     }
     val seconds = (elapsedMs / 1000).toInt()
     val label = when {
+        block.redacted != null -> "Thinking (encrypted by the provider)"
         block.streaming -> "Thinking… ${seconds}s"
         seconds < 1 -> "Thought briefly"
         else -> "Thought for ${seconds}s"
