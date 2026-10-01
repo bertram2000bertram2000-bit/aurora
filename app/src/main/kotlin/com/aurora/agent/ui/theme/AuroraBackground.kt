@@ -9,6 +9,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
+import kotlinx.coroutines.flow.first
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ShaderBrush
 
@@ -71,6 +79,14 @@ half4 main(float2 fragCoord) {
 }
 """
 
+/**
+ * Lets heavy content (a running artifact, a game) pause the animated background so the GPU is
+ * free for it. Each holder adds one; the animation resumes when all are released.
+ */
+object Backdrop {
+    var holds by mutableIntStateOf(0)
+}
+
 @Composable
 fun AuroraBackground(modifier: Modifier = Modifier, intensity: Float = 0.62f) {
     val shader = remember { RuntimeShader(SHADER_SRC) }
@@ -78,25 +94,49 @@ fun AuroraBackground(modifier: Modifier = Modifier, intensity: Float = 0.62f) {
     var time by remember { mutableFloatStateOf(0f) }
 
     LaunchedEffect(Unit) {
-        var start = -1L
-        var last = 0L
+        var last = -1L
+        var elapsed = 0L
         while (true) {
+            if (Backdrop.holds > 0) {
+                // Paused: no frames requested at all until the holders let go.
+                snapshotFlow { Backdrop.holds }.first { it == 0 }
+                last = -1L
+            }
             androidx.compose.runtime.withFrameNanos { now ->
-                if (start < 0) start = now
-                if (now - last >= FRAME_INTERVAL_NS) {
+                if (last < 0) last = now
+                val dt = now - last
+                if (dt >= FRAME_INTERVAL_NS) {
+                    elapsed += minOf(dt, 100_000_000L)
                     last = now
-                    time = (now - start) / 1_000_000_000f
+                    time = elapsed / 1_000_000_000f
                 }
             }
         }
     }
 
-    Canvas(modifier.fillMaxSize()) {
-        shader.setFloatUniform("resolution", size.width, size.height)
-        shader.setFloatUniform("time", time)
-        shader.setFloatUniform("intensity", intensity)
-        drawRect(brush)
+    // The gradient is soft, so it's rendered at a third of the screen resolution into its own layer
+    // and scaled up: about a ninth of the GPU work for the same look.
+    BoxWithConstraints(modifier.fillMaxSize()) {
+        val w = maxWidth / SCALE
+        val h = maxHeight / SCALE
+        Canvas(
+            Modifier
+                .size(w, h)
+                .graphicsLayer {
+                    scaleX = SCALE
+                    scaleY = SCALE
+                    transformOrigin = TransformOrigin(0f, 0f)
+                    compositingStrategy = CompositingStrategy.Offscreen
+                },
+        ) {
+            shader.setFloatUniform("resolution", size.width, size.height)
+            shader.setFloatUniform("time", time)
+            shader.setFloatUniform("intensity", intensity)
+            drawRect(brush)
+        }
     }
 }
+
+private const val SCALE = 3f
 
 private const val FRAME_INTERVAL_NS = 33_000_000L

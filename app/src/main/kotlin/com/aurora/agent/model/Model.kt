@@ -68,6 +68,8 @@ data class ToolBlock(
     val agentChatId: String? = null,
     /** "artifactId@version" for artifact calls, so the card can show what was made. */
     val artifactRef: String? = null,
+    /** A [GeoMap] as JSON, for location tools: shown as a map in the chat. */
+    val map: String? = null,
 ) : Block
 
 /** A request that failed: bad key, network error, rejected file. Shown as a red card. */
@@ -106,6 +108,8 @@ data class Usage(
     val costEstimated: Boolean = false,
     /** Covered by a flat subscription (ClinePass): no per-token charge. */
     val subscription: Boolean = false,
+    /** What the provider said was left right after this request, e.g. "52/60 req · 79K/80K tok". */
+    val limits: String? = null,
 ) {
     /** Input tokens billed at the full rate. */
     val uncached: Int get() = (input - cached - cacheWrite).coerceAtLeast(0)
@@ -151,6 +155,8 @@ sealed interface ModelEvent {
     data class Text(val delta: String) : ModelEvent
     data class ToolCall(val id: String, val name: String, val args: String, val signature: String? = null) : ModelEvent
     data class Usage(val usage: com.aurora.agent.model.Usage) : ModelEvent
+    /** A tool call's arguments are still streaming in (large ones, like an artifact, take a while). */
+    data class ToolCallProgress(val index: Int, val name: String, val chars: Int) : ModelEvent
     /** The reply stopped because it hit the output token limit. */
     data object Truncated : ModelEvent
 }
@@ -163,6 +169,8 @@ data class ToolResult(
     val undoId: String? = null,
     /** "artifactId@version" when the call created or changed an artifact. */
     val artifactRef: String? = null,
+    /** A [GeoMap] as JSON when the call has something to show on a map. */
+    val map: String? = null,
 )
 
 fun modelKeyOf(m: ModelInfo): String = m.providerId + "|" + m.id

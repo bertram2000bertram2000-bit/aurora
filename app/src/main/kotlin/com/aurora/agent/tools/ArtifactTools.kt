@@ -28,7 +28,8 @@ class ArtifactTools(private val store: ArtifactStore, private val chatId: String
                 "The page runs in a phone WebView (about 400×800 px portrait, also full screen and landscape): include " +
                 "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">, size to the viewport, use touch " +
                 "events (no hover, no keyboard-only controls; add on-screen buttons or swipe/tap controls for games), and " +
-                "avoid alert/confirm/prompt. Games: requestAnimationFrame loop, a start/restart button, score, pause when " +
+                "avoid alert/confirm/prompt. It must load fast on mobile data: prefer system fonts (font-family: system-ui) and plain JS; " +
+                "only pull a web font or library when it adds a lot. Games: requestAnimationFrame loop, a start/restart button, score, pause when " +
                 "the page is hidden, and scale with devicePixelRatio for crisp canvases. localStorage works for high scores.\n\n" +
                 "Commands: create (title, type, content) → returns an id; rewrite (id, content) replaces it entirely; " +
                 "edit (id, old_string, new_string) changes one exact, unique piece (cheaper for small fixes); view (id) " +

@@ -38,6 +38,7 @@ class OpenAiCompatProvider(
         var id: String = ""
         var name: String = ""
         val args = StringBuilder()
+        var reported = 0
     }
 
     /**
@@ -102,6 +103,9 @@ class OpenAiCompatProvider(
             }
             body.put("tools", arr)
         }
+        // Gateways otherwise apply their own (sometimes small) default, which cuts long outputs
+        // like artifacts off mid-way.
+        if (openRouterLike) model.maxOutputTokens?.let { body.put("max_tokens", minOf(it, 65_536)) }
         if (openRouterLike && !settings.showThinking) {
             body.put("reasoning", JSONObject().put("exclude", true))
         }
@@ -144,6 +148,10 @@ class OpenAiCompatProvider(
                     val fn = c.optJSONObject("function") ?: continue
                     fn.str("name")?.takeIf { it.isNotEmpty() && call.name.isEmpty() }?.let { call.name = it }
                     fn.str("arguments")?.let { call.args.append(it) }
+                    if (call.name.isNotEmpty() && call.args.length - call.reported >= PROGRESS_STEP) {
+                        call.reported = call.args.length
+                        emit(ModelEvent.ToolCallProgress(c.optInt("index", i), call.name, call.args.length))
+                    }
                 }
             }
         }

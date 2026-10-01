@@ -105,6 +105,9 @@ class CompositeTools(private val parts: List<ToolRuntime>) : ToolRuntime {
         owner(call.name)?.execute(call)
             ?: ToolResult(output = "Error: unknown tool \"${call.name}\".", isError = true, summary = "Unknown tool")
 
-    /** Undo ids are only issued by workspace tools, which come first. */
-    override suspend fun undo(undoId: String): String = parts.first().undo(undoId)
+    /** Undo ids come from workspace tools, or from device tools (marked with their prefix). */
+    override suspend fun undo(undoId: String): String {
+        val owner = if (undoId.startsWith(DeviceTools.UNDO_PREFIX)) parts.firstOrNull { it is DeviceTools } else null
+        return (owner ?: parts.first()).undo(undoId)
+    }
 }

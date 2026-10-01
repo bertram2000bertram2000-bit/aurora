@@ -205,6 +205,7 @@ fun ChatScreen(
     vm: ChatViewModel,
     onOpenSettings: () -> Unit,
     onOpenChats: () -> Unit,
+    onOpenDrawer: () -> Unit,
     onOpenActivity: (String) -> Unit,
     onOpenDebug: () -> Unit,
 ) {
@@ -281,7 +282,7 @@ fun ChatScreen(
             running = state.running,
             onWorkspace = { showWorkspaces = true },
             onProjects = { showProjects = true },
-            onChats = onOpenChats,
+            onChats = onOpenDrawer,
             onNewChat = { vm.newChat() },
             onOpenSettings = onOpenSettings,
         )
@@ -307,6 +308,7 @@ fun ChatScreen(
                     actions,
                     onRetry = vm::retryLast,
                     onOpenDebug = onOpenDebug,
+                    onSend = { vm.send(it) },
                     onMessageAction = { m, a ->
                         when (a) {
                             MessageAction.COPY -> clipboard.setText(AnnotatedString(m.text))
@@ -324,7 +326,7 @@ fun ChatScreen(
             currentId = state.chatId,
             titles = chatsTitles(vm),
             onOpen = vm::openChat,
-            onOpenChats = onOpenChats,
+            onOpenChats = onOpenDrawer,
         )
 
         state.retryStatus?.let { RetryLine(it) }
@@ -356,7 +358,11 @@ fun ChatScreen(
                     showAttach = false
                     filePicker.launch(arrayOf("*/*"))
                 },
-                photosLabel = if (videoOk) "Photos & videos" else "Photos",
+                onLocation = {
+                    showAttach = false
+                    vm.attachLocation()
+                },
+                photosLabel = if (videoOk) "Media" else "Photos",
             )
         }
 
@@ -513,7 +519,7 @@ private fun Header(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.size(42.dp).clip(CircleShape).clickable(onClick = onChats), contentAlignment = Alignment.Center) {
-            Icon(Icons.Default.Menu, "Chat history", tint = Aurora.Ink, modifier = Modifier.size(22.dp))
+            Icon(Icons.Default.Menu, "Open sidebar", tint = Aurora.Ink, modifier = Modifier.size(22.dp))
         }
         Text("Aurora", style = MaterialTheme.typography.titleLarge.copy(brush = Aurora.AccentWarm))
         Spacer(Modifier.width(10.dp))
@@ -807,6 +813,7 @@ private fun MessageList(
     onRetry: () -> Unit,
     onOpenDebug: () -> Unit,
     onMessageAction: (ChatMessage, MessageAction) -> Unit,
+    onSend: (String) -> Unit,
 ) {
     val rows = remember(state.messages) { buildRows(state.messages) }
     var actionsFor by remember { mutableStateOf<String?>(null) }
@@ -839,7 +846,7 @@ private fun MessageList(
         if (follow && rows.isNotEmpty()) listState.scrollBy(1_000_000f)
     }
 
-    CompositionLocalProvider(LocalChatId provides state.chatId) {
+    CompositionLocalProvider(LocalChatId provides state.chatId, LocalSendMessage provides onSend) {
         Box(Modifier.fillMaxSize().nestedScroll(dragWatcher)) {
             LazyColumn(
                 state = listState,
@@ -910,6 +917,7 @@ private fun UsageLine(u: Usage) {
         if (u.cacheWrite > 0) add("${formatTokens(u.cacheWrite)} cache write")
         add("${formatTokens(u.output)} out")
         if (u.subscription) add("ClinePass") else u.cost?.let { add((if (u.costEstimated) "≈" else "") + formatUsd(it)) }
+        u.limits?.let { add("left: $it") }
     }
     Text(
         parts.joinToString(" · "),
@@ -1238,13 +1246,14 @@ private fun RewindDialog(
 
 /** Where an attachment comes from: the photo picker, the camera, or any file. */
 @Composable
-private fun AttachTray(onPhotos: () -> Unit, onCamera: () -> Unit, onFiles: () -> Unit, photosLabel: String) {
+private fun AttachTray(onPhotos: () -> Unit, onCamera: () -> Unit, onFiles: () -> Unit, onLocation: () -> Unit, photosLabel: String) {
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         AttachTile("🖼️", photosLabel, Aurora.Magenta, onPhotos, Modifier.weight(1f))
         AttachTile("📷", "Camera", Aurora.Cyan, onCamera, Modifier.weight(1f))
+        AttachTile("📍", "Location", Aurora.Mint, onLocation, Modifier.weight(1f))
         AttachTile("📄", "Files", Aurora.Violet, onFiles, Modifier.weight(1f))
     }
 }

@@ -11,6 +11,9 @@ An Android AI agent: chat with any model through your own API keys, and let it w
 - Picker grouped by provider, then by vendor for OpenRouter, with search and refresh
 - Named system prompts, switchable from the chat
 
+**Sidebar**
+- Swipe from the left or tap ☰: new chat, search across chat titles, projects (open, create, edit; each with its own color and a live dot while one of its chats works), recent chats grouped Today / Yesterday / 7 days / 30 days / Older with live status (working, waiting for you, background jobs), long-press to delete, and Usage (today's spend) and Settings at the bottom
+
 **Projects**
 - A project saves a folder, a system prompt (the app's, a saved one, or its own), project instructions, a default model and subagent rules (on/off, model, extra rules). Pick one from the folder chip; new chats in it start with all of that, and the chat list shows which project a chat belongs to
 
@@ -22,7 +25,11 @@ An Android AI agent: chat with any model through your own API keys, and let it w
 **Agent**
 - Workspaces: pick a folder with Android's folder picker; the agent is sandboxed to it (Android grants only that folder, and every path is resolved inside it with `..` escapes rejected)
 - File tools: list_dir, read_file, find_files (glob), search_files, write_file, edit_file (several edits per call), move_file, delete_file — on a fast storage layer that lists a folder in one query and caches it per call
-- Terminal: run_command runs bash in Termux inside the workspace folder (Python, pip, git, Node, anything you install). Set up from Settings → Tools & terminal
+- Terminal: run_command runs bash in Termux inside the workspace folder (Python, pip, git, Node, anything you install). Set up from Settings → Tools & terminal with one pasted command: it starts a small token-protected bridge on 127.0.0.1 inside Termux (and on every Termux start), so no Android permission grant is needed; Stop and time limits kill the process
+- Phone-wide reading: device_list / device_read / device_find / device_search read any file on the phone (Download, Documents, DCIM, SD cards) in every chat, with or without a folder, never needing approval. device_write / device_edit / device_delete change files outside the workspace only after your explicit approval, in every mode including Full auto (blocked in Read-only), with Undo and a restorable `.aurora-trash`. Aurora's own data (the key vault) is off limits. Needs All files access; a failing call shows a button to turn it on
+- Location & maps: get_location, find_places ("nearest bathroom", "coffee", "pharmacy") and show_route (walking, driving, cycling, transit) ask before every call, in every mode. Results show as a map in the chat (you, the places, the route); tapping it opens Google Maps with the same directions. Free OpenStreetMap data by default (Overpass, Nominatim, OSRM); with a Google Maps Platform key (Settings → Location & maps) places, routes and the map come from Google. Works without Google Play services
+- Share your location from the + menu: it's attached to the message you're writing (coordinates, address, Google Maps link)
+- Fast file access (Settings → Tools & terminal → All files access): folders on internal storage are then read directly instead of through Android's document layer, and search_files reads files on 6 threads with a memory cache of recent contents, so repeated searches over a project take milliseconds
 - web_fetch: pages and docs as readable text
 - Every call has a time limit (configurable per kind, with a maximum); the agent can ask for a longer one or run slow work as a background job (job_output, stop_job, list_jobs), and each running card has Background and Stop buttons. A finished job wakes an idle agent with a note
 - Subagents: spawn_agent hands a self-contained task to a new agent with its own context and, optionally, another model. Each one is its own chat you can open; several can run at once (limit in Settings). Default model and prompt are set in Settings → Subagents
@@ -41,6 +48,8 @@ An Android AI agent: chat with any model through your own API keys, and let it w
 
 **Usage and caching**
 - Usage dashboard (Settings → Usage & costs): today / 7 days / 30 days, spend with trend vs the previous period, cache-hit ring, spending or token bar chart, token mix (cache hits, misses, writes, output), per-model breakdown, and every request with provider, model, tokens and cost
+- Per provider: filter chips switch the whole dashboard to one provider (global totals stay complete and up to date); a provider card shows spend, requests and models per provider
+- Provider limits: account info from OpenRouter (key limit, credit left, daily/weekly/monthly spend, rate limit) and Cline (credit balance, plan, renewal); rate-limit headers from every response (requests and tokens left, Anthropic, OpenAI-style and OpenRouter formats) are shown as bars and stored with each request, so each request row and each reply's usage line shows what was left after it
 - Exact cost from OpenRouter; other providers estimated from published prices including cache read/write rates
 - Token, cache and cost line under every reply
 - Prompt caching tuned for high hit rates: tools and system prompt never change within a chat, history is append-only (undo is reported in the next turn instead of rewriting old results), Claude gets cache breakpoints with an optional 1-hour lifetime (direct and via OpenRouter), OpenAI gets a per-chat prompt_cache_key, others cache the stable prefix automatically

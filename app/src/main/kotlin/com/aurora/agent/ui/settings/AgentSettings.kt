@@ -5,6 +5,9 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -162,6 +165,37 @@ fun ToolsCard(settings: Settings, onTimeouts: (Int, Int, Int) -> Unit) {
         }, Modifier.fillMaxWidth())
 
         Spacer(Modifier.size(2.dp))
+        Text("Phone-wide reading & fast search", style = MaterialTheme.typography.titleMedium, color = Aurora.Ink)
+        val fast = remember(checkKey) { com.aurora.agent.tools.DirectFiles.granted() }
+        Text(
+            "With Android's \"All files access\" the agent can read any file on the phone (Download, Documents, DCIM, SD " +
+                "cards), in every chat, without asking. Changing or deleting anything outside the chat's folder always waits " +
+                "for your approval, even in Full auto, and can be undone. Workspace searches also read files directly: " +
+                "typically 5 to 20 times faster. Aurora's own data (your keys) stays off limits.",
+            style = MaterialTheme.typography.bodySmall,
+            color = Aurora.InkDim,
+        )
+        StatusLine("All files access", fast)
+        if (!fast) {
+            PillButton("Turn on", {
+                runCatching {
+                    context.startActivity(
+                        Intent(
+                            android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                            Uri.fromParts("package", context.packageName, null),
+                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                    )
+                }.onFailure {
+                    runCatching {
+                        context.startActivity(
+                            Intent(android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                        )
+                    }
+                }
+            }, filled = false)
+        }
+
+        Spacer(Modifier.size(2.dp))
         Text("Terminal (Termux)", style = MaterialTheme.typography.titleMedium, color = Aurora.Ink)
         Text(
             "run_command runs bash in Termux inside the workspace folder, so the agent can use Python, pip, git, " +
@@ -169,8 +203,18 @@ fun ToolsCard(settings: Settings, onTimeouts: (Int, Int, Int) -> Unit) {
             style = MaterialTheme.typography.bodySmall,
             color = Aurora.InkDim,
         )
+        var bridge by remember { mutableStateOf<com.aurora.agent.service.BridgeHealth?>(null) }
+        LaunchedEffect(checkKey) { bridge = com.aurora.agent.service.TermuxBridge.health(context) }
+        val setup = remember { com.aurora.agent.service.TermuxBridge.setupCommand(context) }
         StatusLine("Termux installed", installed)
-        StatusLine("Permission to run commands", permitted)
+        StatusLine("Aurora bridge running in Termux", bridge != null)
+        if (bridge != null && bridge?.storage == false) {
+            Text(
+                "Termux can't see your phone's storage yet, so commands can't reach workspace folders. In Termux run: termux-setup-storage",
+                style = MaterialTheme.typography.bodySmall,
+                color = Aurora.Amber,
+            )
+        }
 
         if (!installed) {
             PillButton("Get Termux (F-Droid)", {
@@ -182,40 +226,29 @@ fun ToolsCard(settings: Settings, onTimeouts: (Int, Int, Int) -> Unit) {
                 }
             })
             Text(
-                "Use the F-Droid or GitHub build. The Play Store build is outdated and doesn't support this.",
+                "Use the F-Droid or GitHub build. The Play Store build is outdated.",
                 style = MaterialTheme.typography.bodySmall,
                 color = Aurora.InkFaint,
             )
-        } else if (!permitted) {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                PillButton("Grant permission", { grant.launch(TermuxRunner.PERMISSION) })
-                PillButton("Open app settings", openAppInfo, filled = false)
-            }
+        } else {
             Text(
-                if (needsManualGrant) {
-                    "Android didn't show the permission prompt. Tap \"Open app settings\", then Permissions → " +
-                        "Additional permissions → \"Run commands in Termux environment\" → Allow. If it isn't listed there, " +
-                        "Termux was installed after Aurora: install this Aurora update again (or reinstall Aurora) so Android picks up Termux's permission."
+                if (bridge == null) {
+                    "1. Copy the command  2. Paste it into Termux and press Enter (allow storage if asked)  3. Come back and tap Test. " +
+                        "It installs a small bridge that only Aurora can use (secret token, this phone only). It starts by itself whenever Termux opens."
                 } else {
-                    "If no prompt appears: App settings → Permissions → Additional permissions → \"Run commands in Termux environment\"."
+                    "Connected. If Termux gets closed, just open it again and the bridge restarts."
                 },
-                style = MaterialTheme.typography.bodySmall,
-                color = if (needsManualGrant) Aurora.Amber else Aurora.InkFaint,
-            )
-        }
-
-        if (installed) {
-            Text(
-                "Run this once in Termux. It lets Aurora send commands, installs Python and git, and asks for storage access:",
                 style = MaterialTheme.typography.bodySmall,
                 color = Aurora.InkDim,
             )
-            CodeSurface(TermuxRunner.SETUP_COMMAND)
+            Box(Modifier.fillMaxWidth().heightIn(max = 160.dp).verticalScroll(rememberScrollState())) {
+                CodeSurface(setup.lineSequence().first() + "\n… (" + setup.lines().size + " lines, copy to see all)")
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                PillButton(if (copied) "Copied" else "Copy command", {
-                    clipboard.setText(AnnotatedString(TermuxRunner.SETUP_COMMAND))
+                PillButton(if (copied) "Copied" else "Copy setup command", {
+                    clipboard.setText(AnnotatedString(setup))
                     copied = true
-                }, filled = false)
+                }, filled = bridge == null)
                 PillButton(if (testing) "Testing…" else "Test", {
                     if (!testing) {
                         testing = true
@@ -225,25 +258,40 @@ fun ToolsCard(settings: Settings, onTimeouts: (Int, Int, Int) -> Unit) {
                                 TermuxRunner.run(context, "echo ready; python3 --version 2>&1 || echo 'python3 missing'", null, 20)
                             }
                             testResult = when {
-                                r == null -> "✗ No answer from Termux. Open Termux once, run the setup command, then test again."
+                                r == null -> "✗ No answer from Termux. Open Termux, paste the setup command, then test again."
                                 r.error != null -> "✗ " + r.error
                                 r.exitCode == 0 -> "✓ " + r.stdout.trim().replace("\n", " · ")
                                 else -> "✗ exit ${r.exitCode}: " + (r.stderr.ifBlank { r.stdout }).trim().take(300)
                             }
                             testing = false
+                            checkKey++
                         }
                     }
-                })
+                }, filled = bridge != null)
             }
             testResult?.let {
                 Text(it, style = MaterialTheme.typography.bodySmall, color = if (it.startsWith("✓")) Aurora.Mint else Aurora.Danger)
             }
-            if (testing) {
+            if (!permitted) {
                 Text(
-                    "If nothing comes back, open Termux once and run the command above.",
+                    "Optional alternative: Termux's \"Run commands\" permission. Not needed with the bridge; Android often hides it " +
+                        "when Termux was installed after Aurora.",
                     style = MaterialTheme.typography.bodySmall,
                     color = Aurora.InkFaint,
                 )
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    PillButton("Request permission", { grant.launch(TermuxRunner.PERMISSION) }, filled = false)
+                    PillButton("App settings", openAppInfo, filled = false)
+                }
+                if (needsManualGrant) {
+                    Text(
+                        "Android refused without asking. Use the bridge above instead.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Aurora.Amber,
+                    )
+                }
+            } else {
+                StatusLine("Permission route (fallback)", true)
             }
         }
     }
@@ -256,6 +304,94 @@ private fun StatusLine(label: String, ok: Boolean) {
         Spacer(Modifier.width(10.dp))
         Text(label, style = MaterialTheme.typography.bodyMedium, color = Aurora.Ink, modifier = Modifier.weight(1f))
         Text(if (ok) "Yes" else "No", style = MaterialTheme.typography.labelMedium, color = if (ok) Aurora.Mint else Aurora.Amber)
+    }
+}
+
+/**
+ * Location tools and maps: the permission, and an optional Google Maps Platform key that switches
+ * places, routes and the in-chat map from OpenStreetMap to Google.
+ */
+@Composable
+fun LocationCard() {
+    val context = LocalContext.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val store = remember { com.aurora.agent.data.AppGraph.store(context) }
+    var checkKey by remember { mutableIntStateOf(0) }
+    LaunchedEffect(lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { checkKey++ }
+    }
+    val granted = remember(checkKey) { com.aurora.agent.service.LocationAccess.granted(context) }
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { checkKey++ }
+    var saved by remember { mutableStateOf(store.apiKey(com.aurora.agent.session.GOOGLE_MAPS_KEY_ID).orEmpty()) }
+    var key by remember { mutableStateOf(saved) }
+    var reveal by remember { mutableStateOf(false) }
+
+    Column(
+        Modifier.fillMaxWidth().glass(RoundedCornerShape(18.dp), tint = 0.55f).padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(
+            "The agent can get your location, find places near you and show routes on a map in the chat. " +
+                "Every one of those calls waits for your approval, in every mode. You can also attach your location " +
+                "to a message from the + menu. Tapping a map opens Google Maps.",
+            style = MaterialTheme.typography.bodySmall,
+            color = Aurora.InkDim,
+        )
+        StatusLine("Location permission", granted)
+        if (!granted) {
+            PillButton("Allow location", {
+                runCatching {
+                    ask.launch(arrayOf(android.Manifest.permission.ACCESS_FINE_LOCATION, android.Manifest.permission.ACCESS_COARSE_LOCATION))
+                }
+            }, filled = false)
+        }
+
+        Text("Google Maps key (optional)", style = MaterialTheme.typography.titleMedium, color = Aurora.Ink)
+        Text(
+            "Without a key, places come from OpenStreetMap and routes from OSRM (free, no account), drawn on a dark " +
+                "OpenStreetMap map. With a Google Maps Platform key, places and routes come from Google and the map in the " +
+                "chat is Google's own. Enable Places API (New), Routes API and Maps Embed API for the key, and don't " +
+                "restrict it to Android apps (the embedded map loads like a web page).",
+            style = MaterialTheme.typography.bodySmall,
+            color = Aurora.InkDim,
+        )
+        OutlinedTextField(
+            value = key,
+            onValueChange = { key = it.trim() },
+            label = { Text("API key") },
+            singleLine = true,
+            visualTransformation = if (reveal) androidx.compose.ui.text.input.VisualTransformation.None
+            else androidx.compose.ui.text.input.PasswordVisualTransformation(),
+            trailingIcon = {
+                Text(
+                    if (reveal) "Hide" else "Show",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = Aurora.InkDim,
+                    modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { reveal = !reveal }.padding(8.dp),
+                )
+            },
+            colors = fieldColors(),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            PillButton("Save", {
+                store.setApiKey(com.aurora.agent.session.GOOGLE_MAPS_KEY_ID, key.ifBlank { null })
+                saved = key
+            }, enabled = key != saved)
+            if (saved.isNotBlank()) {
+                PillButton("Remove", {
+                    store.setApiKey(com.aurora.agent.session.GOOGLE_MAPS_KEY_ID, null)
+                    saved = ""
+                    key = ""
+                }, filled = false, color = Aurora.Danger)
+            }
+            Spacer(Modifier.weight(1f))
+            Text(
+                if (saved.isNotBlank()) "Using Google" else "Using OpenStreetMap",
+                style = MaterialTheme.typography.labelMedium,
+                color = if (saved.isNotBlank()) Aurora.Mint else Aurora.InkDim,
+            )
+        }
     }
 }
 

@@ -63,6 +63,40 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     fun send(text: String) = session.send(text)
     fun addAttachments(items: List<Attachment>) = session.addAttachments(items)
     fun removeAttachment(id: String) = session.removeAttachment(id)
+
+    /**
+     * Attaches the phone's current location to the message being written, as a small text file the
+     * model reads (coordinates, address, Google Maps link).
+     */
+    fun attachLocation() {
+        val target = session
+        target.notify("Getting your location…")
+        viewModelScope.launch {
+            try {
+                val text = mgr.locationNote()
+                val app = getApplication<Application>()
+                val file = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    val dir = java.io.File(app.filesDir, "shared").apply { mkdirs() }
+                    java.io.File(dir, "location-" + System.currentTimeMillis() + ".txt").apply { writeText(text) }
+                }
+                // Aurora's own file: read back through the content resolver like any attachment.
+                val uri = "file://" + file.absolutePath
+                target.addAttachments(
+                    listOf(
+                        Attachment(
+                            com.aurora.agent.model.newId(), uri, "My location.txt", "text/plain",
+                            file.length(), com.aurora.agent.model.AttachmentKind.TEXT,
+                        ),
+                    ),
+                )
+                target.notify("Location attached: " + (text.lineSequence().drop(1).firstOrNull()?.removePrefix("Address: ")?.take(60) ?: "coordinates"))
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                target.notify("Couldn't get your location: " + (e.message ?: e.javaClass.simpleName).take(140))
+            }
+        }
+    }
     fun stop() = session.stop()
 
     /** Kill switch: stops this chat and every other running one, and drops this chat's folder to Read-only. */

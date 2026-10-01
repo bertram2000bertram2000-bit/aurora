@@ -39,6 +39,7 @@ internal object ChatCodec {
         m.usage?.let { u ->
             val uo = JSONObject().put("in", u.input).put("cached", u.cached).put("write", u.cacheWrite).put("out", u.output)
                 .put("est", u.costEstimated).put("sub", u.subscription)
+            u.limits?.let { uo.put("lim", it) }
             u.cost?.let { uo.put("usd", it) }
             o.put("usage", uo)
         }
@@ -73,6 +74,7 @@ internal object ChatCodec {
                     cost = if (u.has("usd")) u.getDouble("usd") else null,
                     costEstimated = u.optBoolean("est", false),
                     subscription = u.optBoolean("sub", false),
+                    limits = if (u.has("lim")) u.getString("lim") else null,
                 )
             },
             attachments = (0 until atts.length()).map { i ->
@@ -113,6 +115,7 @@ internal object ChatCodec {
                 b.jobOutput?.let { o.put("jobOut", it.take(20_000)) }
                 b.agentChatId?.let { o.put("agent", it) }
                 b.artifactRef?.let { o.put("art", it) }
+                b.map?.let { o.put("map", it) }
                 val diff = JSONArray()
                 b.diff.forEach { d -> diff.put(JSONArray().put(d.kind.name).put(d.text)) }
                 o.put("diff", diff)
@@ -165,6 +168,7 @@ internal object ChatCodec {
                     jobOutput = if (o.has("jobOut")) o.getString("jobOut") else null,
                     agentChatId = if (o.has("agent")) o.getString("agent") else null,
                     artifactRef = if (o.has("art")) o.getString("art") else null,
+                    map = if (o.has("map")) o.getString("map") else null,
                 )
             }
             else -> null

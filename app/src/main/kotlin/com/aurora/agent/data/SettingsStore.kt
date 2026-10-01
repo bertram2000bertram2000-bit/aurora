@@ -200,7 +200,7 @@ class SettingsStore(context: Context) {
             activePromptId = active,
             selectedModel = selected,
             showThinking = prefs.getBoolean("showThinking", true),
-            maxOutputTokens = prefs.getInt("maxOut", 16_000),
+            maxOutputTokens = prefs.getInt("maxOut", 32_000),
             cacheLongTtl = prefs.getBoolean("cacheLong", true),
             toolTimeoutSec = prefs.getInt("toolTimeout", 90),
             commandTimeoutSec = prefs.getInt("cmdTimeout", 300),

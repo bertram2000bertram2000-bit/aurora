@@ -12,8 +12,19 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.rememberDrawerState
+import androidx.compose.ui.graphics.Color
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.aurora.agent.data.Project
+import com.aurora.agent.ui.chat.ProjectEditor
+import kotlinx.coroutines.launch
+import com.aurora.agent.service.LocationAccess
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -42,32 +53,118 @@ fun AuroraApp() {
         if (!granted) notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
 
+    // Location tools and the attach menu ask for the permission through LocationAccess; the dialog lives here.
+    val locationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
+        LocationAccess.result(result.values.any { it })
+    }
+    val locationPending by LocationAccess.pending.collectAsStateWithLifecycle()
+    // Saved so a recreated activity doesn't open a second dialog for the same request (the result of
+    // the first still arrives through the re-registered launcher).
+    var locationAsked by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(locationPending) {
+        if (!locationPending) locationAsked = false
+        if (locationPending && !locationAsked) {
+            locationAsked = true
+            runCatching {
+                locationPermission.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+            }.onFailure { LocationAccess.result(false) }
+        }
+    }
+
+    val drawer = rememberDrawerState(DrawerValue.Closed)
+    val scope = rememberCoroutineScope()
+    var editingProject by remember { mutableStateOf<Pair<Project, Boolean>?>(null) }
+    val closeDrawer: () -> Unit = { scope.launch { drawer.close() } }
+
     Box(Modifier.fillMaxSize().background(Aurora.Bg)) {
+        // Outside the drawer so the panel's translucent glass shows the moving aurora behind it.
         AuroraBackground()
-        val current = screen
-        val backTo = when {
-            current == "usage" -> "settings"
-            current.startsWith("debug:") -> current.removePrefix("debug:")
-            else -> "chat"
-        }
-        if (current != "chat") BackHandler { screen = backTo }
-        when {
-            current == "settings" -> SettingsScreen(
-                onBack = { screen = "chat" },
-                onOpenUsage = { screen = "usage" },
-                onOpenDebug = { screen = "debug:settings" },
+        ModalNavigationDrawer(
+            drawerState = drawer,
+            // Swipe-to-open only on the chat itself; other screens have their own back arrows.
+            gesturesEnabled = screen == "chat" || drawer.isOpen,
+            scrimColor = Color.Black.copy(alpha = 0.55f),
+            drawerContent = {
+                AuroraDrawer(
+                    vm = chatVm,
+                    drawerState = drawer,
+                    onClose = closeDrawer,
+                    onNavigate = { target ->
+                        screen = target
+                        closeDrawer()
+                    },
+                    onEditProject = { p, isNew -> editingProject = p to isNew },
+                )
+            },
+        ) {
+            Screens(
+                screen = screen,
+                onScreen = { screen = it },
+                chatVm = chatVm,
+                onOpenDrawer = { scope.launch { drawer.open() } },
             )
-            current.startsWith("debug:") -> DebugScreen(onBack = { screen = backTo })
-            current == "usage" -> UsageScreen(onBack = { screen = "settings" })
-            current == "chats" -> ChatsScreen(chatVm, onBack = { screen = "chat" })
-            current.startsWith("activity:") -> ActivityLogScreen(current.removePrefix("activity:"), onBack = { screen = "chat" })
-            else -> ChatScreen(
-                chatVm,
-                onOpenSettings = { screen = "settings" },
-                onOpenChats = { screen = "chats" },
-                onOpenActivity = { id -> screen = "activity:$id" },
-                onOpenDebug = { screen = "debug:chat" },
-            )
         }
+        // Registered last, so back closes the sidebar before it navigates anywhere.
+        BackHandler(enabled = drawer.isOpen) { closeDrawer() }
+    }
+
+    editingProject?.let { (p, isNew) ->
+        val settings by chatVm.settings.collectAsStateWithLifecycle()
+        val wsState by chatVm.workspaces.collectAsStateWithLifecycle()
+        val lists by chatVm.modelLists.collectAsStateWithLifecycle()
+        ProjectEditor(
+            initial = p,
+            isNew = isNew,
+            settings = settings,
+            workspaces = wsState,
+            lists = lists,
+            onRefreshModels = chatVm::refreshModels,
+            onSave = { saved ->
+                editingProject = null
+                chatVm.saveProject(saved)
+                if (isNew) {
+                    // A new project opens right away.
+                    chatVm.selectProject(saved.id)
+                    screen = "chat"
+                    closeDrawer()
+                }
+            },
+            onDelete = {
+                editingProject = null
+                chatVm.deleteProject(p.id)
+            },
+            onDismiss = { editingProject = null },
+        )
+    }
+}
+
+@Composable
+private fun Screens(screen: String, onScreen: (String) -> Unit, chatVm: ChatViewModel, onOpenDrawer: () -> Unit) {
+    val current = screen
+    val backTo = when {
+        current == "usage" -> "settings"
+        current.startsWith("debug:") -> current.removePrefix("debug:")
+        else -> "chat"
+    }
+    if (current != "chat") BackHandler { onScreen(backTo) }
+    when {
+        current == "settings" -> SettingsScreen(
+            onBack = { onScreen("chat") },
+            onOpenUsage = { onScreen("usage") },
+            onOpenDebug = { onScreen("debug:settings") },
+        )
+        current.startsWith("debug:") -> DebugScreen(onBack = { onScreen(backTo) })
+        // "usage" comes from Settings and goes back there; "usage:chat" comes from the sidebar.
+        current == "usage" || current == "usage:chat" -> UsageScreen(onBack = { onScreen(backTo) })
+        current == "chats" -> ChatsScreen(chatVm, onBack = { onScreen("chat") })
+        current.startsWith("activity:") -> ActivityLogScreen(current.removePrefix("activity:"), onBack = { onScreen("chat") })
+        else -> ChatScreen(
+            chatVm,
+            onOpenSettings = { onScreen("settings") },
+            onOpenChats = { onScreen("chats") },
+            onOpenDrawer = onOpenDrawer,
+            onOpenActivity = { id -> onScreen("activity:$id") },
+            onOpenDebug = { onScreen("debug:chat") },
+        )
     }
 }

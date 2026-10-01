@@ -94,3 +94,6 @@ fun toolResultText(b: ToolBlock): Pair<String, Boolean> {
     val clipped = if (text.length > MAX_RESULT_CHARS) text.take(MAX_RESULT_CHARS) + "\n… output truncated" else text
     return clipped to isError
 }
+
+/** Emit a ToolCallProgress roughly every this many characters of streamed arguments. */
+internal const val PROGRESS_STEP = 1536

@@ -61,12 +61,27 @@ import com.aurora.agent.data.ArtifactConsole
 import com.aurora.agent.data.ArtifactMeta
 import com.aurora.agent.data.ArtifactStore
 import com.aurora.agent.ui.theme.Aurora
+import com.aurora.agent.ui.theme.Backdrop
+import androidx.compose.runtime.DisposableEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.aurora.agent.ui.theme.glass
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /** The chat whose messages are on screen; artifact cards read their files from it. */
 val LocalChatId = compositionLocalOf { "" }
+
+/** Sends a message in the current chat (used by "Ask to fix"). */
+val LocalSendMessage = compositionLocalOf<(String) -> Unit> { {} }
+
+/** Pauses the animated background while a live artifact is on screen, so the GPU is free for it. */
+@Composable
+private fun HoldBackdrop() {
+    DisposableEffect(Unit) {
+        Backdrop.holds++
+        onDispose { Backdrop.holds-- }
+    }
+}
 
 /** What an artifact card loads: the source of one version plus its title and type. */
 private data class Loaded(val meta: ArtifactMeta, val version: Int, val content: String)
@@ -223,6 +238,7 @@ fun ArtifactCard(ref: String, modifier: Modifier = Modifier) {
                         RichText(l.content)
                     }
                 } else if (!fullscreen) {
+                    HoldBackdrop()
                     ArtifactWebView(
                         document, chatId, l.meta.id, reload,
                         Modifier.fillMaxWidth().height(400.dp).padding(horizontal = 8.dp).clip(RoundedCornerShape(14.dp)),
@@ -235,6 +251,39 @@ fun ArtifactCard(ref: String, modifier: Modifier = Modifier) {
             } else {
                 Box(Modifier.padding(horizontal = 8.dp).heightIn(max = 520.dp).verticalScroll(rememberScrollState())) {
                     CodeBlock(l.content, l.meta.type)
+                }
+            }
+            val tick by ArtifactConsole.changes.collectAsStateWithLifecycle()
+            val errors = remember(tick, l.meta.id, chatId) { ArtifactConsole.take(chatId, l.meta.id) }
+            if (errors.isNotEmpty()) {
+                val send = LocalSendMessage.current
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(start = 8.dp, end = 8.dp, top = 8.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Aurora.Danger.copy(alpha = 0.12f))
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        "⚠ " + errors.size + " JavaScript error" + (if (errors.size == 1) "" else "s") + " in the preview",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Aurora.Danger,
+                    )
+                    Text(
+                        errors.takeLast(3).joinToString("\n"),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Aurora.InkDim,
+                        maxLines = 6,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    SmallButton("Ask to fix") {
+                        send(
+                            "The artifact \"" + l.meta.title + "\" (id: " + l.meta.id + ") shows these JavaScript errors in the preview:\n" +
+                                errors.joinToString("\n") { "- $it" } + "\nPlease fix them.",
+                        )
+                    }
                 }
             }
             Row(
@@ -269,6 +318,7 @@ fun ArtifactCard(ref: String, modifier: Modifier = Modifier) {
             properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
         ) {
             val document = remember(l) { artifactDocument(l.meta.type, l.content) }
+            HoldBackdrop()
             Box(Modifier.fillMaxSize().background(Color(0xFF07040F))) {
                 ArtifactWebView(document, chatId, l.meta.id, reload, Modifier.fillMaxSize())
                 Row(

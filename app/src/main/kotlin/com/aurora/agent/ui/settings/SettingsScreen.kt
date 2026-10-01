@@ -181,6 +181,9 @@ fun SettingsScreen(onBack: () -> Unit, onOpenUsage: () -> Unit, onOpenDebug: () 
             SectionLabel("Tools & terminal", Modifier.padding(start = 4.dp, top = 12.dp))
             ToolsCard(settings, onTimeouts = vm::setTimeouts)
 
+            SectionLabel("Location & maps", Modifier.padding(start = 4.dp, top = 12.dp))
+            LocationCard()
+
             SectionLabel("Subagents", Modifier.padding(start = 4.dp, top = 12.dp))
             SubagentsCard(
                 settings = settings,

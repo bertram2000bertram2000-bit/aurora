@@ -37,6 +37,8 @@ class WorkspaceTools(
     private val settings: () -> Settings,
     private val launcher: SubagentLauncher?,
     private val chatId: String,
+    /** Handles read calls whose path points outside the workspace, so the agent can always read. */
+    private val device: DeviceTools? = null,
 ) : ToolRuntime {
 
     private val appContext = context.applicationContext
@@ -309,6 +311,10 @@ class WorkspaceTools(
 
     override suspend fun execute(call: ModelEvent.ToolCall): ToolResult {
         val a = args(call)
+        // Reading is always allowed anywhere: absolute and ~ paths go to the device tools.
+        DeviceTools.READ_EQUIVALENT[call.name]?.let { other ->
+            if (device != null && DeviceTools.isDevicePath(a.str("path"))) return device.execute(call.copy(name = other))
+        }
         return try {
             when (call.name) {
                 "run_command" -> runCommand(a, call)
@@ -399,6 +405,14 @@ class WorkspaceTools(
         val pattern = a.need("pattern").trim().removePrefix("./")
         val regex = globToRegex(pattern)
         val segs = fs.segments(a.str("path") ?: ".")
+        DirectFiles.root(fs.realPath())?.let { root ->
+            val dir = DirectFiles.resolve(root, segs)?.takeIf { it.isDirectory } ?: throw ToolError("path must be a folder in the workspace.")
+            val base = if (segs.isEmpty()) "" else fs.display(segs) + "/"
+            val hits = DirectFiles.walk(dir, MAX_SCAN_FILES * 4).filter { regex.matches(it.path) }.take(MAX_FIND)
+                .map { "${base}${it.path}  (${formatBytes(it.size)})" }
+            val out = if (hits.isEmpty()) "No files match \"$pattern\"." else hits.joinToString("\n") + if (hits.size >= MAX_FIND) "\n… stopped at $MAX_FIND results" else ""
+            return ToolResult(output = out, summary = "${hits.size} files match $pattern · fast")
+        }
         val start = fs.require(segs)
         if (!start.isDirectory) throw ToolError("path must be a folder.")
         val hits = ArrayList<String>()
@@ -431,51 +445,55 @@ class WorkspaceTools(
         if (query.isBlank()) throw ToolError("query is empty.")
         val regex: Regex? = if (a.optBoolean("regex", false)) {
             try {
-                Regex(query, RegexOption.IGNORE_CASE)
+                Regex(query, setOf(RegexOption.IGNORE_CASE, RegexOption.MULTILINE))
             } catch (e: Exception) {
                 throw ToolError("Invalid regex: ${e.message}")
             }
         } else {
             null
         }
-        val needle = query.lowercase()
-        fun matcher(line: String): Boolean = regex?.containsMatchIn(line) ?: line.lowercase().contains(needle)
         val segs = fs.segments(a.str("path") ?: ".")
+        val prefix = if (segs.isEmpty()) "" else fs.display(segs) + "/"
+        val started = System.currentTimeMillis()
+        val (files, direct) = filesUnder(fs, segs)
+        val r = ParallelSearch.run(files, query, regex, MAX_SEARCH_BYTES, MAX_HITS, prefix)
+        val sb = StringBuilder()
+        if (r.nameHits.isNotEmpty()) sb.append("File names:\n").append(r.nameHits.take(MAX_HITS).joinToString("\n")).append("\n\n")
+        if (r.lineHits.isNotEmpty()) sb.append("Contents:\n").append(r.lineHits.joinToString("\n"))
+        if (sb.isEmpty()) sb.append("No matches in ${r.scanned} files.")
+        if (r.stoppedEarly) sb.append("\n… stopped at $MAX_HITS hits; narrow the search.")
+        if (files.size >= MAX_SCAN_FILES) sb.append("\n… only the first $MAX_SCAN_FILES files were searched; pass a narrower path.")
+        val ms = System.currentTimeMillis() - started
+        return ToolResult(
+            output = sb.toString().trim(),
+            summary = "${r.nameHits.size + r.lineHits.size} matches for \"$query\" · ${r.scanned} files · ${ms} ms" + if (direct) " · fast" else "",
+        )
+    }
+
+    /** Files under [segs]: read directly when All files access allows it (much faster), else through Android's picker grant. */
+    private fun filesUnder(fs: WorkspaceFs, segs: List<String>): Pair<List<FoundFile>, Boolean> {
+        DirectFiles.root(fs.realPath())?.let { root ->
+            val dir = DirectFiles.resolve(root, segs) ?: throw ToolError("\"${fs.display(segs)}\" points outside the workspace.")
+            if (!dir.exists()) throw ToolError("\"${fs.display(segs)}\" doesn't exist.")
+            if (!dir.isDirectory) throw ToolError("path must be a folder.")
+            return DirectFiles.walk(dir, MAX_SCAN_FILES) to true
+        }
         val start = fs.require(segs)
         if (!start.isDirectory) throw ToolError("path must be a folder.")
-        val nameHits = ArrayList<String>()
-        val lineHits = ArrayList<String>()
-        var scanned = 0
+        val out = ArrayList<FoundFile>()
         fun walk(d: Node, prefix: String) {
             for (c in fs.children(d)) {
-                if (scanned >= MAX_SCAN_FILES || lineHits.size >= MAX_HITS) return
-                if (Thread.currentThread().isInterrupted) return
-                val path = prefix + c.name
+                if (out.size >= MAX_SCAN_FILES) return
                 if (c.isDirectory) {
-                    if (c.name !in WorkspaceFs.SKIP_DIRS) walk(c, "$path/")
-                    continue
-                }
-                scanned++
-                if (matcher(c.name)) nameHits += path
-                if (c.size > MAX_SEARCH_BYTES) continue
-                val bytes = try {
-                    fs.readBytes(c, MAX_SEARCH_BYTES.toInt())
-                } catch (e: Exception) {
-                    continue
-                }
-                if (looksBinary(bytes)) continue
-                decode(bytes).split("\n").forEachIndexed { i, line ->
-                    if (lineHits.size < MAX_HITS && matcher(line)) lineHits += "$path:${i + 1}: ${line.trim().take(200)}"
+                    if (c.name !in WorkspaceFs.SKIP_DIRS) walk(c, prefix + c.name + "/")
+                } else {
+                    val node = c
+                    out += FoundFile(prefix + c.name, c.size, c.lastModified, "saf:" + workspace.treeUri + "|" + c.docId) { fs.open(node) }
                 }
             }
         }
-        walk(start, if (segs.isEmpty()) "" else fs.display(segs) + "/")
-        val sb = StringBuilder()
-        if (nameHits.isNotEmpty()) sb.append("File names:\n").append(nameHits.take(MAX_HITS).joinToString("\n")).append("\n\n")
-        if (lineHits.isNotEmpty()) sb.append("Contents:\n").append(lineHits.joinToString("\n"))
-        if (sb.isEmpty()) sb.append("No matches in $scanned files.")
-        if (lineHits.size >= MAX_HITS) sb.append("\n… stopped at $MAX_HITS hits; narrow the search.")
-        return ToolResult(output = sb.toString().trim(), summary = "${nameHits.size + lineHits.size} matches for \"$query\"")
+        walk(start, "")
+        return out to false
     }
 
     // ---------------------------------------------------------------- write tools
@@ -725,40 +743,7 @@ class WorkspaceTools(
 
     private fun stamp(): String = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
 
-    /** Applies either the single old_string/new_string pair or every entry of "edits", in order. */
-    private fun applyEdits(old: String, a: JSONObject): String {
-        val list = a.optJSONArray("edits")
-        if (list == null || list.length() == 0) {
-            return applyOne(old, a.need("old_string"), a.need("new_string"), a.optBoolean("replace_all", false), null)
-        }
-        var text = old
-        for (i in 0 until list.length()) {
-            val e = list.optJSONObject(i) ?: throw ToolError("edits[$i] is not an object.")
-            text = applyOne(text, e.need("old_string"), e.need("new_string"), e.optBoolean("replace_all", false), i)
-        }
-        return text
-    }
-
-    private fun applyOne(text: String, find: String, replace: String, all: Boolean, index: Int?): String {
-        val where = if (index != null) "edits[$index]: " else ""
-        if (find.isEmpty()) throw ToolError("${where}old_string is empty. Use write_file to create or replace a whole file.")
-        val count = countOccurrences(text, find)
-        return when {
-            count == 0 -> throw ToolError("${where}old_string was not found. Read the file again and copy the text exactly.")
-            count > 1 && !all -> throw ToolError("${where}old_string matches $count places. Include more surrounding text, or set replace_all.")
-            else -> text.replace(find, replace)
-        }
-    }
-
-    private fun countOccurrences(text: String, find: String): Int {
-        var count = 0
-        var i = text.indexOf(find)
-        while (i >= 0) {
-            count++
-            i = text.indexOf(find, i + find.length)
-        }
-        return count
-    }
+    private fun applyEdits(old: String, a: JSONObject): String = TextEdits.apply(old, a)
 
     private fun decode(bytes: ByteArray): String = bytes.toString(Charsets.UTF_8).replace("\r\n", "\n")
 
@@ -773,7 +758,7 @@ class WorkspaceTools(
         private const val MAX_FIND = 500
         private const val MAX_READ_BYTES = 2_000_000
         private const val MAX_SEARCH_BYTES = 1_000_000L
-        private const val MAX_SCAN_FILES = 4000
+        private const val MAX_SCAN_FILES = 20_000
         private const val MAX_HITS = 200
         private const val MAX_FETCH_BYTES = 3_000_000
         private const val MAX_FETCH_CHARS = 60_000

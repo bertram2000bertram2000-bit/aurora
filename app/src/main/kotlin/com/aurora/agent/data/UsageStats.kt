@@ -31,6 +31,8 @@ fun periodStart(p: Period, now: Long = System.currentTimeMillis()): Long {
     return c.timeInMillis
 }
 
+data class ProviderShare(val providerId: String, val name: String, val cost: Double, val tokens: Long, val requests: Int, val models: Int)
+
 data class ModelShare(val name: String, val provider: String, val providerId: String, val cost: Double, val tokens: Long, val requests: Int)
 
 data class Summary(
@@ -48,6 +50,7 @@ data class Summary(
     val labels: List<String>,
     val byModel: List<ModelShare>,
     val previousCost: Double,
+    val byProvider: List<ProviderShare> = emptyList(),
 ) {
     val tokens: Long get() = input + output
     val cacheHitPercent: Int get() = if (input <= 0) 0 else (cached * 100 / input).toInt()
@@ -105,6 +108,16 @@ fun summarize(all: List<UsageRecord>, p: Period): Summary {
         labels = labels,
         byModel = byModel,
         previousCost = previous.sumOf { it.costUsd ?: 0.0 },
+        byProvider = inPeriod.groupBy { it.providerId }.map { (pid, rs) ->
+            ProviderShare(
+                providerId = pid,
+                name = rs.first().providerName.ifBlank { pid },
+                cost = rs.sumOf { it.costUsd ?: 0.0 },
+                tokens = rs.sumOf { it.totalTokens },
+                requests = rs.size,
+                models = rs.map { it.modelId }.distinct().size,
+            )
+        }.sortedWith(compareByDescending<ProviderShare> { it.cost }.thenByDescending { it.tokens }),
     )
 }
 

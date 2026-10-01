@@ -11,8 +11,10 @@ import org.json.JSONObject
  * READ: looks at files. WRITE: creates or changes files. DESTRUCTIVE: moves or deletes.
  * NETWORK: talks to the internet (could leak data, so it's gated). EXEC: runs programs in Termux,
  * which is not limited to the workspace, so it always asks unless the mode is Full auto.
+ * STRICT: changes files outside the workspace; always asks, even in Full auto.
+ * LOCATION: reveals where the user is; always asks, in every mode.
  */
-enum class ToolKind { READ, WRITE, DESTRUCTIVE, NETWORK, EXEC }
+enum class ToolKind { READ, WRITE, DESTRUCTIVE, NETWORK, EXEC, STRICT, LOCATION }
 
 enum class Gate { ALLOW, ASK, BLOCK }
 
@@ -28,11 +30,13 @@ object ToolCatalog {
         "delete_file", "move_file" -> ToolKind.DESTRUCTIVE
         "web_fetch" -> ToolKind.NETWORK
         "run_command" -> ToolKind.EXEC
+        "device_write", "device_edit", "device_delete" -> ToolKind.STRICT
+        "get_location", "find_places", "show_route" -> ToolKind.LOCATION
         else -> ToolKind.READ
     }
 
     /** Tools whose calls may run as background jobs. */
-    val BACKGROUNDABLE = setOf("run_command", "search_files", "web_fetch", "spawn_agent", "ask_user")
+    val BACKGROUNDABLE = setOf("run_command", "search_files", "device_search", "web_fetch", "spawn_agent", "ask_user")
 
     /** How long the user gets to answer ask_user unless the agent sets timeout_seconds. */
     const val ASK_DEFAULT_TIMEOUT_SEC = 600
@@ -55,6 +59,8 @@ fun gateFor(kind: ToolKind, mode: PermissionMode): Gate = when (kind) {
         PermissionMode.READ_ONLY, PermissionMode.ASK -> Gate.ASK
         PermissionMode.AUTO_EDIT, PermissionMode.FULL_AUTO -> Gate.ALLOW
     }
+    ToolKind.STRICT -> if (mode == PermissionMode.READ_ONLY) Gate.BLOCK else Gate.ASK
+    ToolKind.LOCATION -> Gate.ASK
     ToolKind.EXEC -> when (mode) {
         PermissionMode.READ_ONLY -> Gate.BLOCK
         PermissionMode.ASK, PermissionMode.AUTO_EDIT -> Gate.ASK

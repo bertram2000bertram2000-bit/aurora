@@ -37,6 +37,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
@@ -232,7 +233,9 @@ fun ToolCard(
 
         // Controls stay visible without expanding: they matter most while something is slow.
         val running = block.status == ToolStatus.RUNNING
-        val showControls = (running || jobRunning(block) || block.agentChatId != null) && !(asking && block.status == ToolStatus.BACKGROUND)
+        val showControls = (running || jobRunning(block) || block.agentChatId != null) &&
+            !(asking && block.status == ToolStatus.BACKGROUND) &&
+            !block.id.startsWith("writing_")
         if (showControls) {
             Row(
                 Modifier
@@ -246,6 +249,17 @@ fun ToolCard(
                 }
                 if (running && !asking) MiniAction("Stop", Aurora.Danger) { actions.onControl(block.id, ToolControl.STOP) }
                 if (jobRunning(block)) block.jobId?.let { job -> MiniAction("Stop job", Aurora.Danger) { actions.onStopJob(job) } }
+            }
+        }
+
+        // Reading outside the workspace needs Android's All files access: offer it right here.
+        if (block.status == ToolStatus.ERROR && block.output.contains("All files access")) {
+            val context = LocalContext.current
+            Row(
+                Modifier.fillMaxWidth().padding(start = 52.dp, end = 12.dp, bottom = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                MiniAction("Allow all files access", Aurora.Cyan) { openAllFilesAccess(context) }
             }
         }
 
@@ -379,12 +393,26 @@ fun ToolGroup(
     modifier: Modifier = Modifier,
 ) {
     // Artifacts are the result, not a step: they always show in full, after the other calls.
-    val artifacts = blocks.filter { it.artifactRef != null && it.status == ToolStatus.DONE }
+    // Maps likewise: the call's line, then the map.
+    val artifacts = blocks.filter { (it.artifactRef != null || it.map != null) && it.status == ToolStatus.DONE }
     if (artifacts.isNotEmpty()) {
         val rest = blocks - artifacts.toSet()
         Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             if (rest.isNotEmpty()) ToolGroup(rest, actions)
-            artifacts.forEach { b -> key(b.id) { ArtifactCard(b.artifactRef!!) } }
+            artifacts.forEach { b ->
+                key(b.id) {
+                    val ref = b.artifactRef
+                    val map = b.map
+                    if (ref != null) {
+                        ArtifactCard(ref)
+                    } else if (map != null) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            ToolCard(b, actions)
+                            MapCard(map, b.summary)
+                        }
+                    }
+                }
+            }
         }
         return
     }
@@ -436,6 +464,25 @@ fun ToolGroup(
             ) {
                 blocks.forEach { b -> key(b.id) { ToolCard(b, actions) } }
             }
+        }
+    }
+}
+
+/** Opens Android's "All files access" page for Aurora (the general list if that page isn't available). */
+fun openAllFilesAccess(context: android.content.Context) {
+    runCatching {
+        context.startActivity(
+            android.content.Intent(
+                android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                android.net.Uri.fromParts("package", context.packageName, null),
+            ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
+        )
+    }.onFailure {
+        runCatching {
+            context.startActivity(
+                android.content.Intent(android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
         }
     }
 }

@@ -21,6 +21,9 @@ data class UsageRecord(
     val costUsd: Double?,
     val costEstimated: Boolean,
     val chatId: String,
+    /** Provider limits reported with this request, e.g. "52/60 req · 79K/80K tok". */
+    val limits: String? = null,
+    val subscription: Boolean = false,
 ) {
     val uncached: Int get() = (input - cached - cacheWrite).coerceAtLeast(0)
     val totalTokens: Long get() = input.toLong() + output.toLong()
@@ -67,6 +70,8 @@ class UsageLog(context: Context) {
             .put("in", r.input).put("c", r.cached).put("w", r.cacheWrite).put("o", r.output)
             .put("est", r.costEstimated).put("chat", r.chatId)
         r.costUsd?.let { o.put("usd", it) }
+        r.limits?.let { o.put("lim", it) }
+        if (r.subscription) o.put("sub", true)
         return o
     }
 
@@ -83,5 +88,7 @@ class UsageLog(context: Context) {
         costUsd = if (o.has("usd")) o.getDouble("usd") else null,
         costEstimated = o.optBoolean("est", false),
         chatId = o.optString("chat", ""),
+        limits = if (o.has("lim")) o.getString("lim") else null,
+        subscription = o.optBoolean("sub", false),
     )
 }

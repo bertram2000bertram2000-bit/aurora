@@ -18,6 +18,11 @@ import com.aurora.agent.model.newId
 import com.aurora.agent.service.AgentService
 import com.aurora.agent.provider.Provider
 import com.aurora.agent.tools.AskOutcome
+import com.aurora.agent.tools.DeviceTools
+import com.aurora.agent.tools.DirectFiles
+import com.aurora.agent.tools.LocationSource
+import com.aurora.agent.tools.LocationTools
+import com.aurora.agent.service.AndroidLocationSource
 import com.aurora.agent.tools.SubagentLauncher
 import com.aurora.agent.tools.UserAsker
 import com.aurora.agent.tools.ToolRuntime
@@ -68,6 +73,33 @@ class SessionManager(
     internal val chatStore = AppGraph.chats(app)
     internal val audit = AppGraph.audit(app)
     internal val undoStore = AppGraph.undo(app)
+
+    /**
+     * Read access to every file on the phone (writes there always need approval), shared by all chats.
+     * Aurora's own data folder is excluded because it holds the key vault.
+     */
+    private val device: DeviceTools by lazy {
+        DeviceTools(
+            undoStore = undoStore,
+            home = android.os.Environment.getExternalStorageDirectory(),
+            privateDirs = listOfNotNull(app.filesDir?.parentFile),
+            granted = { DirectFiles.granted() },
+        )
+    }
+
+    internal fun deviceTools(): DeviceTools = device
+
+    /** Where the phone is; asks for the permission when needed. Tests replace it. */
+    internal var locationSource: LocationSource = AndroidLocationSource(app)
+
+    private val location: LocationTools by lazy {
+        LocationTools({ locationSource.current() }, googleKey = { store.apiKey(GOOGLE_MAPS_KEY_ID) })
+    }
+
+    internal fun locationTools(): LocationTools = location
+
+    /** The phone's location as a short text block for attaching to a message, with an address and map link. */
+    suspend fun locationNote(): String = location.describeForMessage(locationSource.current())
     internal val usageLog = AppGraph.usage(app)
     internal val projectStore = AppGraph.projects(app)
     internal val artifacts = AppGraph.artifacts(app)
@@ -411,3 +443,6 @@ class SessionManager(
         return preferred ?: s.subagentModel ?: lead
     }
 }
+
+/** Vault entry for the optional Google Maps Platform key (Places, Routes, Maps Embed). */
+const val GOOGLE_MAPS_KEY_ID = "google-maps"

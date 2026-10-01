@@ -49,7 +49,11 @@ class WorkspaceFs(context: Context, val workspace: Workspace) {
     fun segments(path: String): List<String> {
         val cleaned = path.trim().replace('\\', '/')
         if (cleaned.startsWith("/") || cleaned.startsWith("~") || DRIVE.containsMatchIn(cleaned) || cleaned.contains("://")) {
-            throw ToolError("Use a path relative to the workspace root, like \"src/main.kt\". Got \"$path\".")
+            throw ToolError(
+                "\"$path\" is outside the workspace. Workspace paths are relative, like \"src/main.kt\". " +
+                    "For files elsewhere on the phone use device_list / device_read / device_find / device_search (always allowed) " +
+                    "or device_write / device_edit / device_delete (always need the user's approval).",
+            )
         }
         val out = ArrayList<String>()
         for (part in cleaned.split('/')) {
@@ -142,6 +146,9 @@ class WorkspaceFs(context: Context, val workspace: Workspace) {
             }
         }
     }
+
+    fun open(node: Node): java.io.InputStream =
+        resolver.openInputStream(uriOf(node)) ?: throw ToolError("Couldn't open \"${node.name}\".")
 
     fun writeBytes(node: Node, bytes: ByteArray) {
         val out = resolver.openOutputStream(uriOf(node), "wt") ?: throw ToolError("Couldn't write \"${node.name}\".")

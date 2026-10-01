@@ -56,7 +56,7 @@ class ApiException(val code: Int?, message: String, val retryAfterSec: Int? = nu
     }
 }
 
-const val USER_AGENT = "aurora-agent/1.6 (Android)"
+const val USER_AGENT = "aurora-agent/1.8 (Android)"
 
 /**
  * OpenCode's gateways route by conversation: Go refuses requests without a stable session id,
@@ -222,6 +222,37 @@ object Http {
         }
     }
 
+    /** POSTs a JSON body and reads a JSON reply, with the same retries as [getJson]. */
+    suspend fun postJson(url: String, headers: Map<String, String>, body: JSONObject, retries: Int = 2): JSONObject {
+        var attempt = 0
+        while (true) {
+            try {
+                return withContext(Dispatchers.IO) {
+                    val conn = connect(url, "POST", headers + ("Accept" to "application/json") + ("Content-Type" to "application/json"))
+                    try {
+                        conn.doOutput = true
+                        conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+                        val code = conn.responseCode
+                        if (code !in 200..299) throw ApiException(code, errorMessage(code, conn), retryAfter(conn))
+                        JSONObject(conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }.ifBlank { "{}" })
+                    } catch (e: ApiException) {
+                        throw e
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        throw ApiException(null, "Network error: ${e.message ?: e.javaClass.simpleName}", network = true)
+                    } finally {
+                        conn.disconnect()
+                    }
+                }
+            } catch (e: ApiException) {
+                if (!e.retryable || attempt >= retries) throw e
+                kotlinx.coroutines.delay(retryDelayMs(attempt, e.retryAfterSec))
+                attempt++
+            }
+        }
+    }
+
     private fun retryAfter(conn: HttpURLConnection): Int? =
         conn.getHeaderField("Retry-After")?.trim()?.toIntOrNull()
 
@@ -250,6 +281,7 @@ object Http {
                 conn.outputStream.use { body.writeTo(it) }
                 code = conn.responseCode
                 firstByteMs = System.currentTimeMillis() - started
+                RateLimits.record(url, conn)
                 if (code !in 200..299) {
                     val raw = readError(conn)
                     val e = ApiException(code, describeError(code, raw, conn, url, tag), retryAfter(conn))

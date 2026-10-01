@@ -60,6 +60,12 @@ import com.aurora.agent.data.Period
 import com.aurora.agent.data.Summary
 import com.aurora.agent.data.UsageRecord
 import com.aurora.agent.data.summarize
+import com.aurora.agent.model.Providers
+import com.aurora.agent.provider.AccountInfo
+import com.aurora.agent.provider.ProviderAccounts
+import com.aurora.agent.provider.RateLimits
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.runtime.saveable.rememberSaveable
 import com.aurora.agent.model.formatCount
 import com.aurora.agent.model.formatUsd
 import com.aurora.agent.ui.chat.StaticDot
@@ -79,6 +85,8 @@ private fun providerColor(id: String): Color = when (id) {
     "openai" -> Aurora.Mint
     "google" -> Aurora.Cyan
     "opencode" -> Aurora.Amber
+    "opencode-go" -> Color(0xFFFFE08A)
+    "cline" -> Aurora.Magenta
     else -> Aurora.InkDim
 }
 
@@ -93,9 +101,16 @@ fun UsageScreen(onBack: () -> Unit) {
     var period by remember { mutableStateOf(Period.WEEK) }
     var showTokens by remember { mutableStateOf(false) }
     var confirmClear by remember { mutableStateOf(false) }
+    // null = every provider. Totals for "All" always come from the same single log, so they stay complete.
+    var providerFilter by rememberSaveable { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) { withContext(Dispatchers.IO) { log.load() } }
-    val summary = remember(records, period) { summarize(records, period) }
+    val providers = remember(records) {
+        records.groupBy { it.providerId }.map { (id, rs) -> Triple(id, rs.last().providerName.ifBlank { id }, rs.maxOf { it.time }) }
+            .sortedByDescending { it.third }
+    }
+    val shown = remember(records, providerFilter) { if (providerFilter == null) records else records.filter { it.providerId == providerFilter } }
+    val summary = remember(shown, period) { summarize(shown, period) }
 
     Column(Modifier.fillMaxSize().systemBarsPadding()) {
         Row(
@@ -122,6 +137,14 @@ fun UsageScreen(onBack: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             item(key = "period") { PeriodSwitch(period) { period = it } }
+            if (providers.isNotEmpty() || providerFilter != null) {
+                item(key = "providers") {
+                    ProviderChips(providers.map { it.first to it.second }, providerFilter) { providerFilter = it }
+                }
+            }
+            providerFilter?.let { pid ->
+                item(key = "account-$pid") { ProviderAccountCard(pid, providers.firstOrNull { it.first == pid }?.second ?: pid) }
+            }
             item(key = "hero") { HeroCard(summary, period) }
             if (summary.requests == 0) {
                 item(key = "empty") { EmptyCard(period) }
@@ -130,6 +153,9 @@ fun UsageScreen(onBack: () -> Unit) {
                     ChartCard(summary, showTokens, onToggle = { showTokens = !showTokens })
                 }
                 item(key = "mix") { TokenMixCard(summary) }
+                if (providerFilter == null && summary.byProvider.size > 1) {
+                    item(key = "byProvider") { ProvidersCard(summary) { providerFilter = it } }
+                }
                 item(key = "models") { ModelsCard(summary) }
                 item(key = "reqHeader") {
                     Row(Modifier.padding(start = 4.dp, top = 6.dp), verticalAlignment = Alignment.Bottom) {
@@ -467,6 +493,173 @@ private fun ModelsCard(s: Summary) {
 }
 
 @Composable
+private fun ProviderChips(providers: List<Pair<String, String>>, selected: String?, onSelect: (String?) -> Unit) {
+    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        item(key = "all") { FilterChip("All providers", Aurora.Ink, selected == null) { onSelect(null) } }
+        items(providers, key = { it.first }) { (id, name) ->
+            FilterChip(name, providerColor(id), selected == id) { onSelect(if (selected == id) null else id) }
+        }
+    }
+}
+
+@Composable
+private fun FilterChip(label: String, dot: Color, selected: Boolean, onClick: () -> Unit) {
+    Row(
+        Modifier
+            .clip(RoundedCornerShape(50))
+            .then(if (selected) Modifier.background(Aurora.Accent) else Modifier.glass(RoundedCornerShape(50), tint = 0.45f))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        StaticDot(if (selected) Color.White else dot)
+        Spacer(Modifier.width(8.dp))
+        Text(label, style = MaterialTheme.typography.labelMedium, color = if (selected) Color.White else Aurora.Ink)
+    }
+}
+
+/** Spend per provider in the period; tap one to see only its numbers, models and requests. */
+@Composable
+private fun ProvidersCard(s: Summary, onOpen: (String) -> Unit) {
+    val max = s.byProvider.maxOfOrNull { maxOf(it.cost, 0.0) }?.takeIf { it > 0 }
+    val maxTok = s.byProvider.maxOfOrNull { it.tokens }?.coerceAtLeast(1L) ?: 1L
+    Column(
+        Modifier.fillMaxWidth().glass(RoundedCornerShape(22.dp), tint = 0.55f).padding(18.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Text("By provider", style = MaterialTheme.typography.titleMedium, color = Aurora.Ink)
+        s.byProvider.forEach { p ->
+            val share = if (max != null) (p.cost / max).toFloat() else p.tokens.toFloat() / maxTok
+            Column(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { onOpen(p.providerId) }.padding(vertical = 2.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    StaticDot(providerColor(p.providerId))
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(p.name, style = MaterialTheme.typography.bodyMedium, color = Aurora.Ink)
+                        Text(
+                            "${p.requests} req · ${formatCount(p.tokens)} tokens · ${p.models} model" + if (p.models == 1) "" else "s",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Aurora.InkFaint,
+                        )
+                    }
+                    Text(formatUsd(p.cost), style = MaterialTheme.typography.bodyMedium, color = Aurora.Ink, fontFamily = FontFamily.Monospace)
+                }
+                Box(Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(50)).background(Color.White.copy(alpha = 0.06f))) {
+                    Box(
+                        Modifier
+                            .fillMaxWidth(share.coerceIn(0.02f, 1f))
+                            .fillMaxHeight()
+                            .clip(RoundedCornerShape(50))
+                            .background(Brush.horizontalGradient(listOf(providerColor(p.providerId), Aurora.Magenta))),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * The provider's own view: account credit, spend and limits (OpenRouter, Cline), and the rate
+ * limits it reported with its latest response.
+ */
+@Composable
+private fun ProviderAccountCard(providerId: String, name: String) {
+    val context = LocalContext.current
+    val store = remember { AppGraph.store(context) }
+    val settings by store.state.collectAsStateWithLifecycle()
+    val preset = Providers.byId(providerId)
+    var info by remember(providerId) { mutableStateOf<AccountInfo?>(null) }
+    var loading by remember(providerId) { mutableStateOf(false) }
+    var refreshKey by remember { mutableStateOf(0) }
+    val supported = ProviderAccounts.supports(providerId)
+    LaunchedEffect(providerId, refreshKey) {
+        if (supported && preset != null) {
+            loading = true
+            info = ProviderAccounts.fetch(providerId, settings.baseUrl(preset), withContext(Dispatchers.IO) { store.apiKey(providerId) })
+            loading = false
+        }
+    }
+    val limits = preset?.let { RateLimits.latest(RateLimits.hostOf(settings.baseUrl(it))) }
+    Column(
+        Modifier.fillMaxWidth().glass(RoundedCornerShape(22.dp), tint = 0.6f, glow = providerColor(providerId)).padding(18.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(name, style = MaterialTheme.typography.titleMedium, color = Aurora.Ink, modifier = Modifier.weight(1f))
+            if (supported) {
+                Text(
+                    if (loading) "Loading…" else "Refresh",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = Aurora.Cyan,
+                    modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable(enabled = !loading) { refreshKey++ }.padding(6.dp),
+                )
+            }
+        }
+        val i = info
+        if (i != null) {
+            i.usedFraction?.let { f ->
+                Box(Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(50)).background(Color.White.copy(alpha = 0.06f))) {
+                    Box(
+                        Modifier.fillMaxWidth(f.toFloat().coerceIn(0.02f, 1f)).fillMaxHeight().clip(RoundedCornerShape(50))
+                            .background(Brush.horizontalGradient(listOf(Aurora.Mint, if (f > 0.85) Aurora.Danger else Aurora.Amber))),
+                    )
+                }
+            }
+            i.rows.forEach { (k, v) -> InfoRow(k, v) }
+            i.error?.let { Text("Couldn't read the account: $it", style = MaterialTheme.typography.bodySmall, color = Aurora.Amber) }
+            i.note?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = Aurora.InkFaint) }
+        } else if (!supported) {
+            Text(
+                "This provider has no account-usage API. The limits it reports with each response are shown below and on every request.",
+                style = MaterialTheme.typography.bodySmall,
+                color = Aurora.InkFaint,
+            )
+        }
+        if (limits != null && limits.entries.isNotEmpty()) {
+            Text("Limits from the latest response", style = MaterialTheme.typography.labelMedium, color = Aurora.InkDim)
+            limits.entries.forEach { e ->
+                val f = if (e.limit != null && e.remaining != null && e.limit > 0) e.remaining.toDouble() / e.limit else null
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    InfoRow(
+                        when (e.kind) {
+                            "req" -> "Requests left"
+                            "tok" -> "Tokens left"
+                            "in tok" -> "Input tokens left"
+                            "out tok" -> "Output tokens left"
+                            else -> e.kind
+                        },
+                        (e.remaining?.let { formatCount(it) } ?: "?") + (e.limit?.let { " of " + formatCount(it) } ?: "") +
+                            (e.reset?.let { " · resets $it" } ?: ""),
+                    )
+                    if (f != null) {
+                        Box(Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(50)).background(Color.White.copy(alpha = 0.06f))) {
+                            Box(
+                                Modifier.fillMaxWidth(f.toFloat().coerceIn(0.02f, 1f)).fillMaxHeight().clip(RoundedCornerShape(50))
+                                    .background(if (f < 0.15) Aurora.Danger else Aurora.Cyan),
+                            )
+                        }
+                    }
+                }
+            }
+        } else if (limits != null && limits.raw.isNotEmpty()) {
+            limits.raw.forEach { (k, v) -> InfoRow(k, v) }
+        }
+    }
+}
+
+@Composable
+private fun InfoRow(label: String, value: String) {
+    Row(verticalAlignment = Alignment.Top) {
+        Text(label, style = MaterialTheme.typography.bodySmall, color = Aurora.InkDim, modifier = Modifier.weight(1f))
+        Spacer(Modifier.width(12.dp))
+        Text(value, style = MaterialTheme.typography.bodySmall, color = Aurora.Ink, fontFamily = FontFamily.Monospace)
+    }
+}
+
+@Composable
 private fun Pill(text: String, color: Color) {
     Text(
         text,
@@ -497,6 +690,7 @@ private fun RequestRow(r: UsageRecord, period: Period) {
                 Text(formatUsd(r.costUsd), style = MaterialTheme.typography.bodyMedium, color = Aurora.Ink, fontFamily = FontFamily.Monospace)
                 Text(
                     when {
+                        r.subscription -> "ClinePass"
                         r.costUsd == null -> "no price data"
                         r.costEstimated -> "estimated"
                         else -> "billed"
@@ -512,6 +706,9 @@ private fun RequestRow(r: UsageRecord, period: Period) {
             Pill("${formatCount(r.uncached.toLong())} miss", Aurora.Violet)
             if (r.cacheWrite > 0) Pill("${formatCount(r.cacheWrite.toLong())} write", Aurora.Amber)
             Pill("${formatCount(r.output.toLong())} out", Aurora.Magenta)
+        }
+        r.limits?.let { lim ->
+            Text("Left after this request: $lim", style = MaterialTheme.typography.labelSmall, color = Aurora.Cyan)
         }
     }
 }

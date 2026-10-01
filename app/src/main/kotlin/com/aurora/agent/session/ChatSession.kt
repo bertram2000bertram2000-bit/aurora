@@ -27,6 +27,7 @@ import com.aurora.agent.model.newId
 import com.aurora.agent.model.priceUsage
 import com.aurora.agent.provider.ApiException
 import com.aurora.agent.provider.DebugLog
+import com.aurora.agent.provider.RateLimits
 import com.aurora.agent.provider.Http
 import com.aurora.agent.provider.ProviderFactory
 import com.aurora.agent.service.AgentService
@@ -393,6 +394,9 @@ class ChatSession internal constructor(
         }
     }
 
+    /** Shows a short line from the app above the composer. */
+    fun notify(text: String) = mutate { it.copy(notice = text) }
+
     fun clearNotice() {
         if (_state.value.notice != null) mutate { it.copy(notice = null) }
     }
@@ -487,11 +491,14 @@ class ChatSession internal constructor(
         if (model?.providerId == Providers.DEMO.id) return MockTools()
         val s = mgr.settings()
         val parts = ArrayList<ToolRuntime>()
+        val device = mgr.deviceTools()
         workspace()?.let { ws ->
             val subagents = project()?.subagentsEnabled ?: s.subagentsEnabled
             val launcher = if (subagents && !isSubagent) mgr else null
-            parts += WorkspaceTools(mgr.app, ws, mgr.undoStore, jobs, { mgr.settings() }, launcher, id)
+            parts += WorkspaceTools(mgr.app, ws, mgr.undoStore, jobs, { mgr.settings() }, launcher, id, device)
         }
+        parts += device
+        parts += mgr.locationTools()
         parts += ArtifactTools(mgr.artifacts, id)
         parts += AskTools(mgr, id) { mgr.settings() }
         return CompositeTools(parts)
@@ -617,9 +624,15 @@ class ChatSession internal constructor(
                                         is ModelEvent.ReasoningDetails -> setReasoningDetails(assistantId, ev.json)
                                         is ModelEvent.Usage -> recordUsage(assistantId, m, ev.usage)
                                         is ModelEvent.Truncated -> truncated = true
+                                        is ModelEvent.ToolCallProgress -> {
+                                            // A steer now waits for the call instead of cutting it off.
+                                            toolsStarted = true
+                                            showWriting(assistantId, ev, batch)
+                                        }
                                         is ModelEvent.ToolCall -> {
                                             toolsStarted = true
                                             calls += ev
+                                            dropWriting(assistantId, ev.name)
                                             addToolBlock(assistantId, ev, batch)
                                         }
                                         is ModelEvent.Thinking, is ModelEvent.Text -> Unit
@@ -649,6 +662,7 @@ class ChatSession internal constructor(
                 streamJob = job
                 job.join()
                 streamJob = null
+                dropWriting(assistantId, null)
 
                 // Interrupted by a steer: keep whatever arrived and move on.
                 if (job.isCancelled) break
@@ -780,6 +794,20 @@ class ChatSession internal constructor(
 
     private suspend fun runTool(call: ModelEvent.ToolCall, tools: ToolRuntime, ws: Workspace?) {
         val started = now()
+        // Arguments that aren't a JSON object were cut off (usually by the output limit) or garbled:
+        // running the tool with half of them would do the wrong thing.
+        if (call.args.isNotBlank() && runCatching { JSONObject(call.args) }.isFailure) {
+            finishTool(
+                call.id, ToolStatus.ERROR,
+                summary = "Arguments cut off",
+                output = "Error: this call's arguments aren't complete JSON (${call.args.length} characters arrived), so it wasn't run. " +
+                    "The reply probably hit the output token limit. Send large content in smaller parts: for an artifact, " +
+                    "create a compact first version, then add to it with edit calls.",
+                diff = emptyList(), startedAt = started, undoId = null,
+            )
+            DebugLog.warn("tool", "${call.name}: incomplete arguments", listOf("chat" to id, "chars" to call.args.length.toString()), call.args.takeLast(2000))
+            return
+        }
         val mode = currentMode()
         when (gateFor(ToolCatalog.kind(call.name), mode)) {
             Gate.BLOCK -> {
@@ -865,6 +893,7 @@ class ChatSession internal constructor(
                     undoId = outcome.undoId,
                 )
                 outcome.artifactRef?.let { ref -> updateTool(call.id) { it.copy(artifactRef = ref) } }
+                outcome.map?.let { m -> updateTool(call.id) { it.copy(map = m) } }
                 if (ws != null) logAudit(ws, call.name, call.args, if (outcome.isError) "ERROR" else "DONE", outcome.summary)
                 if (outcome.isError) {
                     DebugLog.warn(
@@ -1129,7 +1158,9 @@ class ChatSession internal constructor(
 
     /** Prices the request, shows it under the reply, and adds it to the usage log. */
     private fun recordUsage(messageId: String, model: ModelInfo, raw: com.aurora.agent.model.Usage) {
-        val usage = priceUsage(raw, model, mgr.settings().cacheLongTtl)
+        val preset = Providers.byId(model.providerId)
+        val host = preset?.let { RateLimits.hostOf(mgr.settings().baseUrl(it)) }
+        val usage = priceUsage(raw, model, mgr.settings().cacheLongTtl).copy(limits = RateLimits.latest(host)?.summary())
         mutate { s -> s.copy(messages = s.messages.map { m -> if (m.id == messageId) m.copy(usage = usage) else m }) }
         val record = UsageRecord(
             time = System.currentTimeMillis(),
@@ -1144,6 +1175,8 @@ class ChatSession internal constructor(
             costUsd = usage.cost,
             costEstimated = usage.costEstimated,
             chatId = id,
+            limits = usage.limits,
+            subscription = usage.subscription,
         )
         mgr.scope.launch(Dispatchers.IO) { runCatching { mgr.usageLog.append(record) } }
     }
@@ -1174,6 +1207,28 @@ class ChatSession internal constructor(
                 signature = call.signature,
             )
         }
+
+    /** A placeholder card while a big tool call (an artifact, a long file) is still being written. */
+    private fun showWriting(messageId: String, ev: ModelEvent.ToolCallProgress, batch: Int) = editBlocks(messageId) { blocks ->
+        val id = "writing_${ev.index}"
+        val size = if (ev.chars >= 10_240) "${ev.chars / 1024} KB" else String.format(java.util.Locale.US, "%.1f KB", ev.chars / 1024.0)
+        val summary = "Writing… $size"
+        if (blocks.any { it.id == id }) {
+            blocks.map { b -> if (b is ToolBlock && b.id == id) b.copy(summary = summary) else b }
+        } else {
+            blocks.closeThinking() + ToolBlock(id = id, name = ev.name, args = "", batch = batch, summary = summary, startedAt = now())
+        }
+    }
+
+    /** Removes the placeholder for [name] (or all placeholders) once the real call arrives or the reply ends. */
+    private fun dropWriting(messageId: String, name: String?) = editBlocks(messageId) { blocks ->
+        if (name == null) {
+            blocks.filterNot { it.id.startsWith("writing_") }
+        } else {
+            val first = blocks.firstOrNull { it is ToolBlock && it.id.startsWith("writing_") && it.name == name }
+            if (first == null) blocks else blocks - first
+        }
+    }
 
     internal fun updateTool(toolId: String, f: (ToolBlock) -> ToolBlock) = mutate { s ->
         s.copy(

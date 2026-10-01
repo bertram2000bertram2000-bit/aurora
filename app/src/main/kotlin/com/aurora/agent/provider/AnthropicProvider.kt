@@ -35,6 +35,7 @@ class AnthropicProvider(
 
     private class PendingTool(val id: String, val name: String) {
         val json = StringBuilder()
+        var reported = 0
     }
 
     private fun cacheControl(): JSONObject {
@@ -147,7 +148,14 @@ class AnthropicProvider(
                         "text_delta" -> delta.str("text")?.takeIf { it.isNotEmpty() }?.let { emit(ModelEvent.Text(it)) }
                         "thinking_delta" -> delta.str("thinking")?.takeIf { it.isNotEmpty() }?.let { emit(ModelEvent.Thinking(it)) }
                         "signature_delta" -> delta.str("signature")?.takeIf { it.isNotEmpty() }?.let { emit(ModelEvent.ThinkingSignature(it)) }
-                        "input_json_delta" -> delta.str("partial_json")?.let { toolsInFlight[index]?.json?.append(it) }
+                        "input_json_delta" -> delta.str("partial_json")?.let { part ->
+                            val t = toolsInFlight[index] ?: return@let
+                            t.json.append(part)
+                            if (t.json.length - t.reported >= PROGRESS_STEP) {
+                                t.reported = t.json.length
+                                emit(ModelEvent.ToolCallProgress(index, t.name, t.json.length))
+                            }
+                        }
                         else -> Unit
                     }
                 }

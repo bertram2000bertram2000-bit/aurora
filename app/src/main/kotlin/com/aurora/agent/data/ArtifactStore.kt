@@ -92,6 +92,9 @@ class ArtifactStore(filesDir: File) {
 object ArtifactConsole {
     private val errors = ConcurrentHashMap<String, ArrayDeque<String>>()
 
+    /** Bumped on every new error so cards can show them as they happen. */
+    val changes = kotlinx.coroutines.flow.MutableStateFlow(0)
+
     fun report(chatId: String, artifactId: String, message: String) {
         val q = errors.getOrPut("$chatId/$artifactId") { ArrayDeque() }
         synchronized(q) {
@@ -99,6 +102,7 @@ object ArtifactConsole {
             q.addLast(message.take(500))
             while (q.size > 15) q.removeFirst()
         }
+        changes.value = changes.value + 1
     }
 
     fun take(chatId: String, artifactId: String): List<String> {
@@ -108,5 +112,6 @@ object ArtifactConsole {
 
     fun clear(chatId: String, artifactId: String) {
         errors.remove("$chatId/$artifactId")
+        changes.value = changes.value + 1
     }
 }
