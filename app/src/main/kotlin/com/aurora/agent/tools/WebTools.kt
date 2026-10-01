@@ -111,7 +111,14 @@ class WebTools(
         val base = settings().searxngUrl
         var hits: List<Hit>? = null
         if (Searxng.ensureRunning(appContext, base)) {
-            hits = runCatching { searxng(base, query, n, freshness) }.getOrNull()?.takeIf { it.isNotEmpty() }
+            val found: List<Hit>? = try {
+                searxng(base, query, n, freshness)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                null
+            }
+            hits = found?.takeIf { list: List<Hit> -> list.isNotEmpty() }
             if (hits != null) source = "SearXNG" else note = "SearXNG gave no results; used DuckDuckGo."
         }
         if (hits == null) hits = duckDuckGo(query, n, freshness)
@@ -128,6 +135,23 @@ class WebTools(
             if (h.snippet.isNotBlank()) sb.append("   ").append(h.snippet.take(400)).append('\n')
         }
         return ToolResult(output = sb.toString().trim(), summary = "${list.size} results · ${query.take(50)}")
+    }
+
+    /** SearXNG's JSON API: /search?format=json, with time_range for freshness. */
+    private suspend fun searxng(base: String, q: String, n: Int, fresh: String?): List<Hit> {
+        val url = base.trimEnd('/') + "/search?format=json&q=" + Net.enc(q) + (fresh?.let { "&time_range=$it" } ?: "")
+        val r = Net.request("GET", url, mapOf("Accept" to "application/json"), timeoutMs = 20_000, maxBytes = 3_000_000)
+        if (r.code !in 200..299) throw ToolError("SearXNG answered HTTP ${r.code}")
+        val arr: JSONArray = JSONObject(r.text()).optJSONArray("results") ?: JSONArray()
+        val out = ArrayList<Hit>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val link = o.optString("url")
+            if (link.isBlank() || out.any { it.url == link }) continue
+            out += Hit(o.optString("title").ifBlank { link }, link, o.optString("content").replace(Regex("\\s+"), " ").trim())
+            if (out.size >= n) break
+        }
+        return out
     }
 
     private suspend fun duckDuckGo(q: String, n: Int, fresh: String?): List<Hit> {
