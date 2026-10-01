@@ -86,6 +86,11 @@ class AnthropicProvider(
         // message and the user turn before it, so every request reads the whole earlier conversation
         // from cache. Everything before a breakpoint is kept byte-identical between requests.
         val toolArr = JSONArray()
+        // Claude's own web search, run by Anthropic. Its blocks aren't replayed later: the answer text
+        // carries what was found, and leaving search results out of history is always accepted.
+        if (tools.isNotEmpty() && NativeSearch.kind(model, settings) == NativeSearch.Kind.ANTHROPIC) {
+            toolArr.put(JSONObject().put("type", "web_search_20250305").put("name", "web_search").put("max_uses", 5))
+        }
         tools.forEach { t ->
             toolArr.put(JSONObject().put("name", t.name).put("description", t.description).put("input_schema", t.schema))
         }

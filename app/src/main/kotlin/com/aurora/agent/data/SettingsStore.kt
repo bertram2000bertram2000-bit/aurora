@@ -38,6 +38,10 @@ data class Settings(
     /** Prompt profile for subagents; null means the built-in subagent prompt. */
     val subagentPromptId: String?,
     val maxParallelSubagents: Int,
+    /** Use the model's own web search when its provider has one (OpenRouter, Claude) instead of Aurora's. */
+    val nativeWebSearch: Boolean = true,
+    /** Aurora's search asks this SearXNG first, then DuckDuckGo. */
+    val searxngUrl: String = com.aurora.agent.service.Searxng.DEFAULT_URL,
 ) {
     val activePrompt: PromptProfile get() = prompts.firstOrNull { it.id == activePromptId } ?: prompts.first()
 
@@ -145,6 +149,10 @@ class SettingsStore(context: Context) {
 
     fun setMaxParallelSubagents(n: Int) = edit { it.copy(maxParallelSubagents = n.coerceIn(1, 8)) }
 
+    fun setNativeWebSearch(on: Boolean) = edit { it.copy(nativeWebSearch = on) }
+
+    fun setSearxngUrl(url: String) = edit { it.copy(searxngUrl = url.trim().trimEnd('/').ifBlank { com.aurora.agent.service.Searxng.DEFAULT_URL }) }
+
     // ---------------------------------------------------------------- model list cache
 
     fun cachedModels(providerId: String): Pair<List<ModelInfo>, Long>? {
@@ -211,6 +219,8 @@ class SettingsStore(context: Context) {
             },
             subagentPromptId = prefs.getString("subagentPrompt", null),
             maxParallelSubagents = prefs.getInt("maxSubagents", 3),
+            nativeWebSearch = prefs.getBoolean("nativeSearch", true),
+            searxngUrl = prefs.getString("searxngUrl", null) ?: com.aurora.agent.service.Searxng.DEFAULT_URL,
         )
     }
 
@@ -236,6 +246,8 @@ class SettingsStore(context: Context) {
             .putString("subagentModel", s.subagentModel?.toJson()?.toString())
             .putString("subagentPrompt", s.subagentPromptId)
             .putInt("maxSubagents", s.maxParallelSubagents)
+            .putBoolean("nativeSearch", s.nativeWebSearch)
+            .putString("searxngUrl", s.searxngUrl)
             .apply()
     }
 

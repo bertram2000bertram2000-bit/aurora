@@ -180,6 +180,8 @@ fun SettingsScreen(onBack: () -> Unit, onOpenUsage: () -> Unit, onOpenDebug: () 
 
             SectionLabel("Tools & terminal", Modifier.padding(start = 4.dp, top = 12.dp))
             ToolsCard(settings, onTimeouts = vm::setTimeouts)
+            WebSearchCard(settings.nativeWebSearch, vm::setNativeWebSearch)
+            SearxngCard(settings.searxngUrl, vm::setSearxngUrl)
 
             SectionLabel("Location & maps", Modifier.padding(start = 4.dp, top = 12.dp))
             LocationCard()
@@ -606,5 +608,97 @@ private fun BehaviourCard(
             colors = fieldColors(),
             modifier = Modifier.fillMaxWidth(),
         )
+    }
+}
+
+/** Which web search the agent uses: the model's own when its provider has one, or Aurora's. */
+@Composable
+private fun WebSearchCard(native: Boolean, onChange: (Boolean) -> Unit) {
+    Column(
+        Modifier.fillMaxWidth().glass(RoundedCornerShape(20.dp), tint = 0.5f).clickable { onChange(!native) }.padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Use the model's built-in web search", style = MaterialTheme.typography.bodyLarge, color = Aurora.Ink)
+                Text(
+                    "Models whose maker runs its own search (GPT-4.1/5, o3, Claude, Gemini 3, Grok 4, Perplexity) use it; their maker " +
+                        "bills it like any other use of that model. Every other model, or all of them with this off, uses Aurora's free search " +
+                        "(SearXNG on this phone, then DuckDuckGo). OpenRouter's paid fallback search is never used.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Aurora.InkFaint,
+                )
+            }
+            Spacer(Modifier.width(10.dp))
+            Switch(
+                checked = native,
+                onCheckedChange = onChange,
+                colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = Aurora.Magenta, uncheckedTrackColor = Aurora.CodeBg),
+            )
+        }
+    }
+}
+
+/** SearXNG on the phone: status, the one-time Termux setup command, and its address. */
+@Composable
+private fun SearxngCard(url: String, onUrl: (String) -> Unit) {
+    val context = LocalContext.current
+    var checkKey by remember { mutableStateOf(0) }
+    var running by remember { mutableStateOf<Boolean?>(null) }
+    LaunchedEffect(url, checkKey) {
+        running = null
+        running = com.aurora.agent.service.Searxng.ensureRunning(context, url)
+    }
+    var copied by remember { mutableStateOf(false) }
+    var editing by remember(url) { mutableStateOf(url) }
+    Column(
+        Modifier.fillMaxWidth().glass(RoundedCornerShape(20.dp), tint = 0.5f).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text("Free web search: SearXNG, then DuckDuckGo", style = MaterialTheme.typography.bodyLarge, color = Aurora.Ink)
+        Text(
+            "Models without their own search use SearXNG running in Termux on this phone: it asks Google, Bing, DuckDuckGo, " +
+                "Brave, Wikipedia and more at once, with no key, quota or bill. When it isn't reachable, DuckDuckGo answers instead. " +
+                "Aurora starts SearXNG by itself when Termux is set up.",
+            style = MaterialTheme.typography.bodySmall,
+            color = Aurora.InkFaint,
+        )
+        StatusLine(
+            when (running) {
+                null -> "Checking SearXNG…"
+                true -> "SearXNG is running"
+                false -> "SearXNG isn't running (DuckDuckGo is used)"
+            },
+            running == true,
+        )
+        if (running == false) {
+            Text(
+                "1. Copy the setup command  2. Paste it into Termux and press Enter (it takes a few minutes the first time)  3. Come back and tap Check.",
+                style = MaterialTheme.typography.bodySmall,
+                color = Aurora.InkDim,
+            )
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)) {
+            PillButton("Check", { checkKey++ }, filled = false)
+            PillButton(if (copied) "Copied" else "Copy setup command", {
+                val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                cm.setPrimaryClip(android.content.ClipData.newPlainText("SearXNG setup", com.aurora.agent.service.Searxng.setupCommand(context)))
+                copied = true
+            })
+        }
+        OutlinedTextField(
+            value = editing,
+            onValueChange = { editing = it },
+            label = { Text("SearXNG address") },
+            singleLine = true,
+            colors = fieldColors(),
+            textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        if (editing.trim().trimEnd('/') != url) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                PillButton("Save address", { onUrl(editing) })
+            }
+        }
     }
 }

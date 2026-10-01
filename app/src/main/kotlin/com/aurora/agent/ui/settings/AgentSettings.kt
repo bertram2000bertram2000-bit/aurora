@@ -298,7 +298,7 @@ fun ToolsCard(settings: Settings, onTimeouts: (Int, Int, Int) -> Unit) {
 }
 
 @Composable
-private fun StatusLine(label: String, ok: Boolean) {
+internal fun StatusLine(label: String, ok: Boolean) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         StaticDot(if (ok) Aurora.Mint else Aurora.Amber, Modifier.size(8.dp))
         Spacer(Modifier.width(10.dp))

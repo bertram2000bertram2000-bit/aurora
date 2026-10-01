@@ -59,6 +59,10 @@ class SettingsViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setMaxParallelSubagents(n: Int) = store.setMaxParallelSubagents(n)
 
+    fun setNativeWebSearch(on: Boolean) = store.setNativeWebSearch(on)
+
+    fun setSearxngUrl(url: String) = store.setSearxngUrl(url)
+
     fun refreshModels(providerId: String) {
         viewModelScope.launch { repo.refresh(providerId) }
     }

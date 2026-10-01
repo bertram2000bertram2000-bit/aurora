@@ -17,8 +17,8 @@ android {
         applicationId = "com.aurora.agent"
         minSdk = 33
         targetSdk = 36
-        versionCode = 11
-        versionName = "1.9.0"
+        versionCode = 14
+        versionName = "1.9.3"
 
         buildConfigField("String", "SEED_OPENROUTER", seedKey("AURORA_SEED_OPENROUTER"))
         buildConfigField("String", "SEED_OPENCODE", seedKey("AURORA_SEED_OPENCODE"))

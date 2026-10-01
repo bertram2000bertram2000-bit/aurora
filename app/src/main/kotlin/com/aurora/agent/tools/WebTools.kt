@@ -8,23 +8,28 @@ import com.aurora.agent.model.ModelEvent
 import com.aurora.agent.model.PermissionMode
 import com.aurora.agent.model.ToolResult
 import com.aurora.agent.model.formatBytes
+import com.aurora.agent.service.Searxng
 import kotlinx.coroutines.CancellationException
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLDecoder
 
 /**
- * web_search in every chat, and web_fetch for chats without a workspace (workspace chats have
- * their own). Search uses a search connector when one is set up (Brave, Tavily, Exa, SerpApi),
- * otherwise DuckDuckGo, which needs no key.
+ * web_search for models without a search of their own, and web_fetch for chats without a
+ * workspace (workspace chats have their own). Search asks SearXNG on the phone first and falls
+ * back to DuckDuckGo; neither needs a key or costs anything.
  */
 class WebTools(
     private val hub: ConnectorHub,
     private val includeFetch: Boolean,
+    /** False when the model searches with its provider's own search (see NativeSearch). */
+    private val includeSearch: Boolean = true,
+    private val appContext: android.content.Context,
+    private val settings: () -> com.aurora.agent.data.Settings,
 ) : ToolRuntime {
 
     override val specs: List<ToolSpec> = buildList {
-        add(
+        if (includeSearch) add(
             ToolSpec(
                 "web_search",
                 "Search the web. Returns titles, URLs and snippets; read promising pages with web_fetch. Use it for current " +
@@ -100,32 +105,23 @@ class WebTools(
         val n = a.optInt("max_results", 8).coerceIn(1, 20)
         val freshness = a.optString("freshness").lowercase().takeIf { it in setOf("day", "week", "month", "year") }
 
+        // SearXNG on the phone first (many engines at once, no quota), then DuckDuckGo.
         var source = "DuckDuckGo"
+        var note: String? = null
+        val base = settings().searxngUrl
         var hits: List<Hit>? = null
-        var connectorError: String? = null
-        // A search connector the user set up gives better, quota-backed results.
-        for (id in listOf("brave-search", "tavily", "exa", "serpapi")) {
-            val inst = hub.store.state.value.installed.firstOrNull { it.defId == id && it.enabled } ?: continue
-            if (!hub.store.isReady(inst)) continue
-            try {
-                hits = viaConnector(inst.id, id, query, n, freshness)
-                source = inst.label
-                break
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                connectorError = "${inst.label} failed (${e.message?.take(120)}); used DuckDuckGo instead."
-            }
+        if (Searxng.ensureRunning(appContext, base)) {
+            hits = runCatching { searxng(base, query, n, freshness) }.getOrNull()?.takeIf { it.isNotEmpty() }
+            if (hits != null) source = "SearXNG" else note = "SearXNG gave no results; used DuckDuckGo."
         }
         if (hits == null) hits = duckDuckGo(query, n, freshness)
-
         val list = hits.orEmpty().take(n)
         val sb = StringBuilder()
         sb.append("Results for \"").append(query).append("\" (").append(source).append("):\n")
-        connectorError?.let { sb.append(it).append('\n') }
+        note?.let { sb.append(it).append('\n') }
         if (list.isEmpty()) {
             sb.append("\nNo results. Try other words, or fewer of them.")
-            if (source == "DuckDuckGo") sb.append(" If searches keep coming back empty, DuckDuckGo may be limiting requests: a search connector (Brave Search, Tavily or Exa have free tiers) avoids that.")
+            if (source == "DuckDuckGo") sb.append(" If searches keep coming back empty, DuckDuckGo may be limiting requests; SearXNG on the phone (Settings → Web search) avoids that.")
         }
         list.forEachIndexed { i, h ->
             sb.append('\n').append(i + 1).append(". ").append(h.title).append('\n').append("   ").append(h.url).append('\n')
@@ -133,58 +129,6 @@ class WebTools(
         }
         return ToolResult(output = sb.toString().trim(), summary = "${list.size} results · ${query.take(50)}")
     }
-
-    private suspend fun viaConnector(instanceId: String, defId: String, q: String, n: Int, fresh: String?): List<Hit> {
-        val out = ArrayList<Hit>()
-        when (defId) {
-            "brave-search" -> {
-                val query = mutableListOf("q" to q, "count" to n.toString())
-                fresh?.let { query += "freshness" to mapOf("day" to "pd", "week" to "pw", "month" to "pm", "year" to "py").getValue(it) }
-                val j = json(hub.rest(instanceId, RestRequest("GET", "/web/search", query, maxChars = 200_000)).let { bodyOf(it) })
-                val arr = j.optJSONObject("web")?.optJSONArray("results") ?: JSONArray()
-                for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { r ->
-                    out += Hit(clean(r.optString("title")), r.optString("url"), clean(r.optString("description")))
-                }
-            }
-            "tavily" -> {
-                val body = JSONObject().put("query", q).put("max_results", n)
-                fresh?.let { body.put("time_range", it) }
-                val j = json(bodyOf(hub.rest(instanceId, RestRequest("POST", "/search", body = body.toString().toByteArray(), contentType = "application/json", maxChars = 200_000))))
-                val arr = j.optJSONArray("results") ?: JSONArray()
-                for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { r ->
-                    out += Hit(r.optString("title"), r.optString("url"), r.optString("content"))
-                }
-            }
-            "exa" -> {
-                val body = JSONObject().put("query", q).put("numResults", n).put("contents", JSONObject().put("highlights", true))
-                val j = json(bodyOf(hub.rest(instanceId, RestRequest("POST", "/search", body = body.toString().toByteArray(), contentType = "application/json", maxChars = 200_000))))
-                val arr = j.optJSONArray("results") ?: JSONArray()
-                for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { r ->
-                    val hl = r.optJSONArray("highlights")?.let { h -> List(h.length()) { h.optString(it) }.joinToString(" … ") }.orEmpty()
-                    out += Hit(r.optString("title"), r.optString("url"), hl.ifBlank { r.optString("text").take(300) })
-                }
-            }
-            "serpapi" -> {
-                val query = mutableListOf("engine" to "google", "q" to q, "num" to n.toString())
-                fresh?.let { query += "tbs" to "qdr:" + it.first() }
-                val j = json(bodyOf(hub.rest(instanceId, RestRequest("GET", "/search.json", query, maxChars = 200_000))))
-                val arr = j.optJSONArray("organic_results") ?: JSONArray()
-                for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { r ->
-                    out += Hit(r.optString("title"), r.optString("link"), r.optString("snippet"))
-                }
-            }
-        }
-        return out
-    }
-
-    /** The JSON body of a connector result (after its "HTTP 200 · …" header lines). */
-    private fun bodyOf(r: com.aurora.agent.connectors.CallResult): String {
-        if (r.isError) throw ToolError(r.output.lineSequence().firstOrNull().orEmpty())
-        val i = r.output.indexOf("\n\n")
-        return if (i >= 0) r.output.substring(i + 2) else r.output
-    }
-
-    private fun json(s: String): JSONObject = runCatching { JSONObject(s) }.getOrElse { throw ToolError("Unexpected search response.") }
 
     private suspend fun duckDuckGo(q: String, n: Int, fresh: String?): List<Hit> {
         val params = mutableListOf("q" to q)

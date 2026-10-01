@@ -78,7 +78,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.delay
 import com.aurora.agent.connectors.ActionKind
 import com.aurora.agent.connectors.Category
 import com.aurora.agent.connectors.ConnectorAction
@@ -90,6 +94,7 @@ import com.aurora.agent.connectors.Field
 import com.aurora.agent.connectors.Installed
 import com.aurora.agent.connectors.Net
 import com.aurora.agent.connectors.Policy
+import com.aurora.agent.connectors.TokenPages
 import com.aurora.agent.data.AppGraph
 import com.aurora.agent.ui.chat.AuroraSheet
 import com.aurora.agent.ui.chat.PillButton
@@ -601,6 +606,8 @@ private fun SetupCard(hub: ConnectorHub, inst: Installed, def: ConnectorDef, wor
     val fields: List<Field> = def.config + auth.fields
     val values = store.values(inst)
     var advanced by remember { mutableStateOf(inst.urlOverride.isNotBlank()) }
+    var manual by remember(inst.id, inst.authIndex) { mutableStateOf(false) }
+    var message by remember { mutableStateOf<String?>(null) }
 
     fun save(thenTest: Boolean) {
         val cfg = inst.config.toMutableMap()
@@ -616,8 +623,57 @@ private fun SetupCard(hub: ConnectorHub, inst: Installed, def: ConnectorDef, wor
         if (thenTest) hub.launch(inst.id) { hub.test(inst.id) }
     }
 
+    // ---- Connect: the one button that does the right thing for this connector.
+    val clientId = if (oauth != null && !oauth.discover) store.oauthClient(inst).first else null
+    val secretField = auth.fields.firstOrNull { it.secret }
+    val mode = when {
+        oauth != null && (oauth.discover || !clientId.isNullOrBlank()) -> "signin"
+        oauth != null -> "needs_app"
+        secretField != null -> "token"
+        else -> "none"
+    }
+    // Non-secret settings that must be filled before connecting (a site, a server, an email).
+    val missingSettings = fields.filter { f -> !f.secret && !f.optional && (edits[f.key] ?: inst.config[f.key] ?: f.default).isBlank() }
+
+    // Token flow: open the service's token page; when the user comes back with a token copied,
+    // take it from the clipboard, save it and test the connection.
+    var awaitingPaste by remember(inst.id) { mutableStateOf<String?>(null) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(lifecycle, inst.id, awaitingPaste) {
+        val before = awaitingPaste ?: return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            // Android only lets the app read the clipboard once its window has focus again.
+            delay(450)
+            val text = clipboardText(context)?.trim()
+            val field = secretField ?: return@repeatOnLifecycle
+            val isUrl = field.key == "url" || field.label.contains("URL", ignoreCase = true)
+            if (text != null && text != before && TokenPages.looksLikeSecret(text, isUrl)) {
+                awaitingPaste = null
+                edits[field.key] = text
+                save(thenTest = true)
+                message = "Got the ${field.label.lowercase()} from your clipboard and connected."
+            }
+        }
+    }
+
+    // Just added (by you or the AI): go straight to the service's sign-in or token page.
+    var autoStarted by rememberSaveable(inst.id) { mutableStateOf(false) }
+    LaunchedEffect(inst.id, mode) {
+        val fresh = System.currentTimeMillis() - inst.installedAt < 6_000
+        if (autoStarted || !fresh || store.isReady(inst) || missingSettings.isNotEmpty()) return@LaunchedEffect
+        autoStarted = true
+        when (mode) {
+            "signin" -> hub.launch(inst.id) { hub.signIn(inst.id) }
+            "token" -> {
+                val page = TokenPages.url(def.id, store.values(inst))
+                awaitingPaste = clipboardText(context)?.trim().orEmpty()
+                openUrl(context, page ?: def.docsUrl.ifBlank { "https://www.google.com/search?q=" + Net.enc(def.name + " API token") })
+            }
+        }
+    }
+
     Column(Modifier.fillMaxWidth().glass(RoundedCornerShape(20.dp), tint = 0.5f).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text("Setup", style = MaterialTheme.typography.titleMedium, color = Aurora.Ink)
+        Text("Connect", style = MaterialTheme.typography.titleMedium, color = Aurora.Ink)
         if (def.auths.size > 1) {
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 def.auths.forEachIndexed { i, a ->
@@ -630,26 +686,130 @@ private fun SetupCard(hub: ConnectorHub, inst: Installed, def: ConnectorDef, wor
                 }
             }
         }
-        if (auth.setup.isNotBlank()) Text(auth.setup, style = MaterialTheme.typography.bodySmall, color = Aurora.InkDim)
-        fields.forEach { f ->
-            val saved = if (f.secret) store.hasSecret(inst.id, f.key) else false
-            val current = edits[f.key] ?: if (f.secret) "" else (inst.config[f.key] ?: f.default)
-            Field2(
-                label = f.label + if (f.optional) " (optional)" else "",
-                value = current,
-                onChange = { edits[f.key] = it },
-                placeholder = when {
-                    saved -> "Saved · type to replace"
-                    f.hint.isNotBlank() -> f.hint
-                    else -> ""
-                },
-                secret = f.secret,
-                mono = true,
-            )
+
+        // Settings the connection needs first (server address, site, email).
+        missingSettings.forEach { f ->
+            Field2(f.label, edits[f.key] ?: "", { edits[f.key] = it }, placeholder = f.hint, mono = true)
         }
-        if (oauth != null) {
-            if (!oauth.discover) {
-                if (oauth.group != null) Text("Shared by all ${oauth.group.replaceFirstChar { it.uppercase() }} connectors.", style = MaterialTheme.typography.labelSmall, color = Aurora.InkFaint)
+        if (missingSettings.isNotEmpty()) {
+            Text("Fill this in, then connect.", style = MaterialTheme.typography.labelSmall, color = Aurora.InkFaint)
+        }
+
+        when (mode) {
+            "signin" -> {
+                val signedIn = !values["access_token"].isNullOrBlank()
+                Text(
+                    if (signedIn) "Signed in." else "Opens ${def.name}'s sign-in page in your browser. Approve access, then tap \"Open Aurora\" or come back.",
+                    style = MaterialTheme.typography.bodySmall, color = if (signedIn) Aurora.Mint else Aurora.InkDim,
+                )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End), verticalAlignment = Alignment.CenterVertically) {
+                    if (working) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = Aurora.Cyan)
+                    if (signedIn) {
+                        PillButton("Sign out", {
+                            store.clearTokens(inst.id)
+                            hub.forget(inst.id)
+                            store.update(inst.id) { it.copy(status = "Signed out", statusOk = null) }
+                        }, filled = false)
+                    }
+                    PillButton(if (signedIn) "Sign in again" else "Sign in with ${def.name}", {
+                        save(thenTest = false)
+                        hub.launch(inst.id) { hub.signIn(inst.id) }
+                    }, enabled = !working && missingSettings.isEmpty())
+                }
+            }
+            "token" -> {
+                val field = secretField!!
+                val page = TokenPages.url(def.id, store.values(inst) + edits.filterValues { it.isNotBlank() })
+                val saved = store.hasSecret(inst.id, field.key)
+                Text(
+                    when {
+                        awaitingPaste != null -> "Copy the ${field.label.lowercase()} on ${def.name}'s page and come back: Aurora fills it in and connects."
+                        saved -> "Connected with a saved ${field.label.lowercase()}."
+                        else -> "Opens ${def.name} where you create a ${field.label.lowercase()}. Copy it and come back; Aurora picks it up from the clipboard and connects."
+                    },
+                    style = MaterialTheme.typography.bodySmall, color = if (saved && awaitingPaste == null) Aurora.Mint else Aurora.InkDim,
+                )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End), verticalAlignment = Alignment.CenterVertically) {
+                    if (working) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = Aurora.Cyan)
+                    PillButton("Paste", {
+                        val text = clipboardText(context)?.trim()
+                        if (!text.isNullOrBlank()) {
+                            edits[field.key] = text
+                            save(thenTest = true)
+                            message = "Pasted and connecting…"
+                        } else {
+                            message = "The clipboard is empty."
+                        }
+                    }, filled = false)
+                    PillButton(if (saved) "Get a new one" else "Get ${field.label.lowercase()}", {
+                        save(thenTest = false)
+                        awaitingPaste = clipboardText(context)?.trim().orEmpty()
+                        openUrl(context, page ?: def.docsUrl.ifBlank { "https://www.google.com/search?q=" + Net.enc(def.name + " " + field.label) })
+                    }, enabled = missingSettings.isEmpty())
+                }
+            }
+            "needs_app" -> {
+                val easier = def.auths.withIndex().firstOrNull { (_, a) -> a.oauth?.discover == true || (a.oauth == null && a.fields.any { it.secret }) }
+                Text(
+                    "${def.name} only lets apps sign in after a one-time app registration (that's ${def.name}'s rule, not Aurora's). " +
+                        (if (easier != null) "Faster: use \"${easier.value.label}\"." else "Faster: connect it in one tap through Rube or Zapier, which are already registered."),
+                    style = MaterialTheme.typography.bodySmall, color = Aurora.InkDim,
+                )
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)) {
+                    if (easier != null) {
+                        PillButton("Use ${easier.value.label}", {
+                            hub.forget(inst.id)
+                            store.update(inst.id) { it.copy(authIndex = easier.index, status = "", statusOk = null) }
+                        })
+                    } else {
+                        PillButton("Rube (one tap)", {
+                            val r = store.install("rube-mcp", by = "you")
+                            ConnectorNav.open.value = r.id
+                        })
+                        PillButton("Zapier (one tap)", {
+                            val z = store.install("zapier-oauth", by = "you")
+                            ConnectorNav.open.value = z.id
+                        }, filled = false)
+                    }
+                    PillButton(if (manual) "Hide app setup" else "Register app", { manual = !manual }, filled = false)
+                }
+            }
+            else -> {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End), verticalAlignment = Alignment.CenterVertically) {
+                    if (working) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = Aurora.Cyan)
+                    PillButton("Connect", { save(thenTest = true) }, enabled = !working && missingSettings.isEmpty())
+                }
+            }
+        }
+        message?.let { Text(it, style = MaterialTheme.typography.labelMedium, color = Aurora.Cyan) }
+
+        // Everything by hand: the fields, the OAuth app, the server URL.
+        val showManual = manual || mode == "needs_app" && manual
+        Text(
+            if (showManual) "Hide manual setup" else "Enter it yourself",
+            style = MaterialTheme.typography.labelMedium, color = Aurora.InkFaint,
+            modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable { manual = !manual }.padding(vertical = 4.dp),
+        )
+        if (showManual) {
+            if (auth.setup.isNotBlank()) Text(auth.setup, style = MaterialTheme.typography.bodySmall, color = Aurora.InkDim)
+            fields.filter { f -> f.secret || f !in missingSettings }.forEach { f ->
+                val saved = if (f.secret) store.hasSecret(inst.id, f.key) else false
+                val current = edits[f.key] ?: if (f.secret) "" else (inst.config[f.key] ?: f.default)
+                Field2(
+                    label = f.label + if (f.optional) " (optional)" else "",
+                    value = current,
+                    onChange = { edits[f.key] = it },
+                    placeholder = when {
+                        saved -> "Saved · type to replace"
+                        f.hint.isNotBlank() -> f.hint
+                        else -> ""
+                    },
+                    secret = f.secret,
+                    mono = true,
+                )
+            }
+            if (oauth != null && !oauth.discover) {
+                if (oauth.group != null) Text("Shared by all ${oauth.group.replaceFirstChar { it.uppercase() }} connectors: register once.", style = MaterialTheme.typography.labelSmall, color = Aurora.InkFaint)
                 val (cid, csec) = store.oauthClient(inst)
                 Field2("Client ID", edits["__client_id"] ?: cid.orEmpty(), { edits["__client_id"] = it }, mono = true)
                 if (oauth.usesSecret) {
@@ -663,49 +823,40 @@ private fun SetupCard(hub: ConnectorHub, inst: Installed, def: ConnectorDef, wor
                     }
                     PillButton("Copy", { copy(context, oauth.redirectUri()) }, filled = false)
                 }
-                if (oauth.consoleUrl.isNotBlank()) {
-                    Text("Open developer console", style = MaterialTheme.typography.labelMedium, color = Aurora.Cyan,
-                        modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable { openUrl(context, oauth.consoleUrl) }.padding(vertical = 4.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)) {
+                    if (oauth.consoleUrl.isNotBlank()) PillButton("Open console", { openUrl(context, oauth.consoleUrl) }, filled = false)
+                    PillButton("Save & sign in", {
+                        save(thenTest = false)
+                        hub.launch(inst.id) { hub.signIn(inst.id) }
+                    }, enabled = !working)
                 }
             }
-            val signedIn = values["access_token"].isNullOrBlank().not()
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End), verticalAlignment = Alignment.CenterVertically) {
-                if (signedIn) {
-                    Text("Signed in", style = MaterialTheme.typography.labelMedium, color = Aurora.Mint, modifier = Modifier.weight(1f))
-                    PillButton("Sign out", {
-                        store.clearTokens(inst.id)
-                        hub.forget(inst.id)
-                        store.update(inst.id) { it.copy(status = "Signed out", statusOk = null) }
-                    }, filled = false)
-                }
-                PillButton(if (signedIn) "Sign in again" else "Sign in", {
-                    save(thenTest = false)
-                    hub.launch(inst.id) { hub.signIn(inst.id) }
-                }, enabled = !working)
-            }
-        }
-        // Advanced: point a catalog connector at another server (self-hosted, moved endpoint).
-        if (!def.custom || def.isMcp) {
-            Text(if (advanced) "Hide advanced" else "Advanced", style = MaterialTheme.typography.labelMedium, color = Aurora.InkFaint,
+            Text(if (advanced) "Hide server URL" else "Change server URL", style = MaterialTheme.typography.labelMedium, color = Aurora.InkFaint,
                 modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable { advanced = !advanced }.padding(vertical = 4.dp))
-        }
-        if (advanced || def.custom) {
-            Field2(
-                if (def.isMcp) "Server URL" else "API base URL",
-                edits["__url"] ?: inst.urlOverride,
-                { edits["__url"] = it },
-                placeholder = def.baseUrl,
-                mono = true,
-            )
-        }
-        if (oauth == null || fields.isNotEmpty() || advanced || def.custom) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)) {
-                if (working) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = Aurora.Cyan)
-                PillButton("Save & test", { save(thenTest = true) }, enabled = !working)
+            if (advanced || def.custom) {
+                Field2(
+                    if (def.isMcp) "Server URL" else "API base URL",
+                    edits["__url"] ?: inst.urlOverride,
+                    { edits["__url"] = it },
+                    placeholder = def.baseUrl,
+                    mono = true,
+                )
+            }
+            if (oauth == null || fields.isNotEmpty() || advanced || def.custom) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)) {
+                    if (working) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = Aurora.Cyan)
+                    PillButton("Save & test", { save(thenTest = true) }, enabled = !working)
+                }
             }
         }
     }
 }
+
+/** The clipboard's text, or null (Android hides it unless Aurora is in front). */
+private fun clipboardText(context: Context): String? = runCatching {
+    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+    cm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString()
+}.getOrNull()
 
 @Composable
 private fun ToolsCard(hub: ConnectorHub, inst: Installed, def: ConnectorDef) {

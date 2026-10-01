@@ -38,6 +38,7 @@ import com.aurora.agent.tools.AskTools
 import com.aurora.agent.tools.CompositeTools
 import com.aurora.agent.tools.ConnectorTools
 import com.aurora.agent.tools.WebTools
+import com.aurora.agent.tools.TerminalTools
 import com.aurora.agent.tools.BgJob
 import com.aurora.agent.tools.Gate
 import com.aurora.agent.tools.JobRegistry
@@ -169,6 +170,19 @@ class ChatSession internal constructor(
 
     private fun addNote(note: String) = synchronized(pendingNotes) { pendingNotes += note }
 
+    /**
+     * The current local date and time, put in front of every message the model gets (the user's,
+     * steers, job notes). Stored with the message, so earlier turns never change and stay cached.
+     */
+    private fun stamped(note: String?): String {
+        val zone = java.util.TimeZone.getDefault()
+        val now = java.util.Date()
+        val fmt = java.text.SimpleDateFormat("EEEE, d MMMM yyyy, HH:mm", java.util.Locale.ENGLISH)
+        val offset = java.text.SimpleDateFormat("XXX", java.util.Locale.ENGLISH).format(now)
+        val time = "[Note from Aurora: it is now ${fmt.format(now)} (${zone.id}, UTC$offset).]"
+        return if (note.isNullOrBlank()) time else time + "\n" + note
+    }
+
     /** Set when a finished background job left a note: the only kind of note that wakes an idle agent. */
     @Volatile private var jobNoteWaiting = false
 
@@ -213,7 +227,7 @@ class ChatSession internal constructor(
         val note = takeNotes()
         mutate {
             it.copy(
-                messages = it.messages + ChatMessage(newId(), Role.USER, text = t, attachments = atts, note = note),
+                messages = it.messages + ChatMessage(newId(), Role.USER, text = t, attachments = atts, note = stamped(note)),
                 draftAttachments = emptyList(),
             )
         }
@@ -223,7 +237,7 @@ class ChatSession internal constructor(
 
     /** Starts a subagent's task. */
     internal fun startTask(task: String) {
-        mutate { it.copy(messages = it.messages + ChatMessage(newId(), Role.USER, text = task)) }
+        mutate { it.copy(messages = it.messages + ChatMessage(newId(), Role.USER, text = task, note = stamped(null))) }
         persist()
         startAgent()
     }
@@ -382,7 +396,7 @@ class ChatSession internal constructor(
                     val note = takeNotes()
                     mutate {
                         it.copy(
-                            messages = kept + target.copy(id = newId(), text = text, note = note, steer = false),
+                            messages = kept + target.copy(id = newId(), text = text, note = stamped(note), steer = false),
                             queue = emptyList(),
                             notice = notice,
                             retryStatus = null,
@@ -468,7 +482,7 @@ class ChatSession internal constructor(
         if (q.isEmpty()) {
             // Notes that arrived mid-run (a background job finished) go out as a hidden message.
             val note = takeNotes() ?: return false
-            mutate { s -> s.copy(messages = s.messages + ChatMessage(newId(), Role.USER, note = note, steer = true)) }
+            mutate { s -> s.copy(messages = s.messages + ChatMessage(newId(), Role.USER, note = stamped(note), steer = true)) }
             return true
         }
         val merged = q.map { it.text }.filter { it.isNotBlank() }.joinToString("\n\n")
@@ -477,7 +491,7 @@ class ChatSession internal constructor(
         mutate { s ->
             s.copy(
                 queue = emptyList(),
-                messages = s.messages + ChatMessage(newId(), Role.USER, text = merged, attachments = files, steer = true, note = note),
+                messages = s.messages + ChatMessage(newId(), Role.USER, text = merged, attachments = files, steer = true, note = stamped(note)),
             )
         }
         return true
@@ -499,12 +513,18 @@ class ChatSession internal constructor(
             val launcher = if (subagents && !isSubagent) mgr else null
             parts += WorkspaceTools(mgr.app, ws, mgr.undoStore, jobs, { mgr.settings() }, launcher, id, device)
         }
+        // The terminal is there in every chat: without a folder it starts in the Termux home folder.
+        if (workspace() == null) parts += TerminalTools(mgr.app, jobs) { mgr.settings() }
         parts += device
         parts += mgr.locationTools()
         parts += ArtifactTools(mgr.artifacts, id)
         parts += AskTools(mgr, id) { mgr.settings() }
         // Workspace chats already have web_fetch; others get it here, and every chat gets web_search.
-        parts += WebTools(mgr.connectorHub, includeFetch = workspace() == null)
+        // The model's own provider search wins; Aurora's web_search is for models without one.
+        val ownSearch = com.aurora.agent.provider.NativeSearch.available(model, s)
+        if (!ownSearch || workspace() == null) {
+            parts += WebTools(mgr.connectorHub, includeFetch = workspace() == null, includeSearch = !ownSearch, appContext = mgr.app) { mgr.settings() }
+        }
         parts += ConnectorTools(mgr.connectorHub) { mgr.settings() }
         return CompositeTools(parts)
     }
@@ -1030,7 +1050,7 @@ class ChatSession internal constructor(
     private fun maybeWake() {
         if (closed || _state.value.running || !lastRunClean || !jobNoteWaiting) return
         val note = takeNotes() ?: return
-        mutate { s -> s.copy(messages = s.messages + ChatMessage(newId(), Role.USER, note = note)) }
+        mutate { s -> s.copy(messages = s.messages + ChatMessage(newId(), Role.USER, note = stamped(note))) }
         startAgent()
     }
 
@@ -1087,7 +1107,7 @@ class ChatSession internal constructor(
             mutate { s ->
                 s.copy(
                     queue = emptyList(),
-                    messages = s.messages + ChatMessage(newId(), Role.USER, text = merged, attachments = files, note = note),
+                    messages = s.messages + ChatMessage(newId(), Role.USER, text = merged, attachments = files, note = stamped(note)),
                 )
             }
             startAgent()

@@ -101,6 +101,11 @@ class OpenAiCompatProvider(
                     ),
                 )
             }
+            // The model's own search, run by OpenRouter (the third-party web_search tool isn't sent then).
+            if (NativeSearch.kind(model, settings) == NativeSearch.Kind.OPENROUTER) {
+                // Engine pinned to native: the model maker's own search, never OpenRouter's paid Exa fallback.
+                arr.put(JSONObject().put("type", "openrouter:web_search").put("parameters", JSONObject().put("engine", "native")))
+            }
             body.put("tools", arr)
         }
         // Gateways otherwise apply their own (sometimes small) default, which cuts long outputs
@@ -163,8 +168,11 @@ class OpenAiCompatProvider(
             details.values.forEach { arr.put(it) }
             emit(ModelEvent.ReasoningDetails(arr.toString()))
         }
+        val known = tools.map { it.name }.toSet()
         for (call in pending.values) {
             if (call.name.isEmpty()) continue
+            // A server-side tool (OpenRouter's search) may echo its call in the stream; it already ran.
+            if (call.name !in known) continue
             val id = call.id.ifEmpty { "call_" + newId() }
             emit(ModelEvent.ToolCall(id, call.name, call.args.toString().ifBlank { "{}" }))
         }

@@ -256,12 +256,28 @@ class ConnectorStore(context: Context) {
             id = id,
             defId = d.id,
             label = label ?: if (sameName > 0) "${d.name} ($n)" else d.name,
+            authIndex = preferredAuth(d),
             installedBy = by,
             custom = custom,
-            // Read-only MCP docs servers and other no-auth services need nothing; everything else asks for writes.
         )
         edit { s -> s.copy(installed = s.installed + inst) }
         return inst
+    }
+
+    /**
+     * The sign-in that's least work: a browser sign-in that needs no setup (MCP discovery, or an
+     * OAuth app the user already registered for that provider), else a token from the service's
+     * page, else the first option.
+     */
+    fun preferredAuth(d: ConnectorDef): Int {
+        if (d.auths.size <= 1) return 0
+        d.auths.indexOfFirst { it.oauth?.discover == true }.takeIf { it >= 0 }?.let { return it }
+        d.auths.indexOfFirst { a ->
+            val g = a.oauth?.group
+            g != null && !groupSecret(g, "client_id").isNullOrBlank()
+        }.takeIf { it >= 0 }?.let { return it }
+        d.auths.indexOfFirst { it.oauth == null && it.fields.isNotEmpty() }.takeIf { it >= 0 }?.let { return it }
+        return 0
     }
 
     fun uninstall(id: String) {

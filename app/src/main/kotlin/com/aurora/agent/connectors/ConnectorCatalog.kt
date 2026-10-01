@@ -155,7 +155,28 @@ internal val mcpConnectors: List<ConnectorDef> = listOf(
         docs = "https://docs.apify.com/platform/integrations/mcp",
     ),
     mcp(
-        id = "zapier-mcp", name = "Zapier (MCP)", icon = "Z", color = 0xFFFF4F00,
+        id = "rube-mcp", name = "Rube (500+ apps)", icon = "Ru", color = 0xFF6D28D9,
+        url = "https://rube.app/mcp",
+        tagline = "One sign-in: Gmail, Drive, Calendar, Slack, GitHub, Notion and 500+ more",
+        description = "Composio's Rube MCP server. Sign in once in your browser; then connect each app (Gmail, Google Drive, " +
+            "Calendar, Sheets, Outlook, Slack, GitHub, Notion, Linear, Jira…) with its normal sign-in page the first time the AI needs it. " +
+            "No developer accounts or tokens needed.",
+        capabilities = listOf("Gmail, Google Drive, Calendar, Sheets, Docs", "Outlook, Teams, OneDrive", "Slack, Discord, GitHub, Notion, Linear and 500+ more"),
+        auths = listOf(mcpSignIn("Sign in with Rube")),
+        docs = "https://rube.app",
+    ),
+    mcp(
+        id = "zapier-oauth", name = "Zapier", icon = "Z", color = 0xFFFF4F00,
+        url = "https://mcp.zapier.com/api/v1/connect",
+        tagline = "One sign-in: 8,000+ apps through Zapier",
+        description = "Sign in to Zapier in your browser and pick the actions the AI may use (Gmail, Google Sheets, Calendar, Slack, " +
+            "HubSpot, Trello and 8,000+ other apps). Each app connects with its normal sign-in inside Zapier. No tokens to copy.",
+        capabilities = listOf("Any action you enable in Zapier", "Google, Microsoft, Slack, CRM and thousands more"),
+        auths = listOf(mcpSignIn("Sign in with Zapier")),
+        docs = "https://docs.zapier.com/mcp/get-started/connect",
+    ),
+    mcp(
+        id = "zapier-mcp", name = "Zapier (server URL)", icon = "Z", color = 0xFFFF4F00,
         url = "{url}",
         tagline = "8,000+ apps through your Zapier MCP server",
         description = "Your personal Zapier MCP server: every action you enable there (Gmail, Sheets, Slack, HubSpot, Trello… 8,000+ apps) " +

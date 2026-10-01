@@ -456,6 +456,8 @@ class ConnectorTools(
                 )
             }
             store.setPending(call.id, inst.id)
+            // The user just approved the install: take them straight to its sign-in.
+            com.aurora.agent.connectors.ConnectorNav.open.value = inst.id
             val limit = timeoutFor("connector_install", call.args, settings(), false)
             val ready = try {
                 withTimeoutOrNull(limit * 1000L) {
