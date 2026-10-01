@@ -1,12 +1,18 @@
 package com.aurora.agent.tools
 
+import com.aurora.agent.data.Settings
 import com.aurora.agent.model.DiffLine
 import com.aurora.agent.model.ModelEvent
 import com.aurora.agent.model.PermissionMode
 import com.aurora.agent.model.ToolResult
 import org.json.JSONObject
 
-enum class ToolKind { READ, WRITE, DESTRUCTIVE }
+/**
+ * READ: looks at files. WRITE: creates or changes files. DESTRUCTIVE: moves or deletes.
+ * NETWORK: talks to the internet (could leak data, so it's gated). EXEC: runs programs in Termux,
+ * which is not limited to the workspace, so it always asks unless the mode is Full auto.
+ */
+enum class ToolKind { READ, WRITE, DESTRUCTIVE, NETWORK, EXEC }
 
 enum class Gate { ALLOW, ASK, BLOCK }
 
@@ -20,8 +26,13 @@ object ToolCatalog {
     fun kind(name: String): ToolKind = when (name) {
         "edit_file", "write_file" -> ToolKind.WRITE
         "delete_file", "move_file" -> ToolKind.DESTRUCTIVE
+        "web_fetch" -> ToolKind.NETWORK
+        "run_command" -> ToolKind.EXEC
         else -> ToolKind.READ
     }
+
+    /** Tools whose calls may run as background jobs. */
+    val BACKGROUNDABLE = setOf("run_command", "search_files", "web_fetch", "spawn_agent")
 }
 
 /** The permission matrix: what each mode does with each kind of tool. */
@@ -33,6 +44,15 @@ fun gateFor(kind: ToolKind, mode: PermissionMode): Gate = when (kind) {
         PermissionMode.AUTO_EDIT, PermissionMode.FULL_AUTO -> Gate.ALLOW
     }
     ToolKind.DESTRUCTIVE -> when (mode) {
+        PermissionMode.READ_ONLY -> Gate.BLOCK
+        PermissionMode.ASK, PermissionMode.AUTO_EDIT -> Gate.ASK
+        PermissionMode.FULL_AUTO -> Gate.ALLOW
+    }
+    ToolKind.NETWORK -> when (mode) {
+        PermissionMode.READ_ONLY, PermissionMode.ASK -> Gate.ASK
+        PermissionMode.AUTO_EDIT, PermissionMode.FULL_AUTO -> Gate.ALLOW
+    }
+    ToolKind.EXEC -> when (mode) {
         PermissionMode.READ_ONLY -> Gate.BLOCK
         PermissionMode.ASK, PermissionMode.AUTO_EDIT -> Gate.ASK
         PermissionMode.FULL_AUTO -> Gate.ALLOW
@@ -69,3 +89,31 @@ fun schema(vararg props: Pair<String, JSONObject>, required: List<String>): JSON
 
 fun prop(type: String, description: String): JSONObject =
     JSONObject().put("type", type).put("description", description)
+
+/** Starts subagents on behalf of a chat's spawn_agent tool. */
+interface SubagentLauncher {
+    suspend fun runSubagent(parentChatId: String, toolCallId: String, task: String, modelHint: String?): ToolResult
+}
+
+private fun argsJson(args: String): JSONObject? = runCatching { JSONObject(args.ifBlank { "{}" }) }.getOrNull()
+
+/** True when the model asked for this call to run as a background job. */
+fun wantsBackground(name: String, args: String): Boolean =
+    name in ToolCatalog.BACKGROUNDABLE && argsJson(args)?.optBoolean("run_in_background", false) == true
+
+/**
+ * Time limit for one call, in seconds. The model may ask for its own via timeout_seconds, capped at
+ * the maximum in Settings. Background jobs and subagents get the maximum.
+ */
+fun timeoutFor(name: String, args: String, s: Settings, background: Boolean): Int {
+    val max = s.maxTimeoutSec
+    if (background) return max
+    val default = when (name) {
+        "run_command" -> s.commandTimeoutSec
+        "spawn_agent" -> max
+        "job_output" -> maxOf(s.toolTimeoutSec, 75)
+        else -> s.toolTimeoutSec
+    }
+    val requested = argsJson(args)?.let { o -> if (o.has("timeout_seconds")) o.optInt("timeout_seconds", 0) else 0 } ?: 0
+    return (if (requested > 0) requested else default).coerceIn(1, max)
+}

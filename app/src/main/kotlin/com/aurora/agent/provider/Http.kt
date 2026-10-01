@@ -20,8 +20,30 @@ import java.io.OutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 
-/** A failed API call, with a message meant for the user. */
-class ApiException(val code: Int?, message: String) : Exception(message)
+/**
+ * A failed API call, with a message meant for the user. [retryAfterSec] comes from the
+ * provider's Retry-After header when it sends one.
+ */
+class ApiException(val code: Int?, message: String, val retryAfterSec: Int? = null, val network: Boolean = false) :
+    Exception(message) {
+
+    /** Worth trying again: rate limits, overload, server errors, timeouts and dropped connections. */
+    val retryable: Boolean
+        get() = network || code in RETRYABLE_CODES
+
+    companion object {
+        val RETRYABLE_CODES = setOf(408, 409, 425, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524, 529)
+    }
+}
+
+const val USER_AGENT = "aurora-agent/1.3 (Android)"
+
+/**
+ * OpenCode's gateways route by conversation: Go refuses requests without a stable session id,
+ * and both use it for prompt caching.
+ */
+internal fun gatewayHeaders(providerId: String, sessionId: String): Map<String, String> =
+    if (providerId == "opencode" || providerId == "opencode-go") mapOf("x-opencode-session" to sessionId) else emptyMap()
 
 /** Reads a JSON string field, treating a missing key or JSON null as absent. */
 internal fun JSONObject.str(key: String): String? = if (isNull(key)) null else optString(key)
@@ -107,16 +129,41 @@ object Http {
         conn.requestMethod = method
         conn.connectTimeout = 30_000
         conn.readTimeout = 300_000
-        conn.setRequestProperty("User-Agent", "Aurora-Android/0.2")
+        conn.setRequestProperty("User-Agent", USER_AGENT)
         headers.forEach { (k, v) -> conn.setRequestProperty(k, v) }
         return conn
     }
 
-    suspend fun getJson(url: String, headers: Map<String, String>): JSONObject = withContext(Dispatchers.IO) {
+    /** GET with up to 3 automatic retries for rate limits, server errors and dropped connections. */
+    suspend fun getJson(url: String, headers: Map<String, String>): JSONObject {
+        var attempt = 0
+        while (true) {
+            try {
+                return getJsonOnce(url, headers)
+            } catch (e: ApiException) {
+                if (!e.retryable || attempt >= 3) throw e
+                kotlinx.coroutines.delay(retryDelayMs(attempt, e.retryAfterSec))
+                attempt++
+            }
+        }
+    }
+
+    /** 2 s, 5 s, 10 s with a little jitter, or the server's Retry-After (capped at 60 s). */
+    fun retryDelayMs(attempt: Int, retryAfterSec: Int?): Long {
+        retryAfterSec?.let { return (it.coerceIn(1, 60) * 1000L) }
+        val base = when (attempt) {
+            0 -> 2_000L
+            1 -> 5_000L
+            else -> 10_000L
+        }
+        return base + (0..750).random()
+    }
+
+    private suspend fun getJsonOnce(url: String, headers: Map<String, String>): JSONObject = withContext(Dispatchers.IO) {
         val conn = connect(url, "GET", headers + ("Accept" to "application/json"))
         try {
             val code = conn.responseCode
-            if (code !in 200..299) throw ApiException(code, errorMessage(code, conn))
+            if (code !in 200..299) throw ApiException(code, errorMessage(code, conn), retryAfter(conn))
             val text = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }.trimStart()
             if (text.startsWith("[")) JSONObject().put("data", JSONArray(text)) else JSONObject(text)
         } catch (e: ApiException) {
@@ -124,11 +171,14 @@ object Http {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            throw ApiException(null, "Network error: ${e.message ?: e.javaClass.simpleName}")
+            throw ApiException(null, "Network error: ${e.message ?: e.javaClass.simpleName}", network = true)
         } finally {
             conn.disconnect()
         }
     }
+
+    private fun retryAfter(conn: HttpURLConnection): Int? =
+        conn.getHeaderField("Retry-After")?.trim()?.toIntOrNull()
 
     /**
      * POSTs [body] and emits the response line by line. Cancelling the collector disconnects
@@ -145,7 +195,7 @@ object Http {
             try {
                 conn.outputStream.use { body.writeTo(it) }
                 val code = conn.responseCode
-                if (code !in 200..299) throw ApiException(code, errorMessage(code, conn))
+                if (code !in 200..299) throw ApiException(code, errorMessage(code, conn), retryAfter(conn))
                 conn.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
                     while (true) {
                         val line = reader.readLine() ?: break
@@ -158,7 +208,7 @@ object Http {
             } catch (e: ApiException) {
                 close(e)
             } catch (e: Exception) {
-                close(ApiException(null, "Network error: ${e.message ?: e.javaClass.simpleName}"))
+                close(ApiException(null, "Network error: ${e.message ?: e.javaClass.simpleName}", network = true))
             }
         }
         awaitClose {

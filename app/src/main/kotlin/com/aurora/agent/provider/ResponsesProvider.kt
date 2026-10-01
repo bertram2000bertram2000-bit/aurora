@@ -86,6 +86,8 @@ class ResponsesProvider(
 
         val headers = HashMap<String, String>()
         if (!apiKey.isNullOrBlank()) headers["Authorization"] = "Bearer $apiKey"
+        headers.putAll(gatewayHeaders(preset.id, sessionId))
+        var truncated = false
 
         var usage: Usage? = null
         Http.postSse("$baseUrl/responses", headers, JsonBody(body.toString(), blobs)).collect { line ->
@@ -105,6 +107,9 @@ class ResponsesProvider(
                     }
                 }
                 "response.completed", "response.incomplete" -> {
+                    if (obj.optJSONObject("response")?.optJSONObject("incomplete_details")?.str("reason") == "max_output_tokens") {
+                        truncated = true
+                    }
                     val u = obj.optJSONObject("response")?.optJSONObject("usage")
                     if (u != null) {
                         usage = Usage(
@@ -117,13 +122,19 @@ class ResponsesProvider(
                 }
                 "response.failed" -> {
                     val err = obj.optJSONObject("response")?.optJSONObject("error")
-                    throw ApiException(null, err?.str("message") ?: "The model failed to respond.")
+                    val code = when (err?.str("code")) {
+                        "rate_limit_exceeded" -> 429
+                        "server_error" -> 500
+                        else -> null
+                    }
+                    throw ApiException(code, err?.str("message") ?: "The model failed to respond.")
                 }
                 "error" -> throw ApiException(null, obj.str("message") ?: obj.optJSONObject("error")?.str("message") ?: obj.toString())
                 else -> Unit
             }
         }
         usage?.let { emit(ModelEvent.Usage(it)) }
+        if (truncated) emit(ModelEvent.Truncated)
     }.flowOn(Dispatchers.IO)
 
     private fun userContent(parts: List<Part>, blobs: MutableMap<String, Blob>): JSONArray {

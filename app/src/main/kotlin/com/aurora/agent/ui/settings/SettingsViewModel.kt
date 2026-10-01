@@ -7,6 +7,7 @@ import com.aurora.agent.data.AppGraph
 import com.aurora.agent.data.ModelListState
 import com.aurora.agent.data.PromptProfile
 import com.aurora.agent.data.Settings
+import com.aurora.agent.model.ModelInfo
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 
@@ -47,4 +48,18 @@ class SettingsViewModel(app: Application) : AndroidViewModel(app) {
     fun setMaxOutputTokens(n: Int) = store.setMaxOutputTokens(n)
 
     fun setCacheLongTtl(long: Boolean) = store.setCacheLongTtl(long)
+
+    fun setTimeouts(tool: Int, command: Int, max: Int) = store.setTimeouts(tool, command, max)
+
+    fun setSubagentsEnabled(on: Boolean) = store.setSubagentsEnabled(on)
+
+    fun setSubagentModel(m: ModelInfo?) = store.setSubagentModel(m)
+
+    fun setSubagentPrompt(id: String?) = store.setSubagentPrompt(id)
+
+    fun setMaxParallelSubagents(n: Int) = store.setMaxParallelSubagents(n)
+
+    fun refreshModels(providerId: String) {
+        viewModelScope.launch { repo.refresh(providerId) }
+    }
 }

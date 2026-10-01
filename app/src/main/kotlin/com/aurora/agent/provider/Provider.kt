@@ -39,7 +39,7 @@ object ProviderFactory {
         return when (apiFormatFor(preset, model)) {
             ApiFormat.ANTHROPIC -> AnthropicProvider(preset, base, key, model, settings, encoder)
             ApiFormat.RESPONSES -> ResponsesProvider(preset, base, key, model, settings, encoder)
-            ApiFormat.GOOGLE -> GeminiProvider(base, key, model, settings, encoder)
+            ApiFormat.GOOGLE -> GeminiProvider(preset.id, base, key, model, settings, encoder)
             ApiFormat.OPENAI, ApiFormat.MOCK -> OpenAiCompatProvider(preset, base, key, model, settings, encoder)
         }
     }

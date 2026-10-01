@@ -1,0 +1,993 @@
+package com.aurora.agent.session
+
+import com.aurora.agent.data.UsageRecord
+import com.aurora.agent.model.AttachCheck
+import com.aurora.agent.model.Attachment
+import com.aurora.agent.model.AuditEntry
+import com.aurora.agent.model.Block
+import com.aurora.agent.model.ChatMessage
+import com.aurora.agent.model.ChatUiState
+import com.aurora.agent.model.DiffLine
+import com.aurora.agent.model.ErrorBlock
+import com.aurora.agent.model.ModelEvent
+import com.aurora.agent.model.ModelInfo
+import com.aurora.agent.model.PermissionMode
+import com.aurora.agent.model.Providers
+import com.aurora.agent.model.QueuedSteer
+import com.aurora.agent.model.Role
+import com.aurora.agent.model.TextBlock
+import com.aurora.agent.model.ThinkingBlock
+import com.aurora.agent.model.ToolBlock
+import com.aurora.agent.model.ToolResult
+import com.aurora.agent.model.ToolStatus
+import com.aurora.agent.model.Workspace
+import com.aurora.agent.model.checkAttachment
+import com.aurora.agent.model.modelKeyOf
+import com.aurora.agent.model.newId
+import com.aurora.agent.model.priceUsage
+import com.aurora.agent.provider.ApiException
+import com.aurora.agent.provider.Http
+import com.aurora.agent.provider.ProviderFactory
+import com.aurora.agent.service.AgentService
+import com.aurora.agent.tools.BgJob
+import com.aurora.agent.tools.Gate
+import com.aurora.agent.tools.JobRegistry
+import com.aurora.agent.tools.MockTools
+import com.aurora.agent.tools.ToolCatalog
+import com.aurora.agent.tools.ToolControl
+import com.aurora.agent.tools.ToolRuntime
+import com.aurora.agent.tools.ToolSpec
+import com.aurora.agent.tools.WorkspaceFs
+import com.aurora.agent.tools.WorkspaceTools
+import com.aurora.agent.tools.gateFor
+import com.aurora.agent.tools.timeoutFor
+import com.aurora.agent.tools.wantsBackground
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
+
+/** Used when no workspace is attached: no tools are offered, so the model just chats. */
+internal object NoTools : ToolRuntime {
+    override val specs: List<ToolSpec> = emptyList()
+    override fun runningSummary(call: ModelEvent.ToolCall): String = call.name
+    override suspend fun preview(call: ModelEvent.ToolCall): List<DiffLine> = emptyList()
+    override suspend fun execute(call: ModelEvent.ToolCall): ToolResult =
+        ToolResult(output = "No workspace is attached, so tools are unavailable.", isError = true, summary = "No workspace")
+    override suspend fun undo(undoId: String): String = "Nothing to undo."
+}
+
+/**
+ * One conversation and its agent. Sessions run independently: several chats (and subagents) can
+ * work at the same time while the user reads or writes in another one.
+ *
+ * The loop: model request (retried on transient failures) -> tool calls through the permission
+ * gate, each with a time limit and user controls -> queued steers and notes -> next request.
+ */
+class ChatSession internal constructor(
+    private val mgr: SessionManager,
+    initial: ChatUiState,
+) {
+    private val _state = MutableStateFlow(initial)
+    val state: StateFlow<ChatUiState> = _state.asStateFlow()
+
+    val id: String get() = _state.value.chatId
+    val isSubagent: Boolean get() = _state.value.parentChatId != null
+
+    /** Background jobs of this chat. */
+    val jobs = JobRegistry()
+
+    /** Tool work and job watchers live here, outside the agent loop, so they can outlive a turn. */
+    private val workScope = CoroutineScope(SupervisorJob() + mgr.dispatcher)
+
+    private var agentJob: Job? = null
+    private var streamJob: Job? = null
+    private var generation = 0
+    @Volatile private var toolsStarted = false
+    private var batchCounter = 0
+    private var jobCounter = 0
+    private var runtime: ToolRuntime = NoTools
+    private var runSupportsJobs = false
+
+    /** Model of the current or last run, so subagents can default to it. */
+    @Volatile var runModel: ModelInfo? = null
+        private set
+
+    /** True when the last run ended by itself (not stopped, no error): only then may a finished job wake the agent. */
+    private var lastRunClean = false
+    @Volatile private var closed = false
+
+    private val approvals = ConcurrentHashMap<String, CompletableDeferred<Boolean>>()
+    private val controls = ConcurrentHashMap<String, CompletableDeferred<ToolControl>>()
+
+    /**
+     * Things the model should learn at its next turn (an undo, a finished job). They ride along with
+     * the next user message instead of editing earlier history, which keeps the cached prefix intact.
+     */
+    private val pendingNotes = mutableListOf<String>()
+
+    val awaitingApproval: Boolean get() = approvals.isNotEmpty()
+
+    private fun addNote(note: String) = synchronized(pendingNotes) { pendingNotes += note }
+
+    /** Set when a finished background job left a note: the only kind of note that wakes an idle agent. */
+    @Volatile private var jobNoteWaiting = false
+
+    private fun takeNotes(): String? = synchronized(pendingNotes) {
+        jobNoteWaiting = false
+        if (pendingNotes.isEmpty()) return null
+        val note = pendingNotes.joinToString("\n")
+        pendingNotes.clear()
+        note
+    }
+
+    fun workspace(): Workspace? = mgr.workspace(_state.value.workspaceId)
+
+    fun currentMode(): PermissionMode = workspace()?.mode ?: mgr.demoMode.value
+
+    /** The model this chat sends to: its own (subagents, or picked in this chat) or the app's selection. */
+    fun model(): ModelInfo? = _state.value.modelOverride ?: mgr.settings().selectedModel
+
+    // ---------------------------------------------------------------- messages
+
+    /** Sends a message. While a run is active it becomes a queued steer instead. */
+    fun send(text: String) {
+        val t = text.trim()
+        val s = _state.value
+        val model = model() ?: return
+        val atts = s.draftAttachments
+        if (t.isEmpty() && atts.isEmpty()) return
+        // The only limits on attachments are what the selected model can read.
+        if (atts.any { checkAttachment(it, model) is AttachCheck.Blocked }) return
+        if (s.running) {
+            enqueueSteer(t, atts)
+            return
+        }
+        val note = takeNotes()
+        mutate {
+            it.copy(
+                messages = it.messages + ChatMessage(newId(), Role.USER, text = t, attachments = atts, note = note),
+                draftAttachments = emptyList(),
+            )
+        }
+        persist()
+        startAgent()
+    }
+
+    /** Starts a subagent's task. */
+    internal fun startTask(task: String) {
+        mutate { it.copy(messages = it.messages + ChatMessage(newId(), Role.USER, text = task)) }
+        persist()
+        startAgent()
+    }
+
+    fun addAttachments(items: List<Attachment>) {
+        if (items.isEmpty()) return
+        mutate { it.copy(draftAttachments = it.draftAttachments + items) }
+    }
+
+    fun removeAttachment(id: String) =
+        mutate { s -> s.copy(draftAttachments = s.draftAttachments.filterNot { it.id == id }) }
+
+    /** Stops the run, every tool call in it and every background job of this chat. */
+    fun stop() {
+        mutate { it.copy(queue = emptyList()) }
+        lastRunClean = false
+        jobs.stopAll()
+        agentJob?.cancel()
+    }
+
+    fun decide(toolId: String, approve: Boolean) {
+        approvals[toolId]?.complete(approve)
+        AgentService.cancelApproval(mgr.app)
+    }
+
+    /** Stop or background one running tool call from its card. */
+    fun control(toolId: String, c: ToolControl) {
+        if (c == ToolControl.BACKGROUND && !runSupportsJobs) return
+        controls[toolId]?.complete(c)
+    }
+
+    /** Stops a background job from its card. */
+    fun stopJob(jobId: String) {
+        val job = jobs.get(jobId) ?: return
+        if (job.work.isCompleted) return
+        job.stopped = true
+        job.work.cancel()
+        addNote("[Note from Aurora: the user stopped background job $jobId (${job.toolName}: ${job.summary}).]")
+    }
+
+    fun setModelOverride(model: ModelInfo?) = mutate { it.copy(modelOverride = model) }
+
+    fun setWorkspace(id: String?) {
+        if (_state.value.running) return
+        mutate { it.copy(workspaceId = id) }
+    }
+
+    /** Ends the session for good: stops everything and frees its coroutines. */
+    internal fun close() {
+        closed = true
+        stop()
+        approvals.values.forEach { it.complete(false) }
+        workScope.cancel()
+    }
+
+    // ---------------------------------------------------------------- undo
+
+    fun undo(toolId: String) {
+        val block = _state.value.messages.flatMap { it.blocks }.filterIsInstance<ToolBlock>()
+            .firstOrNull { it.id == toolId } ?: return
+        val undoId = block.undoId ?: return
+        if (block.undone) return
+        val tools = toolsForChat(model())
+        val ws = workspace()
+        mgr.scope.launch {
+            var ok = true
+            val message = try {
+                tools.undo(undoId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                ok = false
+                "Couldn't undo: ${e.message}"
+            }
+            if (ok) {
+                updateTool(toolId) { it.copy(undone = true, summary = it.summary + " · undone") }
+                addNote(
+                    "[Note from Aurora: since your last turn the user undid your ${block.name} call " +
+                        "(${block.summary}). $message Check the current file contents before relying on that change.]",
+                )
+            } else {
+                mutate { s ->
+                    s.copy(messages = s.messages + ChatMessage(newId(), Role.ASSISTANT, blocks = listOf(ErrorBlock(newId(), message))))
+                }
+            }
+            if (ws != null) logAudit(ws, "undo " + block.name, block.args, if (ok) "DONE" else "ERROR", message)
+            persist()
+        }
+    }
+
+    // ---------------------------------------------------------------- steering
+
+    private fun enqueueSteer(text: String, attachments: List<Attachment>) {
+        mutate {
+            it.copy(
+                queue = it.queue + QueuedSteer(newId(), text, attachments),
+                draftAttachments = emptyList(),
+            )
+        }
+        // Only thinking or text is streaming (no tool call yet): cut it, keep the partial
+        // output and deliver the steer immediately. Otherwise it waits for the tools.
+        if (!toolsStarted) streamJob?.cancel()
+    }
+
+    fun cancelQueued(id: String) = mutate { s -> s.copy(queue = s.queue.filterNot { it.id == id }) }
+
+    /** Removes a queued steer and returns its text so the UI can put it back in the input box. */
+    fun takeQueuedForEdit(id: String): String? {
+        val item = _state.value.queue.firstOrNull { it.id == id } ?: return null
+        cancelQueued(id)
+        addAttachments(item.attachments)
+        return item.text
+    }
+
+    /** Moves queued steers and pending notes into the transcript. Returns true if anything was added. */
+    private fun takeSteers(): Boolean {
+        val q = _state.value.queue
+        if (q.isEmpty()) {
+            // Notes that arrived mid-run (a background job finished) go out as a hidden message.
+            val note = takeNotes() ?: return false
+            mutate { s -> s.copy(messages = s.messages + ChatMessage(newId(), Role.USER, note = note, steer = true)) }
+            return true
+        }
+        val merged = q.map { it.text }.filter { it.isNotBlank() }.joinToString("\n\n")
+        val files = q.flatMap { it.attachments }
+        val note = takeNotes()
+        mutate { s ->
+            s.copy(
+                queue = emptyList(),
+                messages = s.messages + ChatMessage(newId(), Role.USER, text = merged, attachments = files, steer = true, note = note),
+            )
+        }
+        return true
+    }
+
+    // ---------------------------------------------------------------- agent loop
+
+    private fun toolsForChat(model: ModelInfo?): ToolRuntime {
+        mgr.toolsFor?.invoke(this, model)?.let { return it }
+        if (model?.providerId == Providers.DEMO.id) return MockTools()
+        val ws = workspace() ?: return NoTools
+        val s = mgr.settings()
+        val launcher = if (s.subagentsEnabled && !isSubagent) mgr else null
+        return WorkspaceTools(mgr.app, ws, mgr.undoStore, jobs, { mgr.settings() }, launcher, id)
+    }
+
+    private fun startAgent() {
+        if (closed) return
+        val myGen = ++generation
+        lastRunClean = false
+        mutate { it.copy(running = true, retryStatus = null) }
+        mgr.onActivity(this, "Thinking…")
+        agentJob = mgr.scope.launch {
+            var clean = false
+            try {
+                clean = runLoop()
+            } finally {
+                if (myGen == generation) finishRun(clean)
+            }
+        }
+    }
+
+    /**
+     * The system prompt is built once per run and contains nothing that changes between requests,
+     * so providers can serve it and the tools from cache. The permission mode reaches the model
+     * through tool results instead.
+     */
+    private suspend fun systemPrompt(ws: Workspace?, tools: ToolRuntime): String {
+        val s = mgr.settings()
+        val base = if (isSubagent) {
+            s.subagentPromptId?.let { pid -> s.prompts.firstOrNull { it.id == pid }?.text } ?: Prompts.SUBAGENT_DEFAULT
+        } else {
+            s.activePrompt.text
+        }
+        if (ws == null || tools.specs.isEmpty()) return base
+        val agents: String? = withContext(Dispatchers.IO) {
+            runCatching {
+                val fs = WorkspaceFs(mgr.app, ws)
+                val doc = fs.find(listOf("AGENTS.md"))?.takeIf { it.isFile }
+                doc?.let { fs.readBytes(it, 40_000).toString(Charsets.UTF_8) }
+            }.getOrNull()
+        }
+        val canSpawn = tools.specs.any { it.name == "spawn_agent" }
+        val sb = StringBuilder(base.trim())
+        sb.append("\n\n").append(Prompts.workspaceRules(ws.name, isSubagent, canSpawn))
+        if (!agents.isNullOrBlank()) {
+            sb.append("\n\n# Project instructions (AGENTS.md)\n")
+            sb.append("The user keeps these instructions in the workspace root. Follow them.\n\n")
+            sb.append(agents.trim())
+        }
+        return sb.toString()
+    }
+
+    /** Returns true when the run ended by itself without an error. */
+    private suspend fun runLoop(): Boolean = coroutineScope {
+        val model = model()
+        runModel = model
+        val tools = toolsForChat(model)
+        runtime = tools
+        runSupportsJobs = tools.specs.any { it.name == "job_output" }
+        val ws = workspace()
+        val prompt = systemPrompt(ws, tools)
+
+        var step = 0
+        while (step++ < MAX_STEPS) {
+            val history = _state.value.messages
+            val assistantId = newId()
+            val batch = ++batchCounter
+            val key = model?.let { modelKeyOf(it) }
+            mutate { it.copy(messages = it.messages + ChatMessage(assistantId, Role.ASSISTANT, modelKey = key)) }
+
+            val calls = mutableListOf<ModelEvent.ToolCall>()
+            var error: String? = null
+            var truncated = false
+            var attempt = 0
+            // One model request, retried automatically for rate limits, overload, server errors,
+            // dropped connections and empty replies, but only while nothing has been shown yet,
+            // so a retry never duplicates or contradicts visible output.
+            while (true) {
+                calls.clear()
+                truncated = false
+                var failure: ApiException? = null
+                var fatal: String? = null
+                var produced = false
+                toolsStarted = false
+                mgr.onActivity(this@ChatSession, if (attempt == 0) "Thinking…" else "Retrying ($attempt/$MAX_RETRIES)…")
+                val buffer = DeltaBuffer(assistantId)
+                val job = launch {
+                    val ticker = launch {
+                        while (true) {
+                            delay(FLUSH_MS)
+                            buffer.flush()
+                        }
+                    }
+                    try {
+                        val m = model ?: throw ApiException(null, "Choose a model first.")
+                        val provider = mgr.providerFor?.invoke(m) ?: ProviderFactory.create(mgr.app, m, mgr.settings(), mgr.store)
+                        provider.stream(history, prompt, tools.specs, id).collect { ev ->
+                            if (ev !is ModelEvent.Usage && ev !is ModelEvent.Truncated) produced = true
+                            when (ev) {
+                                is ModelEvent.Thinking -> buffer.add(true, ev.delta)
+                                is ModelEvent.Text -> buffer.add(false, ev.delta)
+                                else -> {
+                                    buffer.flush()
+                                    when (ev) {
+                                        is ModelEvent.ThinkingSignature -> signThinking(assistantId, ev.signature)
+                                        is ModelEvent.RedactedThinking -> addRedacted(assistantId, ev.data)
+                                        is ModelEvent.ReasoningDetails -> setReasoningDetails(assistantId, ev.json)
+                                        is ModelEvent.Usage -> recordUsage(assistantId, m, ev.usage)
+                                        is ModelEvent.Truncated -> truncated = true
+                                        is ModelEvent.ToolCall -> {
+                                            toolsStarted = true
+                                            calls += ev
+                                            addToolBlock(assistantId, ev, batch)
+                                        }
+                                        is ModelEvent.Thinking, is ModelEvent.Text -> Unit
+                                    }
+                                }
+                            }
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: ApiException) {
+                        failure = e
+                    } catch (e: Exception) {
+                        fatal = e.message ?: e.javaClass.simpleName
+                    } finally {
+                        ticker.cancel()
+                        buffer.flush()
+                    }
+                }
+                streamJob = job
+                job.join()
+                streamJob = null
+
+                // Interrupted by a steer: keep whatever arrived and move on.
+                if (job.isCancelled) break
+                if (failure == null && fatal == null && !produced) {
+                    failure = ApiException(null, "The model returned an empty reply.", network = true)
+                }
+                val f = failure
+                if (f == null) {
+                    error = fatal
+                    break
+                }
+                if (!f.retryable || produced || attempt >= MAX_RETRIES) {
+                    error = (f.message ?: "Request failed.") + if (attempt > 0) " (tried ${attempt + 1} times)" else ""
+                    break
+                }
+                // Anything half-shown from the failed attempt (it can only be empty here) is dropped.
+                editBlocks(assistantId) { emptyList() }
+                waitBeforeRetry(f, attempt)
+                attempt++
+            }
+            setRetryStatus(null)
+
+            editBlocks(assistantId) { it.closeThinking() }
+            val shownError = error
+            if (shownError != null) {
+                editBlocks(assistantId) { it + ErrorBlock(newId(), shownError) }
+            } else if (truncated) {
+                editBlocks(assistantId) {
+                    it + ErrorBlock(
+                        newId(),
+                        "The reply hit the output limit and was cut off. Ask it to continue, or raise \"Max output tokens\" in Settings.",
+                    )
+                }
+            }
+            mutate { s -> s.copy(messages = s.messages.filterNot { it.id == assistantId && it.blocks.isEmpty() }) }
+            if (shownError != null) return@coroutineScope false
+
+            if (calls.isNotEmpty()) {
+                mgr.onActivity(this@ChatSession, "Running ${calls.size} tool" + (if (calls.size == 1) "" else "s") + "…")
+                runTools(calls, tools, ws)
+                persist()
+            }
+            if (takeSteers()) continue
+            if (calls.isEmpty()) return@coroutineScope true
+        }
+        editBlocksLastAssistant {
+            it + ErrorBlock(newId(), "Stopped after $MAX_STEPS steps in one run. Send a message to let it continue.")
+        }
+        false
+    }
+
+    /** Counts down visibly so the user knows the app is waiting on purpose, not stuck. */
+    private suspend fun waitBeforeRetry(e: ApiException, attempt: Int) {
+        val code = e.code
+        val reason = when {
+            code == 429 -> "Rate limited"
+            code == 529 || code == 503 -> "Provider overloaded"
+            code != null && code >= 500 -> "Provider error $code"
+            e.message?.contains("empty reply") == true -> "Empty reply"
+            else -> "Connection problem"
+        }
+        var left = Http.retryDelayMs(attempt, e.retryAfterSec)
+        while (left > 0) {
+            val secs = (left + 999) / 1000
+            setRetryStatus("$reason · retrying in ${secs}s (${attempt + 1}/$MAX_RETRIES)")
+            val step = minOf(1000L, left)
+            delay(step)
+            left -= step
+        }
+        setRetryStatus("$reason · retrying now (${attempt + 1}/$MAX_RETRIES)")
+    }
+
+    private fun setRetryStatus(text: String?) {
+        if (_state.value.retryStatus != text) mutate { it.copy(retryStatus = text) }
+    }
+
+    /**
+     * Runs the last request again after it failed: drops the failed reply (partial text and the
+     * error card) and continues from the same point in the conversation.
+     */
+    fun retryLast() {
+        val s = _state.value
+        if (s.running) return
+        val last = s.messages.lastOrNull() ?: return
+        if (last.role != Role.ASSISTANT || last.blocks.none { it is ErrorBlock }) return
+        if (s.messages.none { it.role == Role.USER }) return
+        val keep = last.blocks.filterNot { it is ErrorBlock }
+        mutate { st ->
+            st.copy(
+                messages = if (keep.any { it is ToolBlock }) {
+                    // Tool calls already ran; keep them and only drop the error card.
+                    st.messages.dropLast(1) + last.copy(blocks = keep)
+                } else {
+                    st.messages.dropLast(1)
+                },
+            )
+        }
+        startAgent()
+    }
+
+    private suspend fun runTools(calls: List<ModelEvent.ToolCall>, tools: ToolRuntime, ws: Workspace?) = coroutineScope {
+        calls.forEach { call -> launch { runTool(call, tools, ws) } }
+    }
+
+    private suspend fun runTool(call: ModelEvent.ToolCall, tools: ToolRuntime, ws: Workspace?) {
+        val started = now()
+        val mode = currentMode()
+        when (gateFor(ToolCatalog.kind(call.name), mode)) {
+            Gate.BLOCK -> {
+                finishTool(
+                    call.id, ToolStatus.DENIED,
+                    summary = "Blocked by ${mode.label} mode",
+                    output = "This action is not allowed in ${mode.label} mode. The user can change the mode if they want it.",
+                    diff = emptyList(), startedAt = started, undoId = null,
+                )
+                if (ws != null) logAudit(ws, call.name, call.args, "BLOCKED", "Blocked by ${mode.label} mode")
+                return
+            }
+            Gate.ASK -> {
+                val preview = tools.preview(call)
+                updateTool(call.id) {
+                    it.copy(status = ToolStatus.AWAITING_APPROVAL, summary = "Waiting for your approval", diff = preview)
+                }
+                val decision = CompletableDeferred<Boolean>()
+                approvals[call.id] = decision
+                mgr.onActivity(this, "Waiting for your approval")
+                AgentService.notifyApproval(mgr.app, (if (isSubagent) "Subagent: " else "") + tools.runningSummary(call))
+                val approved = try {
+                    decision.await()
+                } finally {
+                    approvals.remove(call.id)
+                    mgr.onActivity(this, null)
+                }
+                if (!approved) {
+                    finishTool(
+                        call.id, ToolStatus.DENIED,
+                        summary = "Denied by you",
+                        output = "The user denied this action.",
+                        diff = emptyList(), startedAt = started, undoId = null,
+                    )
+                    if (ws != null) logAudit(ws, call.name, call.args, "DENIED", "Denied by user")
+                    return
+                }
+                updateTool(call.id) { it.copy(status = ToolStatus.RUNNING, summary = tools.runningSummary(call)) }
+                mgr.onActivity(this, tools.runningSummary(call))
+            }
+            Gate.ALLOW -> Unit
+        }
+
+        val settings = mgr.settings()
+        val background = runSupportsJobs && wantsBackground(call.name, call.args)
+        val limitSec = timeoutFor(call.name, call.args, settings, background)
+        // Termux enforces the command's own limit and still reports its output, so give it a head start.
+        val graceMs = if (call.name == "run_command") COMMAND_GRACE_MS else 0L
+        val work: Deferred<ToolResult> = workScope.async { tools.execute(call) }
+
+        if (background) {
+            toBackground(call, tools, ws, work, started, byUser = false)
+            return
+        }
+
+        val control = CompletableDeferred<ToolControl>()
+        controls[call.id] = control
+        val outcome: Any = try {
+            withTimeoutOrNull(limitSec * 1000L + graceMs) {
+                select<Any> {
+                    work.onAwait { it }
+                    control.onAwait { it }
+                }
+            } ?: ToolControl.TIMEOUT
+        } catch (e: CancellationException) {
+            // The run was stopped: the call goes with it.
+            work.cancel()
+            throw e
+        } finally {
+            controls.remove(call.id)
+        }
+
+        when (outcome) {
+            is ToolResult -> {
+                finishTool(
+                    call.id,
+                    if (outcome.isError) ToolStatus.ERROR else ToolStatus.DONE,
+                    summary = outcome.summary, output = outcome.output, diff = outcome.diff, startedAt = started,
+                    undoId = outcome.undoId,
+                )
+                if (ws != null) logAudit(ws, call.name, call.args, if (outcome.isError) "ERROR" else "DONE", outcome.summary)
+            }
+            ToolControl.BACKGROUND -> toBackground(call, tools, ws, work, started, byUser = true)
+            ToolControl.STOP -> {
+                work.cancel()
+                finishTool(
+                    call.id, ToolStatus.ERROR,
+                    summary = "Stopped by you",
+                    output = "The user stopped this call before it finished. Don't run it again unless the user asks.",
+                    diff = emptyList(), startedAt = started, undoId = null,
+                )
+                if (ws != null) logAudit(ws, call.name, call.args, "STOPPED", "Stopped by user")
+            }
+            ToolControl.TIMEOUT -> {
+                work.cancel()
+                val hint = if (runSupportsJobs && call.name in ToolCatalog.BACKGROUNDABLE) {
+                    " For long work pass run_in_background: true and check it with job_output"
+                } else {
+                    " Try a smaller piece of work"
+                }
+                finishTool(
+                    call.id, ToolStatus.ERROR,
+                    summary = "Timed out after ${formatSecs(limitSec)}",
+                    output = "Error: the call didn't finish within ${limitSec}s and was stopped.$hint, or set a larger " +
+                        "timeout_seconds (up to ${settings.maxTimeoutSec}).",
+                    diff = emptyList(), startedAt = started, undoId = null,
+                )
+                if (ws != null) logAudit(ws, call.name, call.args, "TIMEOUT", "Timed out after ${limitSec}s")
+            }
+            else -> Unit
+        }
+    }
+
+    /** Turns a running call into a background job; the model gets the job id as the call's result. */
+    private fun toBackground(
+        call: ModelEvent.ToolCall,
+        tools: ToolRuntime,
+        ws: Workspace?,
+        work: Deferred<ToolResult>,
+        started: Long,
+        byUser: Boolean,
+    ) {
+        val jobId = "job" + (++jobCounter)
+        val summary = tools.runningSummary(call)
+        val job = BgJob(jobId, call.id, call.name, summary, started, work)
+        jobs.add(job)
+        val how = if (byUser) "The user moved this call to the background" else "Started in the background"
+        finishTool(
+            call.id, ToolStatus.BACKGROUND,
+            summary = summary,
+            output = "$how as job $jobId. It keeps running while you continue. Check it with job_output " +
+                "(job_id \"$jobId\", optionally wait_seconds) or stop it with stop_job. You'll get a note when it finishes.",
+            diff = emptyList(), startedAt = started, undoId = null,
+        )
+        updateTool(call.id) { it.copy(jobId = jobId, jobState = "running", durationMs = null) }
+        mgr.onActivity(this, null)
+
+        workScope.launch {
+            val result: ToolResult? = try {
+                work.await()
+            } catch (e: CancellationException) {
+                null
+            } catch (e: Exception) {
+                ToolResult(output = "Error: ${e.message ?: e.javaClass.simpleName}", isError = true, summary = "Failed")
+            }
+            if (result != null) job.result = result else job.stopped = true
+            val state = job.state
+            updateTool(call.id) {
+                it.copy(
+                    jobState = state,
+                    jobOutput = result?.output?.let { o -> if (o.length > MAX_JOB_OUTPUT) o.take(MAX_JOB_OUTPUT) + "\n… truncated" else o },
+                    diff = if (result != null && result.diff.isNotEmpty()) result.diff else it.diff,
+                    durationMs = now() - started,
+                )
+            }
+            if (ws != null) logAudit(ws, call.name, call.args, "JOB_" + state.uppercase(), result?.summary ?: "Stopped")
+            if (!job.stopped && result != null) {
+                addNote(
+                    "[Note from Aurora: background job $jobId (${call.name}: $summary) " +
+                        (if (result.isError) "failed" else "finished") + ": ${result.summary}. Read its full output with job_output.]",
+                )
+                jobNoteWaiting = true
+            }
+            persist()
+            mgr.onActivity(this@ChatSession, null)
+            maybeWake()
+        }
+    }
+
+    /** When the agent had finished its turn and a job completes, let it pick up the result. */
+    private fun maybeWake() {
+        if (closed || _state.value.running || !lastRunClean || !jobNoteWaiting) return
+        val note = takeNotes() ?: return
+        mutate { s -> s.copy(messages = s.messages + ChatMessage(newId(), Role.USER, note = note)) }
+        startAgent()
+    }
+
+    /** True while any background job of this chat is still running. */
+    val hasRunningJobs: Boolean get() = jobs.all().any { !it.work.isCompleted }
+
+    /** Suspends until the chat is idle with no running jobs (used to collect a subagent's report). */
+    internal suspend fun awaitSettled() {
+        while (true) {
+            state.first { !it.running }
+            if (!hasRunningJobs && !(lastRunClean && jobNoteWaiting)) return
+            delay(250)
+        }
+    }
+
+    private fun logAudit(ws: Workspace, tool: String, args: String, status: String, summary: String) {
+        val entry = AuditEntry(System.currentTimeMillis(), tool, args, status, summary)
+        mgr.scope.launch(Dispatchers.IO) { runCatching { mgr.audit.append(ws.id, entry) } }
+    }
+
+    private fun finishRun(clean: Boolean) {
+        streamJob = null
+        if (_state.value.retryStatus != null) mutate { it.copy(retryStatus = null) }
+        approvals.values.forEach { it.complete(false) }
+        approvals.clear()
+        controls.clear()
+        val t = now()
+        mutate { s ->
+            s.copy(
+                running = false,
+                messages = s.messages.map { m ->
+                    m.copy(
+                        blocks = m.blocks.map { b ->
+                            when {
+                                b is ThinkingBlock && b.streaming ->
+                                    b.copy(streaming = false, durationMs = t - b.startedAt)
+                                b is ToolBlock &&
+                                    (b.status == ToolStatus.RUNNING || b.status == ToolStatus.AWAITING_APPROVAL) ->
+                                    b.copy(status = ToolStatus.ERROR, summary = "Cancelled", durationMs = t - b.startedAt)
+                                else -> b
+                            }
+                        },
+                    )
+                },
+            )
+        }
+        persist()
+        // A steer that slipped in just as the run ended becomes a normal follow-up turn.
+        val leftover = _state.value.queue
+        if (leftover.isNotEmpty() && !closed) {
+            val merged = leftover.map { it.text }.filter { it.isNotBlank() }.joinToString("\n\n")
+            val files = leftover.flatMap { it.attachments }
+            val note = takeNotes()
+            mutate { s ->
+                s.copy(
+                    queue = emptyList(),
+                    messages = s.messages + ChatMessage(newId(), Role.USER, text = merged, attachments = files, note = note),
+                )
+            }
+            startAgent()
+            return
+        }
+        lastRunClean = clean
+        mgr.onActivity(this, null)
+        // A job may have finished while the last request was still being answered.
+        maybeWake()
+    }
+
+    internal fun persist() {
+        val s = _state.value
+        if (s.messages.isEmpty()) return
+        val prefix = if (s.parentChatId != null) "↳ " else ""
+        mgr.scope.launch(Dispatchers.IO) {
+            runCatching { mgr.chatStore.save(s.chatId, s.workspaceId, s.messages, prefix, s.parentChatId) }
+        }
+    }
+
+    // ---------------------------------------------------------------- state helpers
+
+    /**
+     * Collects streamed text and thinking and applies it at most every [FLUSH_MS], so a fast model
+     * doesn't force a full recomposition per token. Order between thinking and text is preserved.
+     */
+    private inner class DeltaBuffer(private val messageId: String) {
+        private val sb = StringBuilder()
+        private var thinking = false
+        private var lastFlush = 0L
+
+        fun add(isThinking: Boolean, delta: String) {
+            if (delta.isEmpty()) return
+            val flushNow = synchronized(this) {
+                if (sb.isNotEmpty() && isThinking != thinking) flushLocked()
+                thinking = isThinking
+                sb.append(delta)
+                now() - lastFlush >= FLUSH_MS
+            }
+            if (flushNow) flush()
+        }
+
+        fun flush() = synchronized(this) { flushLocked() }
+
+        private fun flushLocked() {
+            if (sb.isEmpty()) return
+            val text = sb.toString()
+            sb.setLength(0)
+            lastFlush = now()
+            if (thinking) appendThinking(messageId, text) else appendText(messageId, text)
+        }
+    }
+
+    internal fun mutate(f: (ChatUiState) -> ChatUiState) {
+        _state.update { s -> f(s).copy(revision = s.revision + 1) }
+    }
+
+    private fun editBlocks(messageId: String, f: (List<Block>) -> List<Block>) = mutate { s ->
+        s.copy(messages = s.messages.map { m -> if (m.id == messageId) m.copy(blocks = f(m.blocks)) else m })
+    }
+
+    private fun editBlocksLastAssistant(f: (List<Block>) -> List<Block>) = mutate { s ->
+        val idx = s.messages.indexOfLast { it.role == Role.ASSISTANT }
+        if (idx < 0) {
+            s.copy(messages = s.messages + ChatMessage(newId(), Role.ASSISTANT, blocks = f(emptyList())))
+        } else {
+            s.copy(messages = s.messages.mapIndexed { i, m -> if (i == idx) m.copy(blocks = f(m.blocks)) else m })
+        }
+    }
+
+    private fun appendThinking(messageId: String, delta: String) = editBlocks(messageId) { blocks ->
+        val last = blocks.lastOrNull()
+        if (last is ThinkingBlock && last.streaming) {
+            blocks.dropLast(1) + last.copy(text = last.text + delta)
+        } else {
+            blocks + ThinkingBlock(id = newId(), text = delta, startedAt = now())
+        }
+    }
+
+    /** Attaches the signature to the most recent thinking block and closes it. */
+    private fun signThinking(messageId: String, signature: String) = editBlocks(messageId) { blocks ->
+        val idx = blocks.indexOfLast { it is ThinkingBlock && it.redacted == null }
+        if (idx < 0) {
+            blocks
+        } else {
+            val tb = blocks[idx] as ThinkingBlock
+            val t = now()
+            val copy = blocks.toMutableList()
+            copy[idx] = tb.copy(
+                signature = (tb.signature ?: "") + signature,
+                streaming = false,
+                durationMs = tb.durationMs ?: (t - tb.startedAt),
+            )
+            copy
+        }
+    }
+
+    private fun addRedacted(messageId: String, data: String) = editBlocks(messageId) { blocks ->
+        blocks.closeThinking() + ThinkingBlock(
+            id = newId(), text = "", streaming = false, startedAt = now(), durationMs = 0L, redacted = data,
+        )
+    }
+
+    /** Prices the request, shows it under the reply, and adds it to the usage log. */
+    private fun recordUsage(messageId: String, model: ModelInfo, raw: com.aurora.agent.model.Usage) {
+        val usage = priceUsage(raw, model, mgr.settings().cacheLongTtl)
+        mutate { s -> s.copy(messages = s.messages.map { m -> if (m.id == messageId) m.copy(usage = usage) else m }) }
+        val record = UsageRecord(
+            time = System.currentTimeMillis(),
+            providerId = model.providerId,
+            providerName = Providers.byId(model.providerId)?.name ?: model.providerId,
+            modelId = model.id,
+            modelName = model.name,
+            input = usage.input,
+            cached = usage.cached,
+            cacheWrite = usage.cacheWrite,
+            output = usage.output,
+            costUsd = usage.cost,
+            costEstimated = usage.costEstimated,
+            chatId = id,
+        )
+        mgr.scope.launch(Dispatchers.IO) { runCatching { mgr.usageLog.append(record) } }
+    }
+
+    private fun setReasoningDetails(messageId: String, json: String) = mutate { s ->
+        s.copy(messages = s.messages.map { m -> if (m.id == messageId) m.copy(reasoningDetails = json) else m })
+    }
+
+    private fun appendText(messageId: String, delta: String) = editBlocks(messageId) { blocks ->
+        val closed = blocks.closeThinking()
+        val last = closed.lastOrNull()
+        if (last is TextBlock) {
+            closed.dropLast(1) + last.copy(text = last.text + delta)
+        } else {
+            closed + TextBlock(id = newId(), text = delta)
+        }
+    }
+
+    private fun addToolBlock(messageId: String, call: ModelEvent.ToolCall, batch: Int) =
+        editBlocks(messageId) { blocks ->
+            blocks.closeThinking() + ToolBlock(
+                id = call.id,
+                name = call.name,
+                args = prettyArgs(call.args),
+                batch = batch,
+                summary = runtime.runningSummary(call),
+                startedAt = now(),
+                signature = call.signature,
+            )
+        }
+
+    internal fun updateTool(toolId: String, f: (ToolBlock) -> ToolBlock) = mutate { s ->
+        s.copy(
+            messages = s.messages.map { m ->
+                if (m.blocks.any { it.id == toolId }) {
+                    m.copy(blocks = m.blocks.map { b -> if (b is ToolBlock && b.id == toolId) f(b) else b })
+                } else {
+                    m
+                }
+            },
+        )
+    }
+
+    private fun finishTool(
+        id: String,
+        status: ToolStatus,
+        summary: String,
+        output: String,
+        diff: List<DiffLine>,
+        startedAt: Long,
+        undoId: String?,
+    ) = updateTool(id) {
+        it.copy(
+            status = status,
+            summary = summary,
+            output = output,
+            diff = if (diff.isNotEmpty()) diff else it.diff,
+            durationMs = now() - startedAt,
+            undoId = undoId,
+        )
+    }
+
+    private fun List<Block>.closeThinking(): List<Block> {
+        val t = now()
+        return map { b ->
+            if (b is ThinkingBlock && b.streaming) b.copy(streaming = false, durationMs = t - b.startedAt) else b
+        }
+    }
+
+    /** Indented JSON reads better on the card; the model gets the same data either way. */
+    private fun prettyArgs(raw: String): String =
+        runCatching { JSONObject(raw.ifBlank { "{}" }).toString(2) }.getOrDefault(raw)
+
+    private fun now() = System.currentTimeMillis()
+
+    private fun formatSecs(s: Int): String = if (s >= 120 && s % 60 == 0) "${s / 60} min" else "${s}s"
+
+    internal companion object {
+        const val MAX_STEPS = 60
+        const val MAX_RETRIES = 3
+        const val FLUSH_MS = 40L
+        const val COMMAND_GRACE_MS = 10_000L
+        const val MAX_JOB_OUTPUT = 20_000
+    }
+}

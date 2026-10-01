@@ -109,19 +109,23 @@ class OpenAiCompatProvider(
         val headers = HashMap<String, String>()
         if (!apiKey.isNullOrBlank()) headers["Authorization"] = "Bearer $apiKey"
         if (openRouterLike) headers["X-Title"] = "Aurora"
+        headers.putAll(gatewayHeaders(preset.id, sessionId))
 
         val pending = TreeMap<Int, PendingCall>()
         val details = TreeMap<Int, JSONObject>()
         var usage: Usage? = null
+        var truncated = false
 
         Http.postSse("$baseUrl/chat/completions", headers, JsonBody(body.toString(), blobs)).collect { line ->
             val data = sseData(line) ?: return@collect
             if (data.isEmpty() || data == "[DONE]") return@collect
             val obj = runCatching { JSONObject(data) }.getOrNull() ?: return@collect
             obj.optJSONObject("error")?.let { err ->
-                throw ApiException(null, err.str("message") ?: err.toString())
+                // OpenRouter reports upstream failures inside the stream with an HTTP-like code.
+                throw ApiException(err.optInt("code", 0).takeIf { it > 0 }, err.str("message") ?: err.toString())
             }
             obj.optJSONObject("usage")?.let { usage = parseUsage(it) }
+            if (obj.optJSONArray("choices")?.optJSONObject(0)?.str("finish_reason") == "length") truncated = true
             val delta = obj.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("delta") ?: return@collect
 
             val reasoning = delta.str("reasoning") ?: delta.str("reasoning_content")
@@ -145,6 +149,7 @@ class OpenAiCompatProvider(
         }
 
         usage?.let { emit(ModelEvent.Usage(it)) }
+        if (truncated) emit(ModelEvent.Truncated)
         if (details.isNotEmpty()) {
             val arr = JSONArray()
             details.values.forEach { arr.put(it) }

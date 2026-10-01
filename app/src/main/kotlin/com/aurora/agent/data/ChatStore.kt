@@ -16,6 +16,8 @@ import java.io.File
  * Saved conversations, one JSON file each in app-private storage, plus a small index for the list.
  * All methods do file IO; call them off the main thread.
  */
+data class LoadedChat(val messages: List<ChatMessage>, val workspaceId: String?, val parentId: String?)
+
 class ChatStore(context: Context) {
     private val dir = File(context.applicationContext.filesDir, "chats").apply { mkdirs() }
     private val indexFile = File(dir, "index.json")
@@ -25,6 +27,7 @@ class ChatStore(context: Context) {
 
     @Volatile private var indexLoaded = false
 
+    @Synchronized
     fun loadIndex() {
         if (indexLoaded) return
         val list = runCatching { readIndex() }.getOrNull() ?: rebuildIndex()
@@ -32,10 +35,11 @@ class ChatStore(context: Context) {
         indexLoaded = true
     }
 
-    fun save(id: String, workspaceId: String?, messages: List<ChatMessage>) {
+    @Synchronized
+    fun save(id: String, workspaceId: String?, messages: List<ChatMessage>, titlePrefix: String = "", parentId: String? = null) {
         if (messages.none { it.role == Role.USER }) return
         loadIndex()
-        val title = titleOf(messages)
+        val title = titlePrefix + titleOf(messages)
         val now = System.currentTimeMillis()
         val o = JSONObject()
             .put("id", id)
@@ -43,19 +47,24 @@ class ChatStore(context: Context) {
             .put("updated", now)
             .put("messages", ChatCodec.messagesToJson(messages))
         workspaceId?.let { o.put("workspace", it) }
+        parentId?.let { o.put("parent", it) }
         writeAtomically(File(dir, "$id.json"), o.toString())
         val summary = ChatSummary(id, title, workspaceId, now, messages.size)
         _index.update { list -> (listOf(summary) + list.filterNot { it.id == id }).sortedByDescending { it.updatedAt } }
         writeIndex()
     }
 
-    /** Returns the messages and workspace id, or null if the chat is gone or unreadable. */
-    fun load(id: String): Pair<List<ChatMessage>, String?>? = runCatching {
+    /** Returns the chat, or null if it is gone or unreadable. */
+    fun load(id: String): LoadedChat? = runCatching {
         val o = JSONObject(File(dir, "$id.json").readText())
-        val ws = if (o.has("workspace")) o.getString("workspace") else null
-        ChatCodec.messagesFromJson(o.getJSONArray("messages")) to ws
+        LoadedChat(
+            messages = ChatCodec.messagesFromJson(o.getJSONArray("messages")),
+            workspaceId = if (o.has("workspace")) o.getString("workspace") else null,
+            parentId = if (o.has("parent")) o.getString("parent") else null,
+        )
     }.getOrNull()
 
+    @Synchronized
     fun delete(id: String) {
         File(dir, "$id.json").delete()
         _index.update { list -> list.filterNot { it.id == id } }

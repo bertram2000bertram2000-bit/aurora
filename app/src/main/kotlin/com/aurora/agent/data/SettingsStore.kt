@@ -26,6 +26,18 @@ data class Settings(
     val maxOutputTokens: Int,
     /** Anthropic cache lifetime: 1 hour (true) or 5 minutes. */
     val cacheLongTtl: Boolean,
+    /** Default time limit for file and web tools, in seconds. */
+    val toolTimeoutSec: Int,
+    /** Default time limit for terminal commands, in seconds. */
+    val commandTimeoutSec: Int,
+    /** Largest time limit the model may ask for, in seconds (also used for subagents). */
+    val maxTimeoutSec: Int,
+    val subagentsEnabled: Boolean,
+    /** Model for subagents when the agent doesn't pick one; null means the chat's model. */
+    val subagentModel: ModelInfo?,
+    /** Prompt profile for subagents; null means the built-in subagent prompt. */
+    val subagentPromptId: String?,
+    val maxParallelSubagents: Int,
 ) {
     val activePrompt: PromptProfile get() = prompts.firstOrNull { it.id == activePromptId } ?: prompts.first()
 
@@ -116,6 +128,23 @@ class SettingsStore(context: Context) {
 
     fun setCacheLongTtl(long: Boolean) = edit { it.copy(cacheLongTtl = long) }
 
+    fun setTimeouts(tool: Int, command: Int, max: Int) = edit {
+        val mx = max.coerceIn(30, 7200)
+        it.copy(
+            toolTimeoutSec = tool.coerceIn(5, mx),
+            commandTimeoutSec = command.coerceIn(5, mx),
+            maxTimeoutSec = mx,
+        )
+    }
+
+    fun setSubagentsEnabled(on: Boolean) = edit { it.copy(subagentsEnabled = on) }
+
+    fun setSubagentModel(m: ModelInfo?) = edit { it.copy(subagentModel = m) }
+
+    fun setSubagentPrompt(id: String?) = edit { it.copy(subagentPromptId = id) }
+
+    fun setMaxParallelSubagents(n: Int) = edit { it.copy(maxParallelSubagents = n.coerceIn(1, 8)) }
+
     // ---------------------------------------------------------------- model list cache
 
     fun cachedModels(providerId: String): Pair<List<ModelInfo>, Long>? {
@@ -173,6 +202,15 @@ class SettingsStore(context: Context) {
             showThinking = prefs.getBoolean("showThinking", true),
             maxOutputTokens = prefs.getInt("maxOut", 16_000),
             cacheLongTtl = prefs.getBoolean("cacheLong", true),
+            toolTimeoutSec = prefs.getInt("toolTimeout", 90),
+            commandTimeoutSec = prefs.getInt("cmdTimeout", 300),
+            maxTimeoutSec = prefs.getInt("maxTimeout", 1800),
+            subagentsEnabled = prefs.getBoolean("subagents", true),
+            subagentModel = prefs.getString("subagentModel", null)?.let { raw ->
+                runCatching { modelFromJson(JSONObject(raw)) }.getOrNull()
+            },
+            subagentPromptId = prefs.getString("subagentPrompt", null),
+            maxParallelSubagents = prefs.getInt("maxSubagents", 3),
         )
     }
 
@@ -191,6 +229,13 @@ class SettingsStore(context: Context) {
             .putBoolean("showThinking", s.showThinking)
             .putInt("maxOut", s.maxOutputTokens)
             .putBoolean("cacheLong", s.cacheLongTtl)
+            .putInt("toolTimeout", s.toolTimeoutSec)
+            .putInt("cmdTimeout", s.commandTimeoutSec)
+            .putInt("maxTimeout", s.maxTimeoutSec)
+            .putBoolean("subagents", s.subagentsEnabled)
+            .putString("subagentModel", s.subagentModel?.toJson()?.toString())
+            .putString("subagentPrompt", s.subagentPromptId)
+            .putInt("maxSubagents", s.maxParallelSubagents)
             .apply()
     }
 

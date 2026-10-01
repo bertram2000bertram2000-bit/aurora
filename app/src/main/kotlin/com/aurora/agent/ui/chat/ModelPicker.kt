@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.CircularProgressIndicator
@@ -40,6 +41,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -233,7 +235,12 @@ fun ModelPickerSheet(
         contentColor = Aurora.Ink,
     ) {
         Column(Modifier.fillMaxWidth().fillMaxHeight(0.88f).navigationBarsPadding()) {
-            Text("Choose a model", style = MaterialTheme.typography.titleLarge, color = Aurora.Ink, modifier = Modifier.padding(horizontal = 20.dp))
+            Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Choose a model", style = MaterialTheme.typography.titleLarge, color = Aurora.Ink, modifier = Modifier.weight(1f))
+                Box(Modifier.size(40.dp).clip(CircleShape).clickable(onClick = onDismiss), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Default.Close, "Close", tint = Aurora.InkDim)
+                }
+            }
 
             if (providers.size == 1) {
                 // Only the demo is available.
@@ -331,7 +338,7 @@ fun ModelPickerSheet(
             }
 
             LazyColumn(
-                Modifier.weight(1f),
+                Modifier.weight(1f).nestedScroll(SheetScrollGuard),
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {

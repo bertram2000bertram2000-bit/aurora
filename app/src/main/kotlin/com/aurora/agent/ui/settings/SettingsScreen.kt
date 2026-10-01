@@ -77,7 +77,7 @@ import com.aurora.agent.ui.theme.Aurora
 import com.aurora.agent.ui.theme.glass
 
 @Composable
-private fun fieldColors(): TextFieldColors = OutlinedTextFieldDefaults.colors(
+internal fun fieldColors(): TextFieldColors = OutlinedTextFieldDefaults.colors(
     focusedTextColor = Aurora.Ink,
     unfocusedTextColor = Aurora.Ink,
     focusedContainerColor = Aurora.CodeBg.copy(alpha = 0.6f),
@@ -177,6 +177,20 @@ fun SettingsScreen(onBack: () -> Unit, onOpenUsage: () -> Unit, vm: SettingsView
                 Spacer(Modifier.width(10.dp))
                 Text("New system prompt", style = MaterialTheme.typography.labelMedium, color = Aurora.Cyan)
             }
+
+            SectionLabel("Tools & terminal", Modifier.padding(start = 4.dp, top = 12.dp))
+            ToolsCard(settings, onTimeouts = vm::setTimeouts)
+
+            SectionLabel("Subagents", Modifier.padding(start = 4.dp, top = 12.dp))
+            SubagentsCard(
+                settings = settings,
+                lists = lists,
+                onEnabled = vm::setSubagentsEnabled,
+                onModel = vm::setSubagentModel,
+                onPrompt = vm::setSubagentPrompt,
+                onMaxParallel = vm::setMaxParallelSubagents,
+                onRefresh = vm::refreshModels,
+            )
 
             SectionLabel("Model behaviour", Modifier.padding(start = 4.dp, top = 12.dp))
             BehaviourCard(

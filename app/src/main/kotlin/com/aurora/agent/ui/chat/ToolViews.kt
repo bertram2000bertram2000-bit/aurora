@@ -2,6 +2,7 @@ package com.aurora.agent.ui.chat
 
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -26,6 +27,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -45,29 +47,51 @@ import androidx.compose.ui.unit.sp
 import com.aurora.agent.model.DiffLine
 import com.aurora.agent.model.ToolBlock
 import com.aurora.agent.model.ToolStatus
+import com.aurora.agent.tools.ToolControl
 import com.aurora.agent.ui.theme.Aurora
 import com.aurora.agent.ui.theme.glass
+import kotlinx.coroutines.delay
 
 private const val OUTPUT_PREVIEW_CHARS = 900
 
-private fun statusColor(s: ToolStatus): Color = when (s) {
+/** Everything a tool card can ask the chat to do. */
+class ToolActions(
+    val onDecision: (String, Boolean) -> Unit,
+    val onUndo: (String) -> Unit,
+    val onControl: (String, ToolControl) -> Unit,
+    val onStopJob: (String) -> Unit,
+    val onOpenAgent: (String) -> Unit,
+)
+
+/** Job ids of calls whose tools can't be backgrounded (the job tools themselves). */
+private val NOT_BACKGROUNDABLE = setOf("job_output", "stop_job", "list_jobs")
+
+private fun jobRunning(b: ToolBlock) = b.status == ToolStatus.BACKGROUND && b.jobState == "running"
+
+private fun statusColor(b: ToolBlock): Color = when (b.status) {
     ToolStatus.RUNNING -> Aurora.Cyan
     ToolStatus.AWAITING_APPROVAL -> Aurora.Amber
     ToolStatus.DONE -> Aurora.Mint
     ToolStatus.ERROR -> Aurora.Danger
     ToolStatus.DENIED -> Aurora.Danger
+    ToolStatus.BACKGROUND -> when (b.jobState) {
+        "running" -> Aurora.Violet
+        "done" -> Aurora.Mint
+        "failed" -> Aurora.Danger
+        else -> Aurora.InkFaint
+    }
 }
 
 @Composable
-private fun StatusBadge(status: ToolStatus) {
-    val c = statusColor(status)
+private fun StatusBadge(block: ToolBlock) {
+    val c = statusColor(block)
     Box(
         Modifier
             .size(30.dp)
             .background(c.copy(alpha = 0.16f), CircleShape),
         contentAlignment = Alignment.Center,
     ) {
-        when (status) {
+        when (block.status) {
             ToolStatus.RUNNING -> CircularProgressIndicator(
                 modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = c,
             )
@@ -75,18 +99,57 @@ private fun StatusBadge(status: ToolStatus) {
             ToolStatus.DONE -> Icon(Icons.Default.Check, null, tint = c, modifier = Modifier.size(17.dp))
             ToolStatus.ERROR -> Icon(Icons.Default.Warning, null, tint = c, modifier = Modifier.size(16.dp))
             ToolStatus.DENIED -> Icon(Icons.Default.Close, null, tint = c, modifier = Modifier.size(16.dp))
+            ToolStatus.BACKGROUND -> when (block.jobState) {
+                "running" -> CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = c,
+                )
+                "done" -> Icon(Icons.Default.Check, null, tint = c, modifier = Modifier.size(17.dp))
+                "failed" -> Icon(Icons.Default.Warning, null, tint = c, modifier = Modifier.size(16.dp))
+                else -> Icon(Icons.Default.Close, null, tint = c, modifier = Modifier.size(16.dp))
+            }
         }
     }
+}
+
+/** Seconds since [startedAt], ticking while [active]. */
+@Composable
+private fun elapsedSeconds(startedAt: Long, active: Boolean): Long {
+    var now by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(active, startedAt) {
+        while (active) {
+            now = System.currentTimeMillis()
+            delay(1000)
+        }
+    }
+    return if (startedAt > 0) ((now - startedAt) / 1000).coerceAtLeast(0) else 0
+}
+
+private fun clock(secs: Long): String = if (secs < 60) "${secs}s" else "${secs / 60}m ${secs % 60}s"
+
+@Composable
+private fun MiniAction(label: String, color: Color, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(50)
+    Text(
+        label,
+        style = MaterialTheme.typography.labelMedium,
+        color = color,
+        modifier = Modifier
+            .clip(shape)
+            .border(1.dp, color.copy(alpha = 0.55f), shape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+    )
 }
 
 /** One tool call. Collapsed: name and one-line summary. Expanded: arguments, diff, output. */
 @Composable
 fun ToolCard(
     block: ToolBlock,
-    onDecision: (String, Boolean) -> Unit,
-    onUndo: (String) -> Unit,
+    actions: ToolActions,
     modifier: Modifier = Modifier,
 ) {
+    val onDecision = actions.onDecision
+    val onUndo = actions.onUndo
     // 0 = automatic (open while waiting for approval), 1 = user opened, 2 = user closed
     var pref by rememberSaveable(block.id) { mutableIntStateOf(0) }
     val awaiting = block.status == ToolStatus.AWAITING_APPROVAL
@@ -113,16 +176,29 @@ fun ToolCard(
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            StatusBadge(block.status)
+            StatusBadge(block)
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
-                Text(
-                    block.name,
-                    fontFamily = FontFamily.Monospace,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 13.sp,
-                    color = Aurora.Ink,
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        block.name,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 13.sp,
+                        color = Aurora.Ink,
+                    )
+                    if (block.status == ToolStatus.BACKGROUND && block.jobId != null) {
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            "BG · ${block.jobId} · ${block.jobState ?: "running"}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = statusColor(block),
+                            modifier = Modifier
+                                .background(statusColor(block).copy(alpha = 0.14f), RoundedCornerShape(6.dp))
+                                .padding(horizontal = 6.dp, vertical = 1.dp),
+                        )
+                    }
+                }
                 Text(
                     block.summary,
                     style = MaterialTheme.typography.bodySmall,
@@ -131,7 +207,36 @@ fun ToolCard(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+            val live = block.status == ToolStatus.RUNNING || jobRunning(block)
+            if (live) {
+                val secs = elapsedSeconds(block.startedAt, live)
+                Text(
+                    clock(secs),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Aurora.InkFaint,
+                    modifier = Modifier.padding(end = 6.dp),
+                )
+            }
             Chevron(expanded)
+        }
+
+        // Controls stay visible without expanding: they matter most while something is slow.
+        val running = block.status == ToolStatus.RUNNING
+        val showControls = running || jobRunning(block) || block.agentChatId != null
+        if (showControls) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(start = 52.dp, end = 12.dp, bottom = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                block.agentChatId?.let { chat -> MiniAction("Open subagent", Aurora.Magenta) { actions.onOpenAgent(chat) } }
+                if (running && block.name !in NOT_BACKGROUNDABLE) {
+                    MiniAction("Background", Aurora.Violet) { actions.onControl(block.id, ToolControl.BACKGROUND) }
+                }
+                if (running) MiniAction("Stop", Aurora.Danger) { actions.onControl(block.id, ToolControl.STOP) }
+                if (jobRunning(block)) block.jobId?.let { job -> MiniAction("Stop job", Aurora.Danger) { actions.onStopJob(job) } }
+            }
         }
 
         if (expanded) {
@@ -148,8 +253,20 @@ fun ToolCard(
                 }
 
                 if (block.output.isNotBlank()) {
-                    SectionLabel("Output")
+                    SectionLabel(if (block.status == ToolStatus.BACKGROUND) "Reported to the model" else "Output")
                     ExpandableOutput(block.output)
+                }
+
+                block.jobOutput?.let { out ->
+                    SectionLabel("Job output")
+                    ExpandableOutput(out)
+                }
+                if (block.status == ToolStatus.BACKGROUND && block.jobState == "lost") {
+                    Text(
+                        "The app was closed while this job ran, so its result is gone.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Aurora.InkFaint,
+                    )
                 }
 
                 if (awaiting) {
@@ -241,16 +358,15 @@ private fun DiffView(lines: List<DiffLine>) {
 @Composable
 fun ToolGroup(
     blocks: List<ToolBlock>,
-    onDecision: (String, Boolean) -> Unit,
-    onUndo: (String) -> Unit,
+    actions: ToolActions,
     modifier: Modifier = Modifier,
 ) {
     if (blocks.size == 1) {
-        ToolCard(blocks[0], onDecision, onUndo, modifier)
+        ToolCard(blocks[0], actions, modifier)
         return
     }
     val active = blocks.any { it.status == ToolStatus.RUNNING || it.status == ToolStatus.AWAITING_APPROVAL }
-    val done = blocks.count { it.status == ToolStatus.DONE }
+    val done = blocks.count { it.status == ToolStatus.DONE || it.status == ToolStatus.BACKGROUND }
     var pref by rememberSaveable(blocks.first().id) { mutableIntStateOf(0) }
     val expanded = when (pref) {
         1 -> true
@@ -273,8 +389,13 @@ fun ToolGroup(
         ) {
             if (active) PulseDot(Aurora.Cyan) else StaticDot(Aurora.Mint)
             Spacer(Modifier.width(10.dp))
+            val bg = blocks.count { jobRunning(it) }
             Text(
-                if (active) "${blocks.size} tool calls · $done done" else "Ran ${blocks.size} tools",
+                when {
+                    active -> "${blocks.size} tool calls · $done done"
+                    bg > 0 -> "Ran ${blocks.size} tools · $bg in background"
+                    else -> "Ran ${blocks.size} tools"
+                },
                 style = MaterialTheme.typography.labelMedium,
                 color = Aurora.Ink,
                 modifier = Modifier.weight(1f),
@@ -286,7 +407,7 @@ fun ToolGroup(
                 Modifier.padding(start = 8.dp, end = 8.dp, bottom = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                blocks.forEach { b -> key(b.id) { ToolCard(b, onDecision, onUndo) } }
+                blocks.forEach { b -> key(b.id) { ToolCard(b, actions) } }
             }
         }
     }

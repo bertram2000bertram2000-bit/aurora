@@ -22,6 +22,7 @@ import org.json.JSONObject
  * on the tool card and sent back, which newer Gemini models require for multi-step tool use.
  */
 class GeminiProvider(
+    private val providerId: String,
     private val baseUrl: String,
     private val apiKey: String?,
     private val model: ModelInfo,
@@ -89,6 +90,8 @@ class GeminiProvider(
             headers["x-goog-api-key"] = apiKey
             headers["Authorization"] = "Bearer $apiKey"
         }
+        headers.putAll(gatewayHeaders(providerId, sessionId))
+        var truncated = false
 
         var usage: Usage? = null
         val url = "$baseUrl/models/${model.id}:streamGenerateContent?alt=sse"
@@ -96,7 +99,10 @@ class GeminiProvider(
             val data = sseData(line) ?: return@collect
             if (data.isEmpty()) return@collect
             val obj = runCatching { JSONObject(data) }.getOrNull() ?: return@collect
-            obj.optJSONObject("error")?.let { err -> throw ApiException(null, err.str("message") ?: err.toString()) }
+            obj.optJSONObject("error")?.let { err ->
+                throw ApiException(err.optInt("code", 0).takeIf { it > 0 }, err.str("message") ?: err.toString())
+            }
+            if (obj.optJSONArray("candidates")?.optJSONObject(0)?.str("finishReason") == "MAX_TOKENS") truncated = true
             obj.optJSONObject("usageMetadata")?.let { u ->
                 usage = Usage(
                     input = u.optInt("promptTokenCount", 0),
@@ -126,6 +132,7 @@ class GeminiProvider(
             }
         }
         usage?.let { emit(ModelEvent.Usage(it)) }
+        if (truncated) emit(ModelEvent.Truncated)
     }.flowOn(Dispatchers.IO)
 
     /** Appends [parts] to [into] as Gemini parts; every file type goes in as inline data. */

@@ -86,6 +86,7 @@ fun toolResultText(b: ToolBlock): Pair<String, Boolean> {
         ToolStatus.DONE -> b.output.ifBlank { b.summary.ifBlank { "Done." } } to false
         ToolStatus.DENIED -> b.output.ifBlank { "The user denied this action." } to true
         ToolStatus.ERROR -> b.output.ifBlank { b.summary.ifBlank { "Failed." } } to true
+        ToolStatus.BACKGROUND -> b.output to false
         ToolStatus.RUNNING, ToolStatus.AWAITING_APPROVAL -> "Cancelled by the user." to true
     }
     // Never changes after the call finishes (an undo is reported in the next user turn instead),

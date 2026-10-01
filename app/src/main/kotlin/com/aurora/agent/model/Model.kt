@@ -13,7 +13,7 @@ enum class PermissionMode(val label: String, val blurb: String) {
     FULL_AUTO("Full auto", "Nothing asks. Still limited to the workspace.")
 }
 
-enum class ToolStatus { RUNNING, AWAITING_APPROVAL, DONE, ERROR, DENIED }
+enum class ToolStatus { RUNNING, AWAITING_APPROVAL, DONE, ERROR, DENIED, BACKGROUND }
 
 data class DiffLine(val kind: Kind, val text: String) {
     enum class Kind { ADD, REMOVE, CONTEXT, GAP }
@@ -58,6 +58,14 @@ data class ToolBlock(
     val undone: Boolean = false,
     /** Gemini thought signature, which must be sent back with the call. */
     val signature: String? = null,
+    /** Background job this call became, if any. Display only; the model's result never changes. */
+    val jobId: String? = null,
+    /** "running", "done", "failed" or "stopped" for background jobs. */
+    val jobState: String? = null,
+    /** Final output of the background job, shown on the card. */
+    val jobOutput: String? = null,
+    /** Chat id of the subagent this call started, so it can be opened. */
+    val agentChatId: String? = null,
 ) : Block
 
 /** A request that failed: bad key, network error, rejected file. Shown as a red card. */
@@ -109,6 +117,8 @@ data class QueuedSteer(
 
 data class ChatUiState(
     val chatId: String = newId(),
+    /** Parent chat when this chat is a subagent's. */
+    val parentChatId: String? = null,
     /** Workspace this chat is sandboxed to; null for a plain chat. */
     val workspaceId: String? = null,
     val messages: List<ChatMessage> = emptyList(),
@@ -116,6 +126,10 @@ data class ChatUiState(
     val queue: List<QueuedSteer> = emptyList(),
     /** Files attached to the message being written. */
     val draftAttachments: List<Attachment> = emptyList(),
+    /** Shown above the composer while a failed request is being retried, e.g. "Rate limited · retrying in 5 s (1/3)". */
+    val retryStatus: String? = null,
+    /** Model this chat uses instead of the app-wide selection (subagents, or picked in a subagent chat). */
+    val modelOverride: ModelInfo? = null,
     /** Bumped on every change so the list can follow streaming output. */
     val revision: Int = 0,
 )
@@ -129,6 +143,8 @@ sealed interface ModelEvent {
     data class Text(val delta: String) : ModelEvent
     data class ToolCall(val id: String, val name: String, val args: String, val signature: String? = null) : ModelEvent
     data class Usage(val usage: com.aurora.agent.model.Usage) : ModelEvent
+    /** The reply stopped because it hit the output token limit. */
+    data object Truncated : ModelEvent
 }
 
 data class ToolResult(

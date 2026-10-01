@@ -83,6 +83,7 @@ import com.aurora.agent.model.Workspace
 import com.aurora.agent.model.formatTokens
 import com.aurora.agent.model.formatUsd
 import com.aurora.agent.model.checkAttachment
+import com.aurora.agent.session.SessionActivity
 import com.aurora.agent.ui.theme.Aurora
 import com.aurora.agent.ui.theme.glass
 import kotlinx.coroutines.launch
@@ -117,12 +118,26 @@ private data class UsageRow(val messageId: String, val usage: Usage) : ListRow {
     override val key: String get() = "n-$messageId"
 }
 
+/** A message from the app to the model with no user text (a background job finished). */
+private data class NoteRow(val msg: ChatMessage) : ListRow {
+    override val key: String get() = "o-${msg.id}"
+}
+
+/** "[Note from Aurora: background job job1 (...) finished: ✓ pytest]" -> "background job job1 (...) finished: ✓ pytest". */
+private fun noteText(note: String): String =
+    note.lineSequence().map { it.trim().removePrefix("[Note from Aurora:").removeSuffix("]").trim() }
+        .filter { it.isNotEmpty() }.joinToString("\n")
+
 /** Flattens messages into one row per block so long answers scroll smoothly. */
 private fun buildRows(messages: List<ChatMessage>): List<ListRow> {
     val rows = mutableListOf<ListRow>()
     for (m in messages) {
         if (m.role == Role.USER) {
-            rows += UserRow(m)
+            if (m.text.isBlank() && m.attachments.isEmpty()) {
+                if (m.note != null) rows += NoteRow(m)
+            } else {
+                rows += UserRow(m)
+            }
             continue
         }
         val blocks = m.blocks
@@ -177,11 +192,27 @@ fun ChatScreen(
     val lists by vm.modelLists.collectAsStateWithLifecycle()
     val wsState by vm.workspaces.collectAsStateWithLifecycle()
     val demoMode by vm.demoMode.collectAsStateWithLifecycle()
+    val activity by vm.activity.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    var draft by rememberSaveable { mutableStateOf("") }
+    // Each chat keeps its own unsent text while you switch between them.
+    var draft by remember(state.chatId) { mutableStateOf(vm.drafts[state.chatId].orEmpty()) }
+    val setDraft: (String) -> Unit = {
+        draft = it
+        if (it.isEmpty()) vm.drafts.remove(state.chatId) else vm.drafts.put(state.chatId, it)
+        Unit
+    }
     var showPicker by remember { mutableStateOf(false) }
     var showWorkspaces by remember { mutableStateOf(false) }
-    val model = settings.selectedModel
+    val model = state.modelOverride ?: settings.selectedModel
+    val actions = remember(vm) {
+        ToolActions(
+            onDecision = vm::decide,
+            onUndo = vm::undo,
+            onControl = vm::control,
+            onStopJob = vm::stopJob,
+            onOpenAgent = vm::openChat,
+        )
+    }
     val workspace = wsState.workspaces.firstOrNull { it.id == state.workspaceId }
     val mode = workspace?.mode ?: demoMode
     val isDemo = model?.providerId == Providers.DEMO.id
@@ -199,12 +230,13 @@ fun ChatScreen(
             running = state.running,
             onWorkspace = { showWorkspaces = true },
             onChats = onOpenChats,
-            onNewChat = {
-                vm.newChat()
-                draft = ""
-            },
+            onNewChat = { vm.newChat() },
             onOpenSettings = onOpenSettings,
         )
+
+        state.parentChatId?.let { parent ->
+            SubagentBar(model = model, onBack = { vm.openChat(parent) })
+        }
 
         Box(Modifier.weight(1f)) {
             if (state.messages.isEmpty()) {
@@ -218,13 +250,23 @@ fun ChatScreen(
                     onChooseModel = { showPicker = true },
                 )
             } else {
-                MessageList(state, onDecision = vm::decide, onUndo = vm::undo)
+                MessageList(state, actions, onRetry = vm::retryLast)
             }
         }
 
+        ActivityBanner(
+            activity = activity,
+            currentId = state.chatId,
+            titles = chatsTitles(vm),
+            onOpen = vm::openChat,
+            onOpenChats = onOpenChats,
+        )
+
+        state.retryStatus?.let { RetryLine(it) }
+
         QueuePanel(
             queue = state.queue,
-            onEdit = { id -> vm.takeQueuedForEdit(id)?.let { draft = it } },
+            onEdit = { id -> vm.takeQueuedForEdit(id)?.let { setDraft(it) } },
             onCancel = vm::cancelQueued,
             modifier = Modifier.padding(bottom = 8.dp),
         )
@@ -244,7 +286,7 @@ fun ChatScreen(
 
         InputBar(
             value = draft,
-            onValueChange = { draft = it },
+            onValueChange = setDraft,
             attachments = state.draftAttachments,
             model = model,
             running = state.running,
@@ -253,7 +295,7 @@ fun ChatScreen(
             onRemoveAttachment = vm::removeAttachment,
             onSend = {
                 vm.send(draft)
-                draft = ""
+                setDraft("")
             },
             onStop = vm::stop,
             modifier = Modifier.padding(bottom = 10.dp),
@@ -264,7 +306,7 @@ fun ChatScreen(
         WorkspaceSheet(
             state = wsState,
             currentId = state.workspaceId,
-            running = state.running,
+            running = false,
             onSelect = { id ->
                 vm.selectWorkspace(id)
                 showWorkspaces = false
@@ -322,7 +364,7 @@ private fun Header(
             Modifier
                 .weight(1f, fill = false)
                 .glass(RoundedCornerShape(50), tint = 0.45f, glow = if (workspace != null) Aurora.Mint else null)
-                .clickable(enabled = !running, onClick = onWorkspace)
+                .clickable(onClick = onWorkspace)
                 .padding(horizontal = 10.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -576,8 +618,14 @@ private fun EmptyState(
 }
 
 @Composable
-private fun MessageList(state: ChatUiState, onDecision: (String, Boolean) -> Unit, onUndo: (String) -> Unit) {
+private fun MessageList(state: ChatUiState, actions: ToolActions, onRetry: () -> Unit) {
     val rows = remember(state.messages) { buildRows(state.messages) }
+    // Only the newest error card, on a reply that is the last thing in the chat, can be retried.
+    val retryableId = remember(state.messages, state.running) {
+        val last = state.messages.lastOrNull()
+        if (state.running || last == null || last.role != Role.ASSISTANT) null
+        else last.blocks.lastOrNull { it is ErrorBlock }?.id
+    }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
 
@@ -617,9 +665,10 @@ private fun MessageList(state: ChatUiState, onDecision: (String, Boolean) -> Uni
                             .glass(RoundedCornerShape(20.dp), tint = 0.6f)
                             .padding(horizontal = 16.dp, vertical = 14.dp),
                     ) { RichText(row.block.text) }
-                    is ToolsRow -> ToolGroup(row.blocks, onDecision, onUndo)
-                    is ErrorRow -> ErrorCard(row.block.message)
+                    is ToolsRow -> ToolGroup(row.blocks, actions)
+                    is ErrorRow -> ErrorCard(row.block.message, onRetry = if (row.block.id == retryableId) onRetry else null)
                     is UsageRow -> UsageLine(row.usage)
+                    is NoteRow -> NoteLine(noteText(row.msg.note.orEmpty()))
                 }
             }
         }
@@ -672,17 +721,160 @@ private fun UsageLine(u: Usage) {
 }
 
 @Composable
-private fun ErrorCard(message: String) {
-    Row(
+private fun ErrorCard(message: String, onRetry: (() -> Unit)?) {
+    Column(
         Modifier
             .fillMaxWidth()
             .glass(RoundedCornerShape(16.dp), tint = 0.7f, glow = Aurora.Danger)
             .padding(14.dp),
-        verticalAlignment = Alignment.Top,
     ) {
-        Icon(Icons.Default.Warning, null, tint = Aurora.Danger, modifier = Modifier.size(20.dp))
+        Row(verticalAlignment = Alignment.Top) {
+            Icon(Icons.Default.Warning, null, tint = Aurora.Danger, modifier = Modifier.size(20.dp))
+            Spacer(Modifier.width(10.dp))
+            Text(message, style = MaterialTheme.typography.bodyMedium, color = Aurora.Ink)
+        }
+        if (onRetry != null) {
+            Row(Modifier.fillMaxWidth().padding(top = 10.dp), horizontalArrangement = Arrangement.End) {
+                PillButton("Retry", onRetry, filled = false, color = Aurora.Amber)
+            }
+        }
+    }
+}
+
+/** A quiet line for app-to-model notes, e.g. a background job finishing and waking the agent. */
+@Composable
+private fun NoteLine(text: String) {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        StaticDot(Aurora.Violet, Modifier.size(6.dp))
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text,
+            style = MaterialTheme.typography.labelSmall,
+            color = Aurora.InkDim,
+            maxLines = 3,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/** "Rate limited · retrying in 5s (1/3)" while a failed request waits for its next attempt. */
+@Composable
+private fun RetryLine(text: String) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp)
+            .glass(RoundedCornerShape(50), tint = 0.55f, glow = Aurora.Amber)
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        PulseDot(Aurora.Amber)
         Spacer(Modifier.width(10.dp))
-        Text(message, style = MaterialTheme.typography.bodyMedium, color = Aurora.Ink)
+        Text(text, style = MaterialTheme.typography.labelMedium, color = Aurora.Amber, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+/** Shown in a subagent's chat: which model it runs on, and the way back to the chat that started it. */
+@Composable
+private fun SubagentBar(model: ModelInfo?, onBack: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 2.dp)
+            .glass(RoundedCornerShape(14.dp), tint = 0.5f, glow = Aurora.Magenta)
+            .clickable(onClick = onBack)
+            .padding(horizontal = 14.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text("↳", style = MaterialTheme.typography.titleMedium, color = Aurora.Magenta)
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            Text("Subagent chat", style = MaterialTheme.typography.labelMedium, color = Aurora.Ink)
+            Text(
+                (model?.name ?: "No model") + " · its final reply goes back to the lead agent",
+                style = MaterialTheme.typography.labelSmall,
+                color = Aurora.InkDim,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Text("Back to lead", style = MaterialTheme.typography.labelMedium, color = Aurora.Magenta)
+    }
+}
+
+@Composable
+private fun chatsTitles(vm: ChatViewModel): Map<String, String> {
+    val chats by vm.chats.collectAsStateWithLifecycle()
+    return remember(chats) { chats.associate { it.id to it.title } }
+}
+
+/**
+ * What other chats are doing: one that waits for approval gets a prominent banner with a way to
+ * jump there; chats that are just working show as a small pill.
+ */
+@Composable
+private fun ActivityBanner(
+    activity: Map<String, SessionActivity>,
+    currentId: String,
+    titles: Map<String, String>,
+    onOpen: (String) -> Unit,
+    onOpenChats: () -> Unit,
+) {
+    val others = activity.values.filter { it.chatId != currentId }
+    if (others.isEmpty()) return
+    val waiting = others.firstOrNull { it.awaitingApproval }
+    if (waiting != null) {
+        val who = when {
+            waiting.isSubagent && waiting.parentChatId == currentId -> "A subagent of this chat"
+            waiting.isSubagent -> "A subagent"
+            else -> "\"" + (titles[waiting.chatId] ?: "Another chat").take(40) + "\""
+        }
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 4.dp)
+                .glass(RoundedCornerShape(16.dp), tint = 0.65f, glow = Aurora.Amber)
+                .clickable { onOpen(waiting.chatId) }
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            PulseDot(Aurora.Amber)
+            Spacer(Modifier.width(10.dp))
+            Text(
+                "$who needs your approval",
+                style = MaterialTheme.typography.labelMedium,
+                color = Aurora.Ink,
+                modifier = Modifier.weight(1f),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text("Open", style = MaterialTheme.typography.labelMedium, color = Aurora.Amber)
+        }
+        return
+    }
+    val working = others.count { it.running }
+    val jobs = others.sumOf { it.backgroundJobs }
+    val label = buildList {
+        if (working > 0) add(if (working == 1) "1 other chat working" else "$working other chats working")
+        if (jobs > 0) add(if (jobs == 1) "1 background job" else "$jobs background jobs")
+    }.joinToString(" · ")
+    if (label.isEmpty()) return
+    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp), horizontalArrangement = Arrangement.Center) {
+        Row(
+            Modifier
+                .glass(RoundedCornerShape(50), tint = 0.5f)
+                .clickable(onClick = onOpenChats)
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            PulseDot(Aurora.Cyan)
+            Spacer(Modifier.width(8.dp))
+            Text(label, style = MaterialTheme.typography.labelSmall, color = Aurora.InkDim)
+        }
     }
 }
 

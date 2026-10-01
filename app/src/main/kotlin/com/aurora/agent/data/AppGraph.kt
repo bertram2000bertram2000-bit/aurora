@@ -1,7 +1,9 @@
 package com.aurora.agent.data
 
+import android.app.Application
 import android.content.Context
 import com.aurora.agent.BuildConfig
+import com.aurora.agent.session.SessionManager
 
 /** Process-wide singletons shared by all screens. */
 object AppGraph {
@@ -12,6 +14,13 @@ object AppGraph {
     @Volatile private var auditRef: AuditLog? = null
     @Volatile private var undoRef: UndoStore? = null
     @Volatile private var usageRef: UsageLog? = null
+    @Volatile private var sessionsRef: SessionManager? = null
+
+    /** Every live chat; outlives screens and view models so runs continue in the background. */
+    fun sessions(context: Context): SessionManager =
+        sessionsRef ?: synchronized(this) {
+            sessionsRef ?: SessionManager(context.applicationContext as Application).also { sessionsRef = it }
+        }
 
     fun usage(context: Context): UsageLog =
         usageRef ?: synchronized(this) {

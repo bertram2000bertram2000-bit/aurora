@@ -119,14 +119,19 @@ class AnthropicProvider(
             if (u.has("output_tokens")) outputTokens = u.optInt("output_tokens", outputTokens)
         }
 
-        Http.postSse("$baseUrl/messages", anthropicHeaders(preset.id, apiKey), JsonBody(body.toString(), blobs)).collect { line ->
+        val headers = anthropicHeaders(preset.id, apiKey) + gatewayHeaders(preset.id, sessionId)
+        var truncated = false
+        Http.postSse("$baseUrl/messages", headers, JsonBody(body.toString(), blobs)).collect { line ->
             val data = sseData(line) ?: return@collect
             if (data.isEmpty()) return@collect
             val obj = runCatching { JSONObject(data) }.getOrNull() ?: return@collect
             val index = obj.optInt("index", -1)
             when (obj.str("type")) {
                 "message_start" -> readUsage(obj.optJSONObject("message")?.optJSONObject("usage"))
-                "message_delta" -> readUsage(obj.optJSONObject("usage"))
+                "message_delta" -> {
+                    readUsage(obj.optJSONObject("usage"))
+                    if (obj.optJSONObject("delta")?.str("stop_reason") == "max_tokens") truncated = true
+                }
                 "content_block_start" -> {
                     val block = obj.optJSONObject("content_block") ?: return@collect
                     when (block.str("type")) {
@@ -151,11 +156,19 @@ class AnthropicProvider(
                 }
                 "error" -> {
                     val err = obj.optJSONObject("error")
-                    throw ApiException(null, err?.str("message") ?: obj.toString())
+                    val code = when (err?.str("type")) {
+                        "overloaded_error" -> 529
+                        "rate_limit_error" -> 429
+                        "api_error" -> 500
+                        "timeout_error" -> 504
+                        else -> null
+                    }
+                    throw ApiException(code, err?.str("message") ?: obj.toString())
                 }
                 else -> Unit
             }
         }
+        if (truncated) emit(ModelEvent.Truncated)
         val totalIn = inputTokens + cacheRead + cacheWrite
         if (totalIn > 0 || outputTokens > 0) {
             emit(ModelEvent.Usage(Usage(input = totalIn, cached = cacheRead, cacheWrite = cacheWrite, output = outputTokens)))

@@ -107,6 +107,10 @@ internal object ChatCodec {
                 b.durationMs?.let { o.put("dur", it) }
                 b.undoId?.let { o.put("undo", it) }
                 b.signature?.let { o.put("sig", it) }
+                b.jobId?.let { o.put("job", it) }
+                b.jobState?.let { o.put("jobState", it) }
+                b.jobOutput?.let { o.put("jobOut", it.take(20_000)) }
+                b.agentChatId?.let { o.put("agent", it) }
                 val diff = JSONArray()
                 b.diff.forEach { d -> diff.put(JSONArray().put(d.kind.name).put(d.text)) }
                 o.put("diff", diff)
@@ -153,6 +157,11 @@ internal object ChatCodec {
                     undoId = if (o.has("undo")) o.getString("undo") else null,
                     undone = o.optBoolean("undone", false),
                     signature = if (o.has("sig")) o.getString("sig") else null,
+                    jobId = if (o.has("job")) o.getString("job") else null,
+                    // A background job can't outlive the app; say so instead of spinning forever.
+                    jobState = if (o.has("jobState")) o.getString("jobState").let { if (it == "running") "lost" else it } else null,
+                    jobOutput = if (o.has("jobOut")) o.getString("jobOut") else null,
+                    agentChatId = if (o.has("agent")) o.getString("agent") else null,
                 )
             }
             else -> null

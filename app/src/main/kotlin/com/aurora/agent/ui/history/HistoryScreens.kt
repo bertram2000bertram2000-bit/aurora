@@ -48,6 +48,7 @@ import com.aurora.agent.ChatViewModel
 import com.aurora.agent.data.AppGraph
 import com.aurora.agent.model.AuditEntry
 import com.aurora.agent.ui.chat.PillButton
+import com.aurora.agent.ui.chat.PulseDot
 import com.aurora.agent.ui.chat.StaticDot
 import com.aurora.agent.ui.theme.Aurora
 import com.aurora.agent.ui.theme.glass
@@ -87,6 +88,7 @@ fun ChatsScreen(vm: ChatViewModel, onBack: () -> Unit) {
     val chats by vm.chats.collectAsStateWithLifecycle()
     val state by vm.state.collectAsStateWithLifecycle()
     val wsState by vm.workspaces.collectAsStateWithLifecycle()
+    val activity by vm.activity.collectAsStateWithLifecycle()
     var showAll by remember { mutableStateOf(true) }
     var confirmDelete by remember { mutableStateOf<String?>(null) }
     val names = wsState.workspaces.associate { it.id to it.name }
@@ -96,11 +98,16 @@ fun ChatsScreen(vm: ChatViewModel, onBack: () -> Unit) {
         TopBar("Chats", onBack) {
             PillButton(if (showAll) "All folders" else "This folder", { showAll = !showAll }, filled = false)
         }
-        if (state.running) {
+        if (activity.isNotEmpty()) {
+            val working = activity.values.count { it.running }
+            val waiting = activity.values.count { it.awaitingApproval }
             Text(
-                "A run is in progress. Stop it to open another chat.",
+                buildList {
+                    if (working > 0) add("$working working")
+                    if (waiting > 0) add("$waiting waiting for approval")
+                }.joinToString(" · ").ifEmpty { "Background jobs running" } + ". Chats keep running while you switch.",
                 style = MaterialTheme.typography.bodySmall,
-                color = Aurora.Amber,
+                color = Aurora.InkDim,
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
             )
         }
@@ -115,11 +122,21 @@ fun ChatsScreen(vm: ChatViewModel, onBack: () -> Unit) {
             }
             items(shown, key = { it.id }) { c ->
                 val current = c.id == state.chatId
+                val live = activity[c.id]
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .glass(RoundedCornerShape(16.dp), tint = 0.55f, glow = if (current) Aurora.Magenta else null)
-                        .clickable(enabled = !state.running) {
+                        .glass(
+                            RoundedCornerShape(16.dp),
+                            tint = 0.55f,
+                            glow = when {
+                                live?.awaitingApproval == true -> Aurora.Amber
+                                current -> Aurora.Magenta
+                                live?.running == true -> Aurora.Cyan
+                                else -> null
+                            },
+                        )
+                        .clickable {
                             vm.openChat(c.id)
                             onBack()
                         }
@@ -134,6 +151,18 @@ fun ChatsScreen(vm: ChatViewModel, onBack: () -> Unit) {
                             style = MaterialTheme.typography.bodySmall,
                             color = Aurora.InkDim,
                         )
+                        if (live != null) {
+                            val (label, color) = when {
+                                live.awaitingApproval -> "Needs your approval" to Aurora.Amber
+                                live.running -> (live.status ?: "Working…") to Aurora.Cyan
+                                else -> "${live.backgroundJobs} background job" + (if (live.backgroundJobs == 1) "" else "s") to Aurora.Violet
+                            }
+                            Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                PulseDot(color)
+                                Spacer(Modifier.width(6.dp))
+                                Text(label, style = MaterialTheme.typography.labelSmall, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
                     }
                     Box(
                         Modifier.size(42.dp).clip(CircleShape).clickable { confirmDelete = c.id },

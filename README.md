@@ -13,13 +13,19 @@ An Android AI agent: chat with any model through your own API keys, and let it w
 
 **Agent**
 - Workspaces: pick a folder with Android's folder picker; the agent is sandboxed to it (Android grants only that folder, and every path is resolved inside it with `..` escapes rejected)
-- Tools: list_dir, read_file, search_files, write_file, edit_file, move_file, delete_file
+- File tools: list_dir, read_file, find_files (glob), search_files, write_file, edit_file (several edits per call), move_file, delete_file — on a fast storage layer that lists a folder in one query and caches it per call
+- Terminal: run_command runs bash in Termux inside the workspace folder (Python, pip, git, Node, anything you install). Set up from Settings → Tools & terminal
+- web_fetch: pages and docs as readable text
+- Every call has a time limit (configurable per kind, with a maximum); the agent can ask for a longer one or run slow work as a background job (job_output, stop_job, list_jobs), and each running card has Background and Stop buttons. A finished job wakes an idle agent with a note
+- Subagents: spawn_agent hands a self-contained task to a new agent with its own context and, optionally, another model. Each one is its own chat you can open; several can run at once (limit in Settings). Default model and prompt are set in Settings → Subagents
+- Automatic retries: rate limits, overload, 5xx, dropped connections and empty replies are retried 3 times with backoff (honouring Retry-After) and a visible countdown; failed replies get a Retry button
 - Permission modes per workspace: Read-only, Ask, Auto-edit, Full auto, plus an emergency stop that drops to Read-only
 - Approval cards with a diff before any change; deletes go to `.trash/`; every change has an Undo button
 - Activity log per workspace, exportable as JSON lines
 - `AGENTS.md` in the folder root is loaded as project instructions
 - Streaming thinking in collapsible blocks; tool cards that expand to arguments, diff and output; parallel calls grouped
 - Steering: messages sent mid-run are delivered after the current tool calls, or immediately if only text is streaming
+- Chats run independently: switch to or start another chat while one is working; the chat list shows which are working or waiting for approval, and a banner jumps to any chat that needs you
 - Runs continue in the background (foreground service) with an approval notification when needed
 
 **Usage and caching**
@@ -50,16 +56,20 @@ Open the folder, let it sync, run the `app` configuration.
 
 Android 13+ (minSdk 33, target 36). Tested target: Galaxy Note 9 on LineageOS 23.2 (Android 16).
 
+For the terminal tool: Termux from F-Droid or GitHub (not the Play Store build). Settings → Tools & terminal grants the permission and shows the one-time setup command for Termux.
+
 ## Layout
 
 ```
 app/src/main/kotlin/com/aurora/agent/
-  model/      events, blocks, permission modes, attachments, sample catalog
-  provider/   Provider interface, MockProvider
-  tools/      tool catalog, permission gate, MockTools
-  ui/theme/   colors, glass modifier, shader background
-  ui/chat/    screen, thinking/tool views, markdown, input, attachments, model picker
-  ChatViewModel.kt   agent loop, approvals, steering
+  model/      messages, blocks, events, providers, prices, permission modes
+  provider/   API adapters (OpenAI chat, Responses, Anthropic, Gemini), HTTP + retries, model lists
+  tools/      tool specs, permission gate, workspace storage layer, file/terminal/web tools, jobs
+  session/    ChatSession (agent loop, retries, tool engine, steering), SessionManager (concurrent chats, subagents)
+  service/    foreground service, Termux bridge
+  data/       settings, key vault, chats, usage log, undo, audit log
+  ui/         chat, tool cards, model picker, settings, usage dashboard, chat list
+  ChatViewModel.kt   connects the chat screen to the current session
 ```
 
 ## Built-in keys (optional)
