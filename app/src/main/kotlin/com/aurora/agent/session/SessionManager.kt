@@ -2,6 +2,7 @@ package com.aurora.agent.session
 
 import android.app.Application
 import com.aurora.agent.data.AppGraph
+import com.aurora.agent.data.Project
 import com.aurora.agent.data.Settings
 import com.aurora.agent.model.ChatUiState
 import com.aurora.agent.model.ErrorBlock
@@ -16,7 +17,9 @@ import com.aurora.agent.model.Workspace
 import com.aurora.agent.model.newId
 import com.aurora.agent.service.AgentService
 import com.aurora.agent.provider.Provider
+import com.aurora.agent.tools.AskOutcome
 import com.aurora.agent.tools.SubagentLauncher
+import com.aurora.agent.tools.UserAsker
 import com.aurora.agent.tools.ToolRuntime
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -51,7 +54,7 @@ data class SessionActivity(
 class SessionManager(
     internal val app: Application,
     internal val dispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
-) : SubagentLauncher {
+) : SubagentLauncher, UserAsker {
 
     /** Test seams: swap the model provider or the tools without network or storage. Unused in the app. */
     internal var providerFor: ((ModelInfo) -> Provider)? = null
@@ -66,6 +69,8 @@ class SessionManager(
     internal val audit = AppGraph.audit(app)
     internal val undoStore = AppGraph.undo(app)
     internal val usageLog = AppGraph.usage(app)
+    internal val projectStore = AppGraph.projects(app)
+    internal val artifacts = AppGraph.artifacts(app)
 
     /** Mode used by the offline demo and chats without a workspace. */
     private val _demoMode = MutableStateFlow(PermissionMode.ASK)
@@ -104,19 +109,43 @@ class SessionManager(
 
     // ---------------------------------------------------------------- navigation
 
-    /** Opens a fresh chat. Whatever was running keeps running. */
-    fun newChat(workspaceId: String? = workspaceStore.state.value.activeId) {
+    /**
+     * Opens a fresh chat. Whatever was running keeps running. In a project ([projectId], by default
+     * the current chat's), the chat gets the project's folder and default model.
+     */
+    fun newChat(
+        workspaceId: String? = workspaceStore.state.value.activeId,
+        projectId: String? = _current.value.state.value.projectId,
+    ) {
+        val project = projectStore.get(projectId)
+        val ws = if (project != null) project.workspaceId?.takeIf { workspace(it) != null } else workspaceId
+        if (ws != null) workspaceStore.setActive(ws)
         val cur = _current.value
         val st = cur.state.value
         if (st.messages.isEmpty() && !st.running && st.parentChatId == null) {
             // Reuse the empty chat instead of piling up blank ones.
-            cur.setWorkspace(workspaceId)
-            cur.setModelOverride(null)
+            cur.mutate { it.copy(workspaceId = ws, projectId = project?.id, modelOverride = project?.model) }
             return
         }
         cur.persist()
-        _current.value = newSession(ChatUiState(workspaceId = workspaceId))
+        _current.value = newSession(ChatUiState(workspaceId = ws, projectId = project?.id, modelOverride = project?.model))
         evictIdle()
+    }
+
+    /** Starts a chat in [projectId] (null = no project). */
+    fun selectProject(projectId: String?) {
+        newChat(workspaceId = workspaceStore.state.value.activeId, projectId = projectId)
+    }
+
+    /** Saves a project; open chats in it pick up the change on their next message. */
+    fun saveProject(p: Project) {
+        projectStore.upsert(p)
+    }
+
+    fun deleteProject(id: String) {
+        projectStore.delete(id)
+        val affected = synchronized(sessions) { sessions.values.filter { it.state.value.projectId == id } }
+        affected.forEach { s -> s.mutate { it.copy(projectId = null) } }
     }
 
     /** Shows a chat: live if it's in memory (running chats and subagents), otherwise loaded from disk. */
@@ -137,8 +166,16 @@ class SessionManager(
             }
             val wsId = loaded.workspaceId?.takeIf { workspace(it) != null }
             if (wsId != null) workspaceStore.setActive(wsId)
+            val project = projectStore.get(loaded.projectId)
             _current.value = newSession(
-                ChatUiState(chatId = id, workspaceId = wsId, parentChatId = loaded.parentId, messages = loaded.messages),
+                ChatUiState(
+                    chatId = id,
+                    workspaceId = wsId,
+                    parentChatId = loaded.parentId,
+                    projectId = project?.id,
+                    modelOverride = project?.model,
+                    messages = loaded.messages,
+                ),
             )
             evictIdle()
         }
@@ -161,15 +198,16 @@ class SessionManager(
     fun selectWorkspace(id: String?) {
         workspaceStore.setActive(id)
         val st = _current.value.state.value
-        if (st.workspaceId == id) return
-        newChat(id)
+        if (st.workspaceId == id && st.projectId == null) return
+        newChat(id, projectId = null)
     }
 
     fun removeWorkspace(id: String) {
         workspaceStore.remove(id)
+        projectStore.detachWorkspace(id)
         val affected = synchronized(sessions) { sessions.values.filter { it.state.value.workspaceId == id } }
         affected.forEach { it.stop() }
-        if (_current.value.state.value.workspaceId == id) newChat(null)
+        if (_current.value.state.value.workspaceId == id) newChat(null, projectId = null)
     }
 
     /** Drops idle chats from memory (they are saved); running ones, subagents at work and the current chat stay. */
@@ -241,6 +279,13 @@ class SessionManager(
         }
     }
 
+    // ---------------------------------------------------------------- questions
+
+    override suspend fun askUser(chatId: String, toolCallId: String, timeoutSec: Int): AskOutcome {
+        val s = session(chatId) ?: return AskOutcome.Skipped
+        return s.awaitAnswer(toolCallId, timeoutSec)
+    }
+
     // ---------------------------------------------------------------- subagents
 
     /** Undoable file changes a subagent chat made, live or from its saved file. */
@@ -264,7 +309,7 @@ class SessionManager(
             return ToolResult(output = "Error: task is empty. Describe the whole job.", isError = true, summary = "Empty task")
         }
         val s = settings()
-        val model = resolveModel(modelHint, parent.runModel ?: parent.model())
+        val model = resolveModel(modelHint, parent.runModel ?: parent.model(), parent.project()?.subagentModel)
             ?: return ToolResult(output = "Error: no model is available for the subagent.", isError = true, summary = "No model")
 
         // Wait for a free slot so a burst of spawns doesn't hit rate limits all at once.
@@ -294,6 +339,7 @@ class SessionManager(
                 chatId = newId(),
                 parentChatId = parentChatId,
                 workspaceId = parent.state.value.workspaceId,
+                projectId = parent.state.value.projectId,
                 modelOverride = model,
             ),
         )
@@ -343,7 +389,7 @@ class SessionManager(
      * The model a subagent runs on: the one the agent named (matched against the fetched model
      * lists by id, id without vendor, or name), else the default from Settings, else the lead's.
      */
-    internal fun resolveModel(hint: String?, lead: ModelInfo?): ModelInfo? {
+    internal fun resolveModel(hint: String?, lead: ModelInfo?, preferred: ModelInfo? = null): ModelInfo? {
         val s = settings()
         val h = hint?.trim().orEmpty()
         if (h.isNotEmpty()) {
@@ -362,6 +408,6 @@ class SessionManager(
             // Not in any list (lists may be stale): try the id as given on the lead's provider.
             lead?.let { return ModelInfo(id = h, name = h, providerId = it.providerId) }
         }
-        return s.subagentModel ?: lead
+        return preferred ?: s.subagentModel ?: lead
     }
 }

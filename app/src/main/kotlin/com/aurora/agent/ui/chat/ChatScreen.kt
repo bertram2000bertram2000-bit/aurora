@@ -87,6 +87,8 @@ import com.aurora.agent.session.SessionActivity
 import com.aurora.agent.ui.theme.Aurora
 import com.aurora.agent.ui.theme.glass
 import kotlinx.coroutines.launch
+import com.aurora.agent.data.Project
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.unit.sp
 import com.aurora.agent.model.Modality
 import androidx.core.content.FileProvider
@@ -223,6 +225,10 @@ fun ChatScreen(
     var showPicker by remember { mutableStateOf(false) }
     var showWorkspaces by remember { mutableStateOf(false) }
     var rewinding by remember { mutableStateOf<Pair<ChatMessage, ChatSession.Rewind>?>(null) }
+    var showProjects by remember { mutableStateOf(false) }
+    var editingProject by remember { mutableStateOf<Pair<Project, Boolean>?>(null) }
+    val projects by vm.projects.collectAsStateWithLifecycle()
+    val project = projects.firstOrNull { it.id == state.projectId }
     val clipboard = LocalClipboardManager.current
     val model = state.modelOverride ?: settings.selectedModel
     val actions = remember(vm) {
@@ -232,6 +238,7 @@ fun ChatScreen(
             onControl = vm::control,
             onStopJob = vm::stopJob,
             onOpenAgent = vm::openChat,
+            onAnswer = vm::answer,
         )
     }
     val workspace = wsState.workspaces.firstOrNull { it.id == state.workspaceId }
@@ -270,8 +277,10 @@ fun ChatScreen(
     Column(Modifier.fillMaxSize().systemBarsPadding().imePadding()) {
         Header(
             workspace = workspace,
+            project = project,
             running = state.running,
             onWorkspace = { showWorkspaces = true },
+            onProjects = { showProjects = true },
             onChats = onOpenChats,
             onNewChat = { vm.newChat() },
             onOpenSettings = onOpenSettings,
@@ -362,6 +371,8 @@ fun ChatScreen(
             onEmergencyStop = vm::emergencyStop,
             onPrompt = vm::setActivePrompt,
             onEditPrompts = onOpenSettings,
+            projectPrompt = project?.takeIf { it.customPrompt.isNotBlank() || it.promptId != null }?.promptLabel(settings),
+            onEditProject = { project?.let { editingProject = it to false } },
         )
 
         InputBar(
@@ -397,7 +408,56 @@ fun ChatScreen(
                 showWorkspaces = false
                 onOpenActivity(id)
             },
+            projectCount = projects.size,
+            onOpenProjects = {
+                showWorkspaces = false
+                showProjects = true
+            },
             onDismiss = { showWorkspaces = false },
+        )
+    }
+
+    if (showProjects) {
+        ProjectSheet(
+            projects = projects,
+            currentId = state.projectId,
+            workspaces = wsState,
+            settings = settings,
+            onSelect = { id ->
+                showProjects = false
+                vm.selectProject(id)
+            },
+            onEdit = { p ->
+                showProjects = false
+                editingProject = p to false
+            },
+            onNew = {
+                showProjects = false
+                editingProject = blankProject(vm.newProjectId(), state.workspaceId, null) to true
+            },
+            onDismiss = { showProjects = false },
+        )
+    }
+
+    editingProject?.let { (p, isNew) ->
+        ProjectEditor(
+            initial = p,
+            isNew = isNew,
+            settings = settings,
+            workspaces = wsState,
+            lists = lists,
+            onRefreshModels = vm::refreshModels,
+            onSave = { saved ->
+                editingProject = null
+                vm.saveProject(saved)
+                // A new project opens right away; edits apply to its chats from their next message.
+                if (isNew) vm.selectProject(saved.id)
+            },
+            onDelete = {
+                editingProject = null
+                vm.deleteProject(p.id)
+            },
+            onDismiss = { editingProject = null },
         )
     }
 
@@ -438,8 +498,10 @@ fun ChatScreen(
 @Composable
 private fun Header(
     workspace: Workspace?,
+    project: Project?,
     running: Boolean,
     onWorkspace: () -> Unit,
+    onProjects: () -> Unit,
     onChats: () -> Unit,
     onNewChat: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -458,17 +520,35 @@ private fun Header(
         Row(
             Modifier
                 .weight(1f, fill = false)
-                .glass(RoundedCornerShape(50), tint = 0.45f, glow = if (workspace != null) Aurora.Mint else null)
-                .clickable(onClick = onWorkspace)
+                .glass(
+                    RoundedCornerShape(50),
+                    tint = 0.45f,
+                    glow = when {
+                        project != null -> Aurora.Magenta
+                        workspace != null -> Aurora.Mint
+                        else -> null
+                    },
+                )
+                .clickable(onClick = if (project != null) onProjects else onWorkspace)
                 .padding(horizontal = 10.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            StaticDot(if (workspace != null) Aurora.Mint else Aurora.InkFaint, Modifier.size(7.dp))
+            StaticDot(
+                when {
+                    project != null -> Aurora.Magenta
+                    workspace != null -> Aurora.Mint
+                    else -> Aurora.InkFaint
+                },
+                Modifier.size(7.dp),
+            )
             Spacer(Modifier.width(6.dp))
             Text(
-                workspace?.name ?: "No folder",
+                when {
+                    project != null -> "◆ " + project.name + (workspace?.let { " · " + it.name } ?: "")
+                    else -> workspace?.name ?: "No folder"
+                },
                 style = MaterialTheme.typography.labelMedium,
-                color = if (workspace != null) Aurora.Ink else Aurora.InkDim,
+                color = if (workspace != null || project != null) Aurora.Ink else Aurora.InkDim,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -532,6 +612,8 @@ private fun ComposerToolbar(
     onEmergencyStop: () -> Unit,
     onPrompt: (String) -> Unit,
     onEditPrompts: () -> Unit,
+    projectPrompt: String?,
+    onEditProject: () -> Unit,
 ) {
     var modeMenu by remember { mutableStateOf(false) }
     var promptMenu by remember { mutableStateOf(false) }
@@ -551,7 +633,13 @@ private fun ComposerToolbar(
         )
 
         Box {
-            ToolbarChip(label = settings.activePrompt.name, dot = Aurora.Cyan, onClick = { promptMenu = true }, maxWidth = 120)
+            ToolbarChip(
+                label = projectPrompt ?: settings.activePrompt.name,
+                dot = if (projectPrompt != null) Aurora.Magenta else Aurora.Cyan,
+                // A project's own prompt is changed in the project, not app-wide.
+                onClick = { if (projectPrompt != null) onEditProject() else promptMenu = true },
+                maxWidth = 120,
+            )
             DropdownMenu(expanded = promptMenu, onDismissRequest = { promptMenu = false }) {
                 settings.prompts.forEach { p ->
                     DropdownMenuItem(
@@ -751,55 +839,57 @@ private fun MessageList(
         if (follow && rows.isNotEmpty()) listState.scrollBy(1_000_000f)
     }
 
-    Box(Modifier.fillMaxSize().nestedScroll(dragWatcher)) {
-        LazyColumn(
-            state = listState,
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            items(rows, key = { it.key }) { row ->
-                when (row) {
-                    is UserRow -> UserBubble(
-                        row.msg,
-                        showActions = actionsFor == row.msg.id,
-                        onToggle = { actionsFor = if (actionsFor == row.msg.id) null else row.msg.id },
-                        onAction = { a ->
-                            actionsFor = null
-                            onMessageAction(row.msg, a)
-                        },
-                    )
-                    is ThinkingRow -> ThinkingBlockView(row.block)
-                    is TextRow -> Box(
-                        Modifier
-                            .fillMaxWidth()
-                            .glass(RoundedCornerShape(20.dp), tint = 0.6f)
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
-                    ) { RichText(row.block.text) }
-                    is ToolsRow -> ToolGroup(row.blocks, actions)
-                    is ErrorRow -> ErrorCard(row.block.message, onRetry = if (row.block.id == retryableId) onRetry else null, onDebug = onOpenDebug)
-                    is UsageRow -> UsageLine(row.usage)
-                    is NoteRow -> NoteLine(noteText(row.msg.note.orEmpty()))
+    CompositionLocalProvider(LocalChatId provides state.chatId) {
+        Box(Modifier.fillMaxSize().nestedScroll(dragWatcher)) {
+            LazyColumn(
+                state = listState,
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                items(rows, key = { it.key }) { row ->
+                    when (row) {
+                        is UserRow -> UserBubble(
+                            row.msg,
+                            showActions = actionsFor == row.msg.id,
+                            onToggle = { actionsFor = if (actionsFor == row.msg.id) null else row.msg.id },
+                            onAction = { a ->
+                                actionsFor = null
+                                onMessageAction(row.msg, a)
+                            },
+                        )
+                        is ThinkingRow -> ThinkingBlockView(row.block)
+                        is TextRow -> Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .glass(RoundedCornerShape(20.dp), tint = 0.6f)
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                        ) { RichText(row.block.text) }
+                        is ToolsRow -> ToolGroup(row.blocks, actions)
+                        is ErrorRow -> ErrorCard(row.block.message, onRetry = if (row.block.id == retryableId) onRetry else null, onDebug = onOpenDebug)
+                        is UsageRow -> UsageLine(row.usage)
+                        is NoteRow -> NoteLine(noteText(row.msg.note.orEmpty()))
+                    }
                 }
             }
-        }
 
-        AnimatedVisibility(
-            visible = !follow && !atBottom,
-            enter = fadeIn(),
-            exit = fadeOut(),
-            modifier = Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = 12.dp),
-        ) {
-            Box(
-                Modifier
-                    .size(42.dp)
-                    .glass(CircleShape, tint = 0.85f)
-                    .clickable {
-                        follow = true
-                        scope.launch { listState.scrollBy(1_000_000f) }
-                    },
-                contentAlignment = Alignment.Center,
+            AnimatedVisibility(
+                visible = !follow && !atBottom,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = 12.dp),
             ) {
-                Icon(Icons.Default.KeyboardArrowDown, "Jump to latest", tint = Aurora.Ink)
+                Box(
+                    Modifier
+                        .size(42.dp)
+                        .glass(CircleShape, tint = 0.85f)
+                        .clickable {
+                            follow = true
+                            scope.launch { listState.scrollBy(1_000_000f) }
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Default.KeyboardArrowDown, "Jump to latest", tint = Aurora.Ink)
+                }
             }
         }
     }
@@ -957,7 +1047,7 @@ private fun ActivityBanner(
             PulseDot(Aurora.Amber)
             Spacer(Modifier.width(10.dp))
             Text(
-                "$who needs your approval",
+                "$who needs your approval or answer",
                 style = MaterialTheme.typography.labelMedium,
                 color = Aurora.Ink,
                 modifier = Modifier.weight(1f),

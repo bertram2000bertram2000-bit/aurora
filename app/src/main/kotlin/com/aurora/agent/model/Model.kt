@@ -66,6 +66,8 @@ data class ToolBlock(
     val jobOutput: String? = null,
     /** Chat id of the subagent this call started, so it can be opened. */
     val agentChatId: String? = null,
+    /** "artifactId@version" for artifact calls, so the card can show what was made. */
+    val artifactRef: String? = null,
 ) : Block
 
 /** A request that failed: bad key, network error, rejected file. Shown as a red card. */
@@ -121,6 +123,8 @@ data class ChatUiState(
     val chatId: String = newId(),
     /** Parent chat when this chat is a subagent's. */
     val parentChatId: String? = null,
+    /** Project this chat belongs to: its folder, prompts, model and subagent rules apply. */
+    val projectId: String? = null,
     /** Workspace this chat is sandboxed to; null for a plain chat. */
     val workspaceId: String? = null,
     val messages: List<ChatMessage> = emptyList(),
@@ -157,6 +161,8 @@ data class ToolResult(
     val summary: String,
     val diff: List<DiffLine> = emptyList(),
     val undoId: String? = null,
+    /** "artifactId@version" when the call created or changed an artifact. */
+    val artifactRef: String? = null,
 )
 
 fun modelKeyOf(m: ModelInfo): String = m.providerId + "|" + m.id

@@ -56,6 +56,8 @@ fun WorkspaceSheet(
     onAdd: (Uri) -> String?,
     onRemove: (String) -> Unit,
     onActivity: (String) -> Unit,
+    projectCount: Int,
+    onOpenProjects: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     var error by remember { mutableStateOf<String?>(null) }
@@ -75,6 +77,24 @@ fun WorkspaceSheet(
                 .padding(horizontal = 16.dp, vertical = 4.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .glass(RoundedCornerShape(16.dp), tint = 0.45f, glow = Aurora.Magenta)
+                    .clickable(onClick = onOpenProjects)
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("◆ Projects", style = MaterialTheme.typography.titleMedium, color = Aurora.Ink)
+                    Text(
+                        if (projectCount == 0) "Folder + prompt + model + subagent rules, saved together"
+                        else "$projectCount project" + (if (projectCount == 1) "" else "s"),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Aurora.InkDim,
+                    )
+                }
+            }
             Text("Workspace", style = MaterialTheme.typography.titleLarge, color = Aurora.Ink, modifier = Modifier.padding(start = 4.dp))
             Text(
                 "The agent only sees the folder you pick here. Switching starts a new chat.",

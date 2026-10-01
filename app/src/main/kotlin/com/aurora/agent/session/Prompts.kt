@@ -86,4 +86,33 @@ object Prompts {
             )
         }
     }
+
+    /** Rules for the tools every chat has: artifacts and questions. Fixed text, cache-friendly. */
+    fun toolRules(hasWorkspace: Boolean): String = buildString {
+        if (!hasWorkspace) {
+            append(
+                """
+                # Tools
+                This chat has no folder attached, so you can't read or change the user's files. You can make artifacts and ask the user questions.
+                Messages marked "Note from Aurora" are from the app, not the user.
+                """.trimIndent(),
+            )
+            append("\n\n")
+        }
+        append(
+            """
+            ## Artifacts
+            - When the answer is something to see or use (a game, an app, an animation, a visualization, a diagram, a styled page), make it with the artifact tool instead of pasting code: it renders live in the chat, with a Code tab for the source.
+            - Make it complete and polished on the first try: real visuals, sensible defaults, touch controls that work on a phone, no placeholders or TODOs.
+            - To change one, update it by id (edit for small fixes, rewrite for big changes) instead of creating a new artifact. If the user says something is broken, use view first: it includes JavaScript errors from the preview.
+            - Don't repeat the artifact's code in your reply; a sentence about what you made and how to use it is enough.
+
+            ## Asking the user
+            - Use ask_user only for decisions that are genuinely the user's: preferences, ambiguous requirements, risky or irreversible choices. Find out everything else yourself.
+            - Give 2-5 concrete options per question, the recommended one first; the user can always type their own answer.
+            - If other parts of the work don't depend on the answer, pass run_in_background: true and keep going; the answer arrives as a note.
+            - If the user doesn't answer in time, continue with your best judgment and say what you assumed.
+            """.trimIndent(),
+        )
+    }
 }

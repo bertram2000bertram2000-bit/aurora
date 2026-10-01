@@ -32,7 +32,10 @@ object ToolCatalog {
     }
 
     /** Tools whose calls may run as background jobs. */
-    val BACKGROUNDABLE = setOf("run_command", "search_files", "web_fetch", "spawn_agent")
+    val BACKGROUNDABLE = setOf("run_command", "search_files", "web_fetch", "spawn_agent", "ask_user")
+
+    /** How long the user gets to answer ask_user unless the agent sets timeout_seconds. */
+    const val ASK_DEFAULT_TIMEOUT_SEC = 600
 }
 
 /** The permission matrix: what each mode does with each kind of tool. */
@@ -90,6 +93,20 @@ fun schema(vararg props: Pair<String, JSONObject>, required: List<String>): JSON
 fun prop(type: String, description: String): JSONObject =
     JSONObject().put("type", type).put("description", description)
 
+/**
+ * Shows the agent's questions to the user and waits for the answer. Returns the answer as text,
+ * or null if the time ran out.
+ */
+interface UserAsker {
+    suspend fun askUser(chatId: String, toolCallId: String, timeoutSec: Int): AskOutcome
+}
+
+sealed interface AskOutcome {
+    data class Answered(val text: String) : AskOutcome
+    data object Skipped : AskOutcome
+    data object TimedOut : AskOutcome
+}
+
 /** Starts subagents on behalf of a chat's spawn_agent tool. */
 interface SubagentLauncher {
     suspend fun runSubagent(parentChatId: String, toolCallId: String, task: String, modelHint: String?): ToolResult
@@ -107,10 +124,11 @@ fun wantsBackground(name: String, args: String): Boolean =
  */
 fun timeoutFor(name: String, args: String, s: Settings, background: Boolean): Int {
     val max = s.maxTimeoutSec
-    if (background) return max
+    if (background && name != "ask_user") return max
     val default = when (name) {
         "run_command" -> s.commandTimeoutSec
         "spawn_agent" -> max
+        "ask_user" -> ToolCatalog.ASK_DEFAULT_TIMEOUT_SEC
         "job_output" -> maxOf(s.toolTimeoutSec, 75)
         else -> s.toolTimeoutSec
     }

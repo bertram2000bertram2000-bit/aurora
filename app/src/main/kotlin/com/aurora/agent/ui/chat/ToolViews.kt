@@ -61,6 +61,8 @@ class ToolActions(
     val onControl: (String, ToolControl) -> Unit,
     val onStopJob: (String) -> Unit,
     val onOpenAgent: (String) -> Unit,
+    /** Answer to an ask_user card (null = skip). */
+    val onAnswer: (String, String?) -> Unit,
 )
 
 /** Job ids of calls whose tools can't be backgrounded (the job tools themselves). */
@@ -148,12 +150,20 @@ fun ToolCard(
     actions: ToolActions,
     modifier: Modifier = Modifier,
 ) {
+    // A finished artifact call is shown as the artifact itself.
+    val artifactRef = block.artifactRef
+    if (artifactRef != null && block.status == ToolStatus.DONE) {
+        ArtifactCard(artifactRef, modifier)
+        return
+    }
     val onDecision = actions.onDecision
     val onUndo = actions.onUndo
     // 0 = automatic (open while waiting for approval), 1 = user opened, 2 = user closed
     var pref by rememberSaveable(block.id) { mutableIntStateOf(0) }
-    val awaiting = block.status == ToolStatus.AWAITING_APPROVAL
-    val expanded = when (pref) {
+    val asking = isOpenQuestion(block)
+    val awaiting = block.status == ToolStatus.AWAITING_APPROVAL || asking
+    // An open question always shows its form: it can't be answered while collapsed.
+    val expanded = asking || when (pref) {
         1 -> true
         2 -> false
         else -> awaiting
@@ -222,7 +232,7 @@ fun ToolCard(
 
         // Controls stay visible without expanding: they matter most while something is slow.
         val running = block.status == ToolStatus.RUNNING
-        val showControls = running || jobRunning(block) || block.agentChatId != null
+        val showControls = (running || jobRunning(block) || block.agentChatId != null) && !(asking && block.status == ToolStatus.BACKGROUND)
         if (showControls) {
             Row(
                 Modifier
@@ -232,9 +242,9 @@ fun ToolCard(
             ) {
                 block.agentChatId?.let { chat -> MiniAction("Open subagent", Aurora.Magenta) { actions.onOpenAgent(chat) } }
                 if (running && block.name !in NOT_BACKGROUNDABLE) {
-                    MiniAction("Background", Aurora.Violet) { actions.onControl(block.id, ToolControl.BACKGROUND) }
+                    MiniAction(if (asking) "Answer later" else "Background", Aurora.Violet) { actions.onControl(block.id, ToolControl.BACKGROUND) }
                 }
-                if (running) MiniAction("Stop", Aurora.Danger) { actions.onControl(block.id, ToolControl.STOP) }
+                if (running && !asking) MiniAction("Stop", Aurora.Danger) { actions.onControl(block.id, ToolControl.STOP) }
                 if (jobRunning(block)) block.jobId?.let { job -> MiniAction("Stop job", Aurora.Danger) { actions.onStopJob(job) } }
             }
         }
@@ -244,8 +254,15 @@ fun ToolCard(
                 Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                SectionLabel("Arguments")
-                CodeSurface(block.args)
+                if (asking) {
+                    QuestionForm(block, actions.onAnswer)
+                } else if (block.name == "ask_user") {
+                    val qs = remember(block.args) { parseQuestions(block.args) }
+                    qs.forEach { q -> Text("• " + q.question, style = MaterialTheme.typography.bodyMedium, color = Aurora.InkDim) }
+                } else {
+                    SectionLabel("Arguments")
+                    CodeSurface(block.args)
+                }
 
                 if (block.diff.isNotEmpty()) {
                     SectionLabel("Changes")
@@ -361,6 +378,16 @@ fun ToolGroup(
     actions: ToolActions,
     modifier: Modifier = Modifier,
 ) {
+    // Artifacts are the result, not a step: they always show in full, after the other calls.
+    val artifacts = blocks.filter { it.artifactRef != null && it.status == ToolStatus.DONE }
+    if (artifacts.isNotEmpty()) {
+        val rest = blocks - artifacts.toSet()
+        Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (rest.isNotEmpty()) ToolGroup(rest, actions)
+            artifacts.forEach { b -> key(b.id) { ArtifactCard(b.artifactRef!!) } }
+        }
+        return
+    }
     if (blocks.size == 1) {
         ToolCard(blocks[0], actions, modifier)
         return

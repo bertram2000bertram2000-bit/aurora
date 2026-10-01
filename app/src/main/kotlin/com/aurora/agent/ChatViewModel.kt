@@ -6,6 +6,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.aurora.agent.data.AppGraph
 import com.aurora.agent.data.ModelListState
+import com.aurora.agent.data.Project
 import com.aurora.agent.data.Settings
 import com.aurora.agent.data.WorkspaceState
 import com.aurora.agent.model.Attachment
@@ -41,6 +42,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     val workspaces: StateFlow<WorkspaceState> = workspaceStore.state
     val chats: StateFlow<List<ChatSummary>> = AppGraph.chats(app).index
     val demoMode: StateFlow<PermissionMode> = mgr.demoMode
+    val projects: StateFlow<List<Project>> = AppGraph.projects(app).projects
 
     /** Live state of every chat that is working, waiting for approval or has background jobs. */
     val activity: StateFlow<Map<String, SessionActivity>> = mgr.activity
@@ -77,6 +79,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     fun retryLast() = session.retryLast()
     fun clearNotice() = session.clearNotice()
 
+    /** Answer to an ask_user card; null skips it. */
+    fun answer(toolId: String, text: String?) = session.answer(toolId, text)
+    fun isAsking(toolId: String): Boolean = session.isAsking(toolId)
+
     /** Undoable file changes made after a user message (shown before editing, resending or reverting). */
     fun changesAfter(messageId: String): Int = session.changesAfter(messageId)
 
@@ -96,6 +102,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     // ---------------------------------------------------------------- chats
 
     fun newChat() = mgr.newChat()
+    fun selectProject(id: String?) = mgr.selectProject(id)
+    fun saveProject(p: Project) = mgr.saveProject(p)
+    fun deleteProject(id: String) = mgr.deleteProject(id)
+    fun newProjectId(): String = AppGraph.projects(getApplication()).newId()
     fun openChat(id: String) = mgr.openChat(id)
     fun deleteChat(id: String) = mgr.deleteChat(id)
 

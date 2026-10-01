@@ -15,6 +15,18 @@ object AppGraph {
     @Volatile private var undoRef: UndoStore? = null
     @Volatile private var usageRef: UsageLog? = null
     @Volatile private var sessionsRef: SessionManager? = null
+    @Volatile private var projectsRef: ProjectStore? = null
+    @Volatile private var artifactsRef: ArtifactStore? = null
+
+    fun projects(context: Context): ProjectStore =
+        projectsRef ?: synchronized(this) {
+            projectsRef ?: ProjectStore(context.applicationContext).also { projectsRef = it }
+        }
+
+    fun artifacts(context: Context): ArtifactStore =
+        artifactsRef ?: synchronized(this) {
+            artifactsRef ?: ArtifactStore(context.applicationContext.filesDir).also { artifactsRef = it }
+        }
 
     /** Every live chat; outlives screens and view models so runs continue in the background. */
     fun sessions(context: Context): SessionManager =

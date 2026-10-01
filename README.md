@@ -11,6 +11,14 @@ An Android AI agent: chat with any model through your own API keys, and let it w
 - Picker grouped by provider, then by vendor for OpenRouter, with search and refresh
 - Named system prompts, switchable from the chat
 
+**Projects**
+- A project saves a folder, a system prompt (the app's, a saved one, or its own), project instructions, a default model and subagent rules (on/off, model, extra rules). Pick one from the folder chip; new chats in it start with all of that, and the chat list shows which project a chat belongs to
+
+**Artifacts**
+- The agent can make things you see and use right in the chat: web games, small apps, animations, visualizations, diagrams, SVG art, styled documents. Each shows as a card with **View** (live, interactive) and **Code**, plus Full screen (for playing games), Reload, Copy and Save
+- Every change is a new version; older cards keep showing what they showed. JavaScript errors from the preview are passed to the agent when it looks at the artifact again, so "it's broken, fix it" works
+- Available in every chat, with or without a folder
+
 **Agent**
 - Workspaces: pick a folder with Android's folder picker; the agent is sandboxed to it (Android grants only that folder, and every path is resolved inside it with `..` escapes rejected)
 - File tools: list_dir, read_file, find_files (glob), search_files, write_file, edit_file (several edits per call), move_file, delete_file — on a fast storage layer that lists a folder in one query and caches it per call
@@ -20,6 +28,7 @@ An Android AI agent: chat with any model through your own API keys, and let it w
 - Subagents: spawn_agent hands a self-contained task to a new agent with its own context and, optionally, another model. Each one is its own chat you can open; several can run at once (limit in Settings). Default model and prompt are set in Settings → Subagents
 - Automatic retries: rate limits, overload, 5xx, timeouts, dropped or cut-off streams, empty replies and detail-less rejections are retried up to 8 times (2 s → 60 s backoff, honouring Retry-After) with a visible countdown. After a 400 the retry leaves out replayed reasoning, which some gateways reject. Errors waiting can't fix (bad key, no credits, used-up ClinePass window, too-long prompt) stop right away with a clear explanation
 - Debug log (Settings → Debug log): every request with status, timing and request ids; raw provider errors plus the request body that caused them; retries and why; tool, Termux and crash reports. Copy or export for bug reports; keys are masked
+- ask_user: the agent can ask 1-4 multiple-choice questions (with "Other…" for your own words, or just type in the chat). It waits up to 10 minutes by default (the agent can set its own limit), then continues on its own; with run_in_background it keeps working and your answer arrives as a note
 - Edit, resend or revert to any of your messages (tap the bubble). Reverting can also undo every file change made after that point, including subagents' changes, newest first
 - Permission modes per workspace: Read-only, Ask, Auto-edit, Full auto, plus an emergency stop that drops to Read-only
 - Approval cards with a diff before any change; deletes go to `.trash/`; every change has an Undo button

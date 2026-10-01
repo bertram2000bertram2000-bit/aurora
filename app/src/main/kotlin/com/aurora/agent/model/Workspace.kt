@@ -17,6 +17,7 @@ data class ChatSummary(
     val workspaceId: String?,
     val updatedAt: Long,
     val messageCount: Int,
+    val projectId: String? = null,
 )
 
 /** One line of a workspace's activity log. */

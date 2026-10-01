@@ -112,6 +112,7 @@ internal object ChatCodec {
                 b.jobState?.let { o.put("jobState", it) }
                 b.jobOutput?.let { o.put("jobOut", it.take(20_000)) }
                 b.agentChatId?.let { o.put("agent", it) }
+                b.artifactRef?.let { o.put("art", it) }
                 val diff = JSONArray()
                 b.diff.forEach { d -> diff.put(JSONArray().put(d.kind.name).put(d.text)) }
                 o.put("diff", diff)
@@ -163,6 +164,7 @@ internal object ChatCodec {
                     jobState = if (o.has("jobState")) o.getString("jobState").let { if (it == "running") "lost" else it } else null,
                     jobOutput = if (o.has("jobOut")) o.getString("jobOut") else null,
                     agentChatId = if (o.has("agent")) o.getString("agent") else null,
+                    artifactRef = if (o.has("art")) o.getString("art") else null,
                 )
             }
             else -> null

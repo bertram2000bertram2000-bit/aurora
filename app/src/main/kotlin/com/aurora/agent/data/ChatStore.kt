@@ -16,7 +16,7 @@ import java.io.File
  * Saved conversations, one JSON file each in app-private storage, plus a small index for the list.
  * All methods do file IO; call them off the main thread.
  */
-data class LoadedChat(val messages: List<ChatMessage>, val workspaceId: String?, val parentId: String?)
+data class LoadedChat(val messages: List<ChatMessage>, val workspaceId: String?, val parentId: String?, val projectId: String? = null)
 
 class ChatStore(context: Context) {
     private val dir = File(context.applicationContext.filesDir, "chats").apply { mkdirs() }
@@ -36,7 +36,14 @@ class ChatStore(context: Context) {
     }
 
     @Synchronized
-    fun save(id: String, workspaceId: String?, messages: List<ChatMessage>, titlePrefix: String = "", parentId: String? = null) {
+    fun save(
+        id: String,
+        workspaceId: String?,
+        messages: List<ChatMessage>,
+        titlePrefix: String = "",
+        parentId: String? = null,
+        projectId: String? = null,
+    ) {
         if (messages.none { it.role == Role.USER }) return
         loadIndex()
         val title = titlePrefix + titleOf(messages)
@@ -48,8 +55,9 @@ class ChatStore(context: Context) {
             .put("messages", ChatCodec.messagesToJson(messages))
         workspaceId?.let { o.put("workspace", it) }
         parentId?.let { o.put("parent", it) }
+        projectId?.let { o.put("project", it) }
         writeAtomically(File(dir, "$id.json"), o.toString())
-        val summary = ChatSummary(id, title, workspaceId, now, messages.size)
+        val summary = ChatSummary(id, title, workspaceId, now, messages.size, projectId)
         _index.update { list -> (listOf(summary) + list.filterNot { it.id == id }).sortedByDescending { it.updatedAt } }
         writeIndex()
     }
@@ -61,12 +69,15 @@ class ChatStore(context: Context) {
             messages = ChatCodec.messagesFromJson(o.getJSONArray("messages")),
             workspaceId = if (o.has("workspace")) o.getString("workspace") else null,
             parentId = if (o.has("parent")) o.getString("parent") else null,
+            projectId = if (o.has("project")) o.getString("project") else null,
         )
     }.getOrNull()
 
     @Synchronized
     fun delete(id: String) {
         File(dir, "$id.json").delete()
+        // Artifacts the chat made live next to the chats folder.
+        File(dir.parentFile, "artifacts/$id").deleteRecursively()
         _index.update { list -> list.filterNot { it.id == id } }
         writeIndex()
     }
@@ -91,6 +102,7 @@ class ChatStore(context: Context) {
                 workspaceId = if (o.has("workspace")) o.getString("workspace") else null,
                 updatedAt = o.optLong("updated", 0L),
                 messageCount = o.optInt("count", 0),
+                projectId = if (o.has("project")) o.getString("project") else null,
             )
         }
     }
@@ -107,6 +119,7 @@ class ChatStore(context: Context) {
                     workspaceId = if (o.has("workspace")) o.getString("workspace") else null,
                     updatedAt = o.optLong("updated", f.lastModified()),
                     messageCount = o.optJSONArray("messages")?.length() ?: 0,
+                    projectId = if (o.has("project")) o.getString("project") else null,
                 )
             }.getOrNull()
         }
@@ -117,6 +130,7 @@ class ChatStore(context: Context) {
         _index.value.forEach { s ->
             val o = JSONObject().put("id", s.id).put("title", s.title).put("updated", s.updatedAt).put("count", s.messageCount)
             s.workspaceId?.let { o.put("workspace", it) }
+            s.projectId?.let { o.put("project", it) }
             a.put(o)
         }
         writeAtomically(indexFile, a.toString())

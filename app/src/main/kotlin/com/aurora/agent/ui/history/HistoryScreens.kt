@@ -89,6 +89,8 @@ fun ChatsScreen(vm: ChatViewModel, onBack: () -> Unit) {
     val state by vm.state.collectAsStateWithLifecycle()
     val wsState by vm.workspaces.collectAsStateWithLifecycle()
     val activity by vm.activity.collectAsStateWithLifecycle()
+    val projects by vm.projects.collectAsStateWithLifecycle()
+    val projectNames = projects.associate { it.id to it.name }
     var showAll by remember { mutableStateOf(true) }
     var confirmDelete by remember { mutableStateOf<String?>(null) }
     val names = wsState.workspaces.associate { it.id to it.name }
@@ -145,7 +147,8 @@ fun ChatsScreen(vm: ChatViewModel, onBack: () -> Unit) {
                 ) {
                     Column(Modifier.weight(1f)) {
                         Text(c.title, style = MaterialTheme.typography.titleMedium, color = Aurora.Ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        val where = c.workspaceId?.let { names[it] ?: "removed folder" } ?: "no folder"
+                        val where = (c.projectId?.let { pid -> projectNames[pid]?.let { "◆ $it · " } } ?: "") +
+                            (c.workspaceId?.let { names[it] ?: "removed folder" } ?: "no folder")
                         Text(
                             "${formatTime(c.updatedAt)} · $where · ${c.messageCount} messages",
                             style = MaterialTheme.typography.bodySmall,
@@ -153,7 +156,7 @@ fun ChatsScreen(vm: ChatViewModel, onBack: () -> Unit) {
                         )
                         if (live != null) {
                             val (label, color) = when {
-                                live.awaitingApproval -> "Needs your approval" to Aurora.Amber
+                                live.awaitingApproval -> "Needs you (approval or question)" to Aurora.Amber
                                 live.running -> (live.status ?: "Working…") to Aurora.Cyan
                                 else -> "${live.backgroundJobs} background job" + (if (live.backgroundJobs == 1) "" else "s") to Aurora.Violet
                             }

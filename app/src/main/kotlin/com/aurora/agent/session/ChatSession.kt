@@ -30,6 +30,11 @@ import com.aurora.agent.provider.DebugLog
 import com.aurora.agent.provider.Http
 import com.aurora.agent.provider.ProviderFactory
 import com.aurora.agent.service.AgentService
+import com.aurora.agent.data.Project
+import com.aurora.agent.tools.ArtifactTools
+import com.aurora.agent.tools.AskOutcome
+import com.aurora.agent.tools.AskTools
+import com.aurora.agent.tools.CompositeTools
 import com.aurora.agent.tools.BgJob
 import com.aurora.agent.tools.Gate
 import com.aurora.agent.tools.JobRegistry
@@ -125,7 +130,39 @@ class ChatSession internal constructor(
      */
     private val pendingNotes = mutableListOf<String>()
 
-    val awaitingApproval: Boolean get() = approvals.isNotEmpty()
+    /** ask_user calls waiting for the user's answer: null completes them as skipped. */
+    private val questions = ConcurrentHashMap<String, CompletableDeferred<String?>>()
+
+    /** Waiting on the user: a permission prompt or an unanswered question. */
+    val awaitingApproval: Boolean get() = approvals.isNotEmpty() || questions.isNotEmpty()
+
+    /** Shows an ask_user card and suspends until it's answered, skipped, or [timeoutSec] runs out. */
+    internal suspend fun awaitAnswer(toolId: String, timeoutSec: Int): AskOutcome {
+        val answer = CompletableDeferred<String?>()
+        questions[toolId] = answer
+        mgr.onActivity(this, "Waiting for your answer")
+        AgentService.notifyApproval(mgr.app, (if (isSubagent) "Subagent question" else "Aurora has a question") + " — tap to answer")
+        return try {
+            val r = withTimeoutOrNull(timeoutSec * 1000L) { answer.await() }
+            when {
+                !answer.isCompleted -> AskOutcome.TimedOut
+                r == null -> AskOutcome.Skipped
+                else -> AskOutcome.Answered(r)
+            }
+        } finally {
+            questions.remove(toolId)
+            AgentService.cancelApproval(mgr.app)
+            mgr.onActivity(this, null)
+        }
+    }
+
+    /** The user's answer from the question card; null means they skipped it. */
+    fun answer(toolId: String, text: String?) {
+        questions[toolId]?.complete(text)
+    }
+
+    /** True while [toolId] waits for an answer (the card shows the form only then). */
+    fun isAsking(toolId: String): Boolean = questions.containsKey(toolId)
 
     private fun addNote(note: String) = synchronized(pendingNotes) { pendingNotes += note }
 
@@ -159,6 +196,14 @@ class ChatSession internal constructor(
         // The only limits on attachments are what the selected model can read.
         if (atts.any { checkAttachment(it, model) is AttachCheck.Blocked }) return
         if (s.running) {
+            // A question the agent is waiting on (not one it moved to the background) is answered by
+            // whatever the user types, instead of the message waiting behind it.
+            val waiting = questions.keys.firstOrNull { id -> jobs.all().none { it.toolId == id } }
+            if (waiting != null && atts.isEmpty() && t.isNotEmpty()) {
+                mutate { it.copy(draftAttachments = emptyList()) }
+                answer(waiting, "The user replied in the chat instead of picking an option: $t")
+                return
+            }
             enqueueSteer(t, atts)
             return
         }
@@ -228,6 +273,7 @@ class ChatSession internal constructor(
         closed = true
         stop()
         approvals.values.forEach { it.complete(false) }
+        questions.values.forEach { it.complete(null) }
         workScope.cancel()
     }
 
@@ -433,13 +479,22 @@ class ChatSession internal constructor(
 
     // ---------------------------------------------------------------- agent loop
 
+    /** The project this chat belongs to, if it still exists. */
+    fun project(): Project? = mgr.projectStore.get(_state.value.projectId)
+
     private fun toolsForChat(model: ModelInfo?): ToolRuntime {
         mgr.toolsFor?.invoke(this, model)?.let { return it }
         if (model?.providerId == Providers.DEMO.id) return MockTools()
-        val ws = workspace() ?: return NoTools
         val s = mgr.settings()
-        val launcher = if (s.subagentsEnabled && !isSubagent) mgr else null
-        return WorkspaceTools(mgr.app, ws, mgr.undoStore, jobs, { mgr.settings() }, launcher, id)
+        val parts = ArrayList<ToolRuntime>()
+        workspace()?.let { ws ->
+            val subagents = project()?.subagentsEnabled ?: s.subagentsEnabled
+            val launcher = if (subagents && !isSubagent) mgr else null
+            parts += WorkspaceTools(mgr.app, ws, mgr.undoStore, jobs, { mgr.settings() }, launcher, id)
+        }
+        parts += ArtifactTools(mgr.artifacts, id)
+        parts += AskTools(mgr, id) { mgr.settings() }
+        return CompositeTools(parts)
     }
 
     private fun startAgent() {
@@ -465,12 +520,23 @@ class ChatSession internal constructor(
      */
     private suspend fun systemPrompt(ws: Workspace?, tools: ToolRuntime): String {
         val s = mgr.settings()
+        val p = project()
         val base = if (isSubagent) {
-            s.subagentPromptId?.let { pid -> s.prompts.firstOrNull { it.id == pid }?.text } ?: Prompts.SUBAGENT_DEFAULT
+            val sub = s.subagentPromptId?.let { pid -> s.prompts.firstOrNull { it.id == pid }?.text } ?: Prompts.SUBAGENT_DEFAULT
+            if (p != null && p.subagentInstructions.isNotBlank()) {
+                sub.trim() + "\n\n# Rules for subagents in project \"${p.name}\"\n" + p.subagentInstructions.trim()
+            } else {
+                sub
+            }
         } else {
-            s.activePrompt.text
+            p?.basePrompt(s) ?: s.activePrompt.text
         }
-        if (ws == null || tools.specs.isEmpty()) return base
+        val head = StringBuilder(base.trim())
+        if (p != null && p.instructions.isNotBlank()) {
+            head.append("\n\n# Project instructions (").append(p.name).append(")\n").append(p.instructions.trim())
+        }
+        if (tools.specs.isEmpty()) return head.toString()
+        if (ws == null) return head.append("\n\n").append(Prompts.toolRules(hasWorkspace = false)).toString()
         val agents: String? = withContext(Dispatchers.IO) {
             runCatching {
                 val fs = WorkspaceFs(mgr.app, ws)
@@ -479,8 +545,9 @@ class ChatSession internal constructor(
             }.getOrNull()
         }
         val canSpawn = tools.specs.any { it.name == "spawn_agent" }
-        val sb = StringBuilder(base.trim())
+        val sb = head
         sb.append("\n\n").append(Prompts.workspaceRules(ws.name, isSubagent, canSpawn))
+        sb.append("\n\n").append(Prompts.toolRules(hasWorkspace = true))
         if (!agents.isNullOrBlank()) {
             sb.append("\n\n# Project instructions (AGENTS.md)\n")
             sb.append("The user keeps these instructions in the workspace root. Follow them.\n\n")
@@ -760,7 +827,11 @@ class ChatSession internal constructor(
         val background = runSupportsJobs && wantsBackground(call.name, call.args)
         val limitSec = timeoutFor(call.name, call.args, settings, background)
         // Termux enforces the command's own limit and still reports its output, so give it a head start.
-        val graceMs = if (call.name == "run_command") COMMAND_GRACE_MS else 0L
+        val graceMs = when (call.name) {
+            "run_command" -> COMMAND_GRACE_MS
+            "ask_user" -> 5_000L // ask_user ends itself at its limit with a friendlier message
+            else -> 0L
+        }
         val work: Deferred<ToolResult> = workScope.async { tools.execute(call) }
 
         if (background) {
@@ -793,6 +864,7 @@ class ChatSession internal constructor(
                     summary = outcome.summary, output = outcome.output, diff = outcome.diff, startedAt = started,
                     undoId = outcome.undoId,
                 )
+                outcome.artifactRef?.let { ref -> updateTool(call.id) { it.copy(artifactRef = ref) } }
                 if (ws != null) logAudit(ws, call.name, call.args, if (outcome.isError) "ERROR" else "DONE", outcome.summary)
                 if (outcome.isError) {
                     DebugLog.warn(
@@ -968,7 +1040,7 @@ class ChatSession internal constructor(
         if (s.messages.isEmpty()) return
         val prefix = if (s.parentChatId != null) "↳ " else ""
         mgr.scope.launch(Dispatchers.IO) {
-            runCatching { mgr.chatStore.save(s.chatId, s.workspaceId, s.messages, prefix, s.parentChatId) }
+            runCatching { mgr.chatStore.save(s.chatId, s.workspaceId, s.messages, prefix, s.parentChatId, s.projectId) }
         }
     }
 

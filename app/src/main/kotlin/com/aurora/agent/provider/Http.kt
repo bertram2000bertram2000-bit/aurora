@@ -56,7 +56,7 @@ class ApiException(val code: Int?, message: String, val retryAfterSec: Int? = nu
     }
 }
 
-const val USER_AGENT = "aurora-agent/1.4 (Android)"
+const val USER_AGENT = "aurora-agent/1.6 (Android)"
 
 /**
  * OpenCode's gateways route by conversation: Go refuses requests without a stable session id,
