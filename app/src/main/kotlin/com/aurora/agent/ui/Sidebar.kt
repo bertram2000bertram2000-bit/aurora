@@ -109,7 +109,7 @@ fun AuroraDrawer(
     vm: ChatViewModel,
     drawerState: DrawerState,
     onClose: () -> Unit,
-    /** "chats", "usage:chat" or "settings". */
+    /** "chats", "usage:chat", "connectors" or "settings". */
     onNavigate: (String) -> Unit,
     onEditProject: (project: Project, isNew: Boolean) -> Unit,
 ) {
@@ -358,6 +358,16 @@ fun AuroraDrawer(
                     label = "Usage",
                     trailing = if (today.second > 0) "${formatUsd(today.first)} today" else "No requests today",
                     onClick = { onNavigate("usage:chat") },
+                )
+                val connectorHub = remember { AppGraph.connectors(context) }
+                val connectors by connectorHub.store.state.collectAsStateWithLifecycle()
+                NavItem(
+                    icon = { com.aurora.agent.ui.connectors.PlugGlyph(Modifier.size(18.dp)) },
+                    label = "Connectors",
+                    trailing = connectors.installed.count { it.enabled }.let { n ->
+                        if (n == 0) "Add GitHub, Drive, Notion…" else if (n == 1) "1 connected" else "$n connected"
+                    },
+                    onClick = { onNavigate("connectors") },
                 )
                 NavItem(
                     icon = { Icon(Icons.Default.Settings, null, tint = Aurora.InkDim, modifier = Modifier.size(20.dp)) },

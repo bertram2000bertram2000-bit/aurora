@@ -71,6 +71,18 @@ fun AuroraApp() {
         }
     }
 
+    // Tool cards ask for the Connectors screen ("Set up GitHub") through ConnectorNav.
+    var connectorTarget by rememberSaveable { mutableStateOf<String?>(null) }
+    val connectorRequest by com.aurora.agent.connectors.ConnectorNav.open.collectAsStateWithLifecycle()
+    LaunchedEffect(connectorRequest) {
+        val r = connectorRequest ?: return@LaunchedEffect
+        if (screen != "connectors") {
+            connectorTarget = r
+            screen = "connectors"
+            com.aurora.agent.connectors.ConnectorNav.open.value = null
+        }
+    }
+
     val drawer = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     var editingProject by remember { mutableStateOf<Pair<Project, Boolean>?>(null) }
@@ -90,6 +102,7 @@ fun AuroraApp() {
                     drawerState = drawer,
                     onClose = closeDrawer,
                     onNavigate = { target ->
+                        if (target == "connectors") connectorTarget = null
                         screen = target
                         closeDrawer()
                     },
@@ -102,6 +115,7 @@ fun AuroraApp() {
                 onScreen = { screen = it },
                 chatVm = chatVm,
                 onOpenDrawer = { scope.launch { drawer.open() } },
+                connectorTarget = connectorTarget,
             )
         }
         // Registered last, so back closes the sidebar before it navigates anywhere.
@@ -139,7 +153,7 @@ fun AuroraApp() {
 }
 
 @Composable
-private fun Screens(screen: String, onScreen: (String) -> Unit, chatVm: ChatViewModel, onOpenDrawer: () -> Unit) {
+private fun Screens(screen: String, onScreen: (String) -> Unit, chatVm: ChatViewModel, onOpenDrawer: () -> Unit, connectorTarget: String?) {
     val current = screen
     val backTo = when {
         current == "usage" -> "settings"
@@ -157,6 +171,7 @@ private fun Screens(screen: String, onScreen: (String) -> Unit, chatVm: ChatView
         // "usage" comes from Settings and goes back there; "usage:chat" comes from the sidebar.
         current == "usage" || current == "usage:chat" -> UsageScreen(onBack = { onScreen(backTo) })
         current == "chats" -> ChatsScreen(chatVm, onBack = { onScreen("chat") })
+        current == "connectors" -> com.aurora.agent.ui.connectors.ConnectorsScreen(onBack = { onScreen("chat") }, initialId = connectorTarget)
         current.startsWith("activity:") -> ActivityLogScreen(current.removePrefix("activity:"), onBack = { onScreen("chat") })
         else -> ChatScreen(
             chatVm,

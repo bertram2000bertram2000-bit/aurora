@@ -72,6 +72,8 @@ import com.aurora.agent.ui.chat.StaticDot
 import com.aurora.agent.ui.theme.Aurora
 import com.aurora.agent.ui.theme.glass
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
@@ -145,6 +147,8 @@ fun UsageScreen(onBack: () -> Unit) {
             providerFilter?.let { pid ->
                 item(key = "account-$pid") { ProviderAccountCard(pid, providers.firstOrNull { it.first == pid }?.second ?: pid) }
             }
+            // Every subscription's windows at a glance (5-hour, weekly, monthly), without picking a provider first.
+            if (providerFilter == null) item(key = "plans") { PlanLimitsCard(onOpen = { providerFilter = it }) }
             item(key = "hero") { HeroCard(summary, period) }
             if (summary.requests == 0) {
                 item(key = "empty") { EmptyCard(period) }
@@ -574,7 +578,7 @@ private fun ProviderAccountCard(providerId: String, name: String) {
     var info by remember(providerId) { mutableStateOf<AccountInfo?>(null) }
     var loading by remember(providerId) { mutableStateOf(false) }
     var refreshKey by remember { mutableStateOf(0) }
-    val supported = ProviderAccounts.supports(providerId)
+    val supported = preset != null && ProviderAccounts.supports(providerId, settings.baseUrl(preset))
     LaunchedEffect(providerId, refreshKey) {
         if (supported && preset != null) {
             loading = true
@@ -608,6 +612,7 @@ private fun ProviderAccountCard(providerId: String, name: String) {
                     )
                 }
             }
+            i.windows.forEach { w -> WindowBar(w) }
             i.rows.forEach { (k, v) -> InfoRow(k, v) }
             i.error?.let { Text("Couldn't read the account: $it", style = MaterialTheme.typography.bodySmall, color = Aurora.Amber) }
             i.note?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = Aurora.InkFaint) }
@@ -726,5 +731,94 @@ private fun EmptyCard(period: Period) {
             style = MaterialTheme.typography.bodySmall,
             color = Aurora.InkDim,
         )
+    }
+}
+
+/** One usage window: label, a bar, how much is used and when it resets. */
+@Composable
+private fun WindowBar(w: com.aurora.agent.provider.UsageWindow) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(w.label, style = MaterialTheme.typography.bodySmall, color = Aurora.Ink, modifier = Modifier.weight(1f))
+            Text(
+                listOfNotNull(w.usedFraction?.let { ProviderAccounts.pct(it) + " used" }, w.detail).joinToString(" · "),
+                style = MaterialTheme.typography.bodySmall, color = Aurora.Ink, fontFamily = FontFamily.Monospace,
+            )
+        }
+        val f = w.usedFraction
+        if (f != null) {
+            Box(Modifier.fillMaxWidth().height(7.dp).clip(RoundedCornerShape(50)).background(Color.White.copy(alpha = 0.06f))) {
+                Box(
+                    Modifier.fillMaxWidth(f.toFloat().coerceIn(0.02f, 1f)).fillMaxHeight().clip(RoundedCornerShape(50))
+                        .background(Brush.horizontalGradient(listOf(Aurora.Mint, if (f > 0.85) Aurora.Danger else if (f > 0.6) Aurora.Amber else Aurora.Cyan))),
+                )
+            }
+        }
+        w.resets?.let { Text("Resets $it", style = MaterialTheme.typography.labelSmall, color = Aurora.InkFaint) }
+    }
+}
+
+/**
+ * Plan limits of every provider with a key that publishes them (OpenCode Go, ClinePass, OpenRouter,
+ * DeepSeek…), fetched together when the usage screen opens.
+ */
+@Composable
+private fun PlanLimitsCard(onOpen: (String) -> Unit) {
+    val context = LocalContext.current
+    val store = remember { AppGraph.store(context) }
+    val settings by store.state.collectAsStateWithLifecycle()
+    val candidates = remember(settings.keysSet, settings.baseUrls) {
+        Providers.all.filter { p -> settings.hasKey(p) && ProviderAccounts.supports(p.id, settings.baseUrl(p)) }
+    }
+    if (candidates.isEmpty()) return
+    var refreshKey by remember { mutableStateOf(0) }
+    var results by remember { mutableStateOf<Map<String, AccountInfo>>(emptyMap()) }
+    var loading by remember { mutableStateOf(false) }
+    LaunchedEffect(candidates, refreshKey) {
+        loading = true
+        val out = LinkedHashMap<String, AccountInfo>()
+        coroutineScope {
+            candidates.map { p ->
+                async {
+                    p.id to ProviderAccounts.fetch(p.id, settings.baseUrl(p), withContext(Dispatchers.IO) { store.apiKey(p.id) })
+                }
+            }.forEach { d -> d.await().let { (id, info) -> out[id] = info } }
+        }
+        results = out
+        loading = false
+    }
+    Column(
+        Modifier.fillMaxWidth().glass(RoundedCornerShape(22.dp), tint = 0.6f).padding(18.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Plans & limits", style = MaterialTheme.typography.titleMedium, color = Aurora.Ink, modifier = Modifier.weight(1f))
+            Text(
+                if (loading) "Loading…" else "Refresh",
+                style = MaterialTheme.typography.labelMedium,
+                color = Aurora.Cyan,
+                modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable(enabled = !loading) { refreshKey++ }.padding(6.dp),
+            )
+        }
+        candidates.forEach { p ->
+            val info = results[p.id]
+            Column(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable { onOpen(p.id) }.padding(vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    StaticDot(providerColor(p.id))
+                    Spacer(Modifier.width(8.dp))
+                    Text(p.name, style = MaterialTheme.typography.bodyMedium, color = Aurora.Ink)
+                }
+                when {
+                    info == null -> Text("…", style = MaterialTheme.typography.bodySmall, color = Aurora.InkFaint)
+                    info.windows.isNotEmpty() -> info.windows.forEach { WindowBar(it) }
+                    info.error != null -> Text("Couldn't read: ${info.error}", style = MaterialTheme.typography.bodySmall, color = Aurora.Amber)
+                    info.rows.isNotEmpty() -> info.rows.take(3).forEach { (k, v) -> InfoRow(k, v) }
+                    else -> info.note?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = Aurora.InkFaint) }
+                }
+            }
+        }
     }
 }

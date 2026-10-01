@@ -93,7 +93,11 @@ class SessionManager(
     internal var locationSource: LocationSource = AndroidLocationSource(app)
 
     private val location: LocationTools by lazy {
-        LocationTools({ locationSource.current() }, googleKey = { store.apiKey(GOOGLE_MAPS_KEY_ID) })
+        LocationTools(
+            { locationSource.current() },
+            googleKey = { store.apiKey(GOOGLE_MAPS_KEY_ID) },
+            imagery = com.aurora.agent.tools.GeoImagery(java.io.File(app.filesDir, "tool-images")),
+        )
     }
 
     internal fun locationTools(): LocationTools = location
@@ -103,6 +107,7 @@ class SessionManager(
     internal val usageLog = AppGraph.usage(app)
     internal val projectStore = AppGraph.projects(app)
     internal val artifacts = AppGraph.artifacts(app)
+    internal val connectorHub = AppGraph.connectors(app)
 
     /** Mode used by the offline demo and chats without a workspace. */
     private val _demoMode = MutableStateFlow(PermissionMode.ASK)

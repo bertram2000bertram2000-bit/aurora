@@ -68,7 +68,7 @@ class OpenAiCompatProvider(
             }
             messages.put(JSONObject().put("role", "system").put("content", content))
         }
-        for (entry in toEntries(history, modelKeyOf(model), withTools = tools.isNotEmpty())) {
+        for (entry in toEntries(history, modelKeyOf(model), withTools = tools.isNotEmpty(), imageInput = acceptsImages(model))) {
             when (entry) {
                 is Entry.User -> messages.put(JSONObject().put("role", "user").put("content", userContent(entry.parts, blobs)))
                 is Entry.Assistant -> messages.put(assistantMessage(entry))

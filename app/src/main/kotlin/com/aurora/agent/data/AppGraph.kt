@@ -17,6 +17,16 @@ object AppGraph {
     @Volatile private var sessionsRef: SessionManager? = null
     @Volatile private var projectsRef: ProjectStore? = null
     @Volatile private var artifactsRef: ArtifactStore? = null
+    @Volatile private var connectorsRef: com.aurora.agent.connectors.ConnectorHub? = null
+
+    /** Installed connectors and the code that runs them. */
+    fun connectors(context: Context): com.aurora.agent.connectors.ConnectorHub =
+        connectorsRef ?: synchronized(this) {
+            connectorsRef ?: com.aurora.agent.connectors.ConnectorHub(
+                context.applicationContext,
+                com.aurora.agent.connectors.ConnectorStore(context.applicationContext),
+            ).also { connectorsRef = it }
+        }
 
     fun projects(context: Context): ProjectStore =
         projectsRef ?: synchronized(this) {

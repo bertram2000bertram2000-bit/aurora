@@ -35,7 +35,7 @@ class GeminiProvider(
     override fun stream(history: List<ChatMessage>, systemPrompt: String, tools: List<ToolSpec>, sessionId: String): Flow<ModelEvent> = flow {
         val blobs = LinkedHashMap<String, Blob>()
         val contents = JSONArray()
-        val entries = toEntries(history, modelKeyOf(model), withTools = tools.isNotEmpty())
+        val entries = toEntries(history, modelKeyOf(model), withTools = tools.isNotEmpty(), imageInput = acceptsImages(model))
         var i = 0
         while (i < entries.size) {
             when (val e = entries[i]) {

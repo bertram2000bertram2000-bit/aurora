@@ -18,6 +18,9 @@ enum class ToolKind { READ, WRITE, DESTRUCTIVE, NETWORK, EXEC, STRICT, LOCATION 
 
 enum class Gate { ALLOW, ASK, BLOCK }
 
+/** A tool's own permission decision; [reason] is shown when it blocks. */
+class GateDecision(val gate: Gate, val reason: String? = null)
+
 /** A tool as described to the model. [schema] is a JSON Schema object. */
 data class ToolSpec(val name: String, val description: String, val schema: JSONObject)
 
@@ -28,7 +31,7 @@ object ToolCatalog {
     fun kind(name: String): ToolKind = when (name) {
         "edit_file", "write_file" -> ToolKind.WRITE
         "delete_file", "move_file" -> ToolKind.DESTRUCTIVE
-        "web_fetch" -> ToolKind.NETWORK
+        "web_fetch", "web_search" -> ToolKind.NETWORK
         "run_command" -> ToolKind.EXEC
         "device_write", "device_edit", "device_delete" -> ToolKind.STRICT
         "get_location", "find_places", "show_route" -> ToolKind.LOCATION
@@ -36,7 +39,10 @@ object ToolCatalog {
     }
 
     /** Tools whose calls may run as background jobs. */
-    val BACKGROUNDABLE = setOf("run_command", "search_files", "device_search", "web_fetch", "spawn_agent", "ask_user")
+    val BACKGROUNDABLE = setOf(
+        "run_command", "search_files", "device_search", "web_fetch", "web_search", "spawn_agent", "ask_user",
+        "connector_call", "connector_request",
+    )
 
     /** How long the user gets to answer ask_user unless the agent sets timeout_seconds. */
     const val ASK_DEFAULT_TIMEOUT_SEC = 600
@@ -82,6 +88,12 @@ interface ToolRuntime {
 
     /** Reverts a change made by [execute]. Returns a message for the user. */
     suspend fun undo(undoId: String): String
+
+    /**
+     * A decision that depends on the call's arguments (connectors: which action, which policy).
+     * Null means the usual matrix of [ToolCatalog.kind] and the permission mode decides.
+     */
+    fun gate(call: ModelEvent.ToolCall, mode: PermissionMode): GateDecision? = null
 }
 
 /** Pulls a string value out of the small JSON objects used for mock tool arguments. */
@@ -130,11 +142,12 @@ fun wantsBackground(name: String, args: String): Boolean =
  */
 fun timeoutFor(name: String, args: String, s: Settings, background: Boolean): Int {
     val max = s.maxTimeoutSec
-    if (background && name != "ask_user") return max
+    if (background && name != "ask_user" && name != "connector_install") return max
     val default = when (name) {
         "run_command" -> s.commandTimeoutSec
         "spawn_agent" -> max
-        "ask_user" -> ToolCatalog.ASK_DEFAULT_TIMEOUT_SEC
+        "ask_user", "connector_install" -> ToolCatalog.ASK_DEFAULT_TIMEOUT_SEC
+        "connector_call", "connector_request" -> maxOf(s.toolTimeoutSec, 120)
         "job_output" -> maxOf(s.toolTimeoutSec, 75)
         else -> s.toolTimeoutSec
     }

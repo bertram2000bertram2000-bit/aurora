@@ -10,6 +10,8 @@ import com.aurora.agent.model.ToolResult
 import com.aurora.agent.provider.ApiException
 import com.aurora.agent.provider.Http
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
@@ -46,6 +48,8 @@ class LocationTools(
     private val source: LocationSource,
     private val googleKey: () -> String?,
     private val http: GeoHttp = DefaultGeoHttp,
+    /** Satellite views, photos and Street View for vision models; null in tests. */
+    private val imagery: GeoImagery? = null,
 ) : ToolRuntime {
 
     override val specs: List<ToolSpec> = listOf(
@@ -57,22 +61,63 @@ class LocationTools(
         ),
         ToolSpec(
             "find_places",
-            "Find places near the user's current location (or near given coordinates): toilets, cafes, pharmacies, " +
-                "ATMs, supermarkets, a named shop, anything. Waits for the user's approval. Returns the places sorted by " +
-                "distance, with direction, address and opening hours when known, and shows them on a map in the chat. " +
-                "To guide the user to one, call show_route with its coordinates.",
+            "Find places near the user, near coordinates, or in a named area (near_place: \"Kreuzberg, Berlin\"). Much more than one " +
+                "keyword: run several searches at once (queries), use exact OpenStreetMap filters (osm_tags), keep only places that " +
+                "contain a feature (with_feature: playgrounds with a rope or suspension bridge, parks with a drinking fountain), keep " +
+                "only places whose descriptions or reviews mention keywords, and attach satellite views of the best matches (look) to " +
+                "check them yourself. Results are sorted by distance with direction, address, hours and details, and shown on a map. " +
+                "Needs the user's approval only when it uses their current location.",
             schema(
-                "query" to prop("string", "What to look for, e.g. \"public toilet\", \"coffee\", \"pharmacy open now\", \"IKEA\"."),
-                "osm_tag" to prop(
-                    "string",
-                    "Optional exact OpenStreetMap tag for precise category searches without a Google key, e.g. " +
-                        "\"amenity=toilets\", \"amenity=drinking_water\", \"shop=bakery\", \"amenity=atm\".",
+                "query" to prop("string", "What to look for, e.g. \"public toilet\", \"coffee\", \"IKEA\", \"playground\"."),
+                "queries" to JSONObject().put("type", "array").put("items", JSONObject().put("type", "string"))
+                    .put("description", "Several searches merged into one result, e.g. [\"playground\", \"adventure playground\", \"Spielplatz\"]."),
+                "osm_tags" to JSONObject().put("type", "array").put("items", JSONObject().put("type", "string")).put(
+                    "description",
+                    "Exact OpenStreetMap filters (any of them matches). Conditions joined with &: \"leisure=playground\", " +
+                        "\"amenity=cafe&outdoor_seating=yes\", \"shop~bakery|pastry\" (~ is a regex), \"amenity=toilets&wheelchair=yes\".",
                 ),
+                "with_feature" to prop(
+                    "string",
+                    "Keep only places that have this inside or right next to them, as an OSM filter. Playground equipment is mapped as " +
+                        "playground=* nodes (slide, swing, climbingframe, zipwire, bridge, rope_traverse, sandpit, water…), e.g. " +
+                        "\"playground~bridge|rope\"; other examples: \"amenity=drinking_water\", \"amenity=bench\", \"leisure=picnic_table\".",
+                ),
+                "feature_radius_m" to prop("integer", "How far from the place's area a feature may be. Default 30."),
+                "keywords" to JSONObject().put("type", "array").put("items", JSONObject().put("type", "string")).put(
+                    "description",
+                    "Prefer places whose name, description, tags or (with a Google key and details) reviews mention any of these, " +
+                        "e.g. [\"suspension bridge\", \"Hängebrücke\"]. Matching places come first.",
+                ),
+                "details" to prop("boolean", "Include every OSM tag, or Google's summary, website, weekly hours and review snippets."),
+                "look" to prop("integer", "Attach satellite views of the top N results (0-4, default 0) so you can inspect them."),
                 "radius_m" to prop("integer", "Search radius in meters, 100 to 20000. Default 1500."),
-                "limit" to prop("integer", "Maximum places, 1 to 20. Default 8."),
+                "limit" to prop("integer", "Maximum places, 1 to 25. Default 8."),
+                "near_place" to prop("string", "Search around a named place or address instead of the user's location."),
                 "near_lat" to prop("number", "Search around this latitude instead of the user's location."),
                 "near_lng" to prop("number", "Search around this longitude instead of the user's location."),
-                required = listOf("query"),
+                "osm_tag" to prop("string", "Single OpenStreetMap tag (older form of osm_tags)."),
+                required = emptyList(),
+            ),
+        ),
+        ToolSpec(
+            "look_at_place",
+            "Look at a place with your own eyes (needs a model that reads images): a satellite photo, a street map, photos people " +
+                "took nearby (Wikimedia Commons) and, with a Google Maps key, Street View and the place's own photos. Use it to check " +
+                "what's really there (playground equipment, entrances, parking, terrain, what a building looks like) or to describe " +
+                "a place. Give coordinates (from find_places or get_location) or a place name. Doesn't use the user's location, so no approval.",
+            schema(
+                "lat" to prop("number", "Latitude."),
+                "lng" to prop("number", "Longitude."),
+                "place" to prop("string", "A place or address to look up when you have no coordinates."),
+                "views" to JSONObject().put("type", "array").put("items", JSONObject().put("type", "string")).put(
+                    "description", "Any of satellite, map, photos, street, place_photos. Default: satellite and photos (plus street with a Google key).",
+                ),
+                "zoom" to prop("integer", "Satellite/map zoom 14-19. 19 ≈ 120 m across (equipment, cars), 18 ≈ 240 m, 16 ≈ 1 km. Default 18."),
+                "heading" to prop("integer", "Street View direction in degrees (0 = north). Default: Google's choice."),
+                "place_id" to prop("string", "Google place id from find_places, for place_photos."),
+                "photo_radius_m" to prop("integer", "How far nearby photos may be. Default 150."),
+                "count" to prop("integer", "Max photos per photo view, 1-4. Default 3."),
+                required = emptyList(),
             ),
         ),
         ToolSpec(
@@ -98,7 +143,8 @@ class LocationTools(
         val a = args(call)
         return when (call.name) {
             "get_location" -> "Getting your location"
-            "find_places" -> "Finding \"${a.optString("query")}\" nearby"
+            "find_places" -> "Finding " + searchLabel(a) + (a.optString("near_place").takeIf { it.isNotBlank() }?.let { " near $it" } ?: " nearby")
+            "look_at_place" -> "Looking at " + (a.optString("place").ifBlank { if (a.has("lat")) "${a.optDouble("lat")}, ${a.optDouble("lng")}" else "the place" })
             "show_route" -> "Route to " + (a.optString("to_name").ifBlank { "destination" })
             else -> "Running ${call.name}"
         }
@@ -111,7 +157,7 @@ class LocationTools(
             "get_location" -> listOf(DiffLine(DiffLine.Kind.GAP, "Shares your current location with the model"))
             "find_places" -> listOf(
                 DiffLine(DiffLine.Kind.GAP, "Uses your current location to search $service"),
-                DiffLine(DiffLine.Kind.ADD, a.optString("query")),
+                DiffLine(DiffLine.Kind.ADD, searchLabel(a)),
             )
             "show_route" -> listOf(
                 DiffLine(DiffLine.Kind.GAP, "Uses your current location to plan a ${modeOf(a)} route with $service"),
@@ -127,6 +173,7 @@ class LocationTools(
             when (call.name) {
                 "get_location" -> location()
                 "find_places" -> places(a)
+                "look_at_place" -> look(a)
                 "show_route" -> route(a)
                 else -> throw ToolError("Unknown tool \"${call.name}\".")
             }
@@ -142,6 +189,32 @@ class LocationTools(
     }
 
     override suspend fun undo(undoId: String): String = throw ToolError("Nothing to undo.")
+
+    /**
+     * Calls that don't touch the user's position (a search around given coordinates or a named
+     * place, a route from given coordinates, looking at a place) run without asking.
+     */
+    override fun gate(call: ModelEvent.ToolCall, mode: com.aurora.agent.model.PermissionMode): GateDecision? {
+        val a = args(call)
+        val elsewhere = when (call.name) {
+            "find_places" -> (a.has("near_lat") && a.has("near_lng")) || a.optString("near_place").isNotBlank()
+            "show_route" -> a.has("from_lat") && a.has("from_lng")
+            "look_at_place" -> true
+            else -> false
+        }
+        return if (elsewhere) GateDecision(Gate.ALLOW) else null
+    }
+
+    private fun searchLabel(a: JSONObject): String {
+        val qs = (listOf(a.optString("query")) + strings(a.optJSONArray("queries"))).filter { it.isNotBlank() }.distinct()
+        val tags = (strings(a.optJSONArray("osm_tags")) + listOf(a.optString("osm_tag"))).filter { it.isNotBlank() }
+        val base = qs.joinToString(" / ").ifBlank { tags.joinToString(" / ").ifBlank { "places" } }
+        val feature = a.optString("with_feature").takeIf { it.isNotBlank() }?.let { " with $it" }.orEmpty()
+        return "\"" + base.take(60) + "\"" + feature
+    }
+
+    private fun strings(arr: JSONArray?): List<String> =
+        if (arr == null) emptyList() else (0 until arr.length()).map { arr.optString(it).trim() }.filter { it.isNotEmpty() }
 
     // ---------------------------------------------------------------- tools
 
@@ -160,43 +233,395 @@ class LocationTools(
         )
     }
 
+    /** A search hit with everything worth telling the model. */
+    private class Found(
+        val place: MapPlace,
+        /** Lower-case text keywords are matched against. */
+        val haystack: String,
+        val extra: List<String> = emptyList(),
+        val features: List<String> = emptyList(),
+        val key: String,
+    )
+
     private suspend fun places(a: JSONObject): ToolResult {
-        val query = a.optString("query").trim()
-        if (query.isEmpty()) throw ToolError("query is empty.")
+        val queries = (strings(a.optJSONArray("queries")) + listOf(a.optString("query").trim())).filter { it.isNotEmpty() }.distinct()
+        val tags = (strings(a.optJSONArray("osm_tags")) + listOf(a.optString("osm_tag").trim())).filter { it.isNotEmpty() }.distinct()
+        val feature = a.optString("with_feature").trim().ifBlank { null }
+        val keywords = strings(a.optJSONArray("keywords")).map { it.lowercase(Locale.ROOT) }
+        if (queries.isEmpty() && tags.isEmpty()) throw ToolError("Give a query, queries or osm_tags.")
         val radius = a.optInt("radius_m", 1500).coerceIn(100, 20_000)
-        val limit = a.optInt("limit", 8).coerceIn(1, 20)
-        val center: GeoPoint
+        val limit = a.optInt("limit", 8).coerceIn(1, 25)
+        val details = a.optBoolean("details", false)
+        val featureRadius = a.optInt("feature_radius_m", 30).coerceIn(0, 300)
+
         var fix: GeoFix? = null
-        if (a.has("near_lat") && a.has("near_lng")) {
-            center = GeoPoint(a.getDouble("near_lat"), a.getDouble("near_lng"))
-        } else {
-            fix = source.current()
-            center = fix.point
-        }
-        val key = googleKey()
-        val found = if (!key.isNullOrBlank()) googlePlaces(key, query, center, radius, limit) else osmPlaces(query, a.optString("osm_tag").trim(), center, radius, limit)
-        val sorted = found.sortedBy { Geo.distanceM(center, it.point) }.take(limit)
-        val origin = if (fix != null) "you" else "${center.pair()}"
-        val out = if (sorted.isEmpty()) {
-            "Nothing found for \"$query\" within ${Geo.formatDistance(radius.toDouble())} of $origin. Try a larger radius_m or other words."
-        } else {
-            buildString {
-                append("Places for \"").append(query).append("\" near ").append(origin).append(", nearest first:\n")
-                sorted.forEachIndexed { i, p ->
-                    val d = Geo.distanceM(center, p.point)
-                    append(i + 1).append(". ").append(p.name).append(" — ").append(Geo.formatDistance(d)).append(' ')
-                        .append(Geo.bearing(center, p.point)).append(" · ").append(p.point.pair())
-                    p.detail?.let { append(" · ").append(it) }
-                    append('\n')
-                }
-                append("Use show_route with a place's coordinates to guide the user there.")
+        var centerName: String? = null
+        val center: GeoPoint = when {
+            a.has("near_lat") && a.has("near_lng") -> GeoPoint(a.getDouble("near_lat"), a.getDouble("near_lng"))
+            a.optString("near_place").isNotBlank() -> {
+                val g = geocode(a.optString("near_place")) ?: throw ToolError("Couldn't find \"${a.optString("near_place")}\".")
+                centerName = g.first
+                g.second
+            }
+            else -> {
+                fix = source.current()
+                fix.point
             }
         }
+        if (!valid(center)) throw ToolError("Those coordinates aren't valid.")
+
+        val key = googleKey()
+        val found = ArrayList<Found>()
+        val notes = ArrayList<String>()
+        coroutineScope {
+            val jobs = ArrayList<kotlinx.coroutines.Deferred<List<Found>>>()
+            val useGoogle = !key.isNullOrBlank() && queries.isNotEmpty()
+            if (useGoogle) queries.forEach { q -> jobs += async { googleFound(key!!, q, center, radius, limit, details) } }
+            // OpenStreetMap answers structured questions (tags, features inside places) that text search can't.
+            val osmTags = tags.ifEmpty { if (useGoogle && feature == null) emptyList() else queries.mapNotNull { Geo.tagFor(it) }.distinct() }
+            if (osmTags.isNotEmpty()) jobs += async { overpassFound(osmTags, feature, featureRadius, center, radius, details) }
+            if (!useGoogle) {
+                val untagged = if (tags.isEmpty()) queries.filter { Geo.tagFor(it) == null } else emptyList()
+                untagged.forEach { q -> jobs += async { nominatimFound(q, center, radius, limit) } }
+            }
+            jobs.forEach { j ->
+                try {
+                    found += j.await()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    notes += "One search failed: ${e.message?.take(120)}"
+                }
+            }
+        }
+        if (feature != null && found.isNotEmpty() && found.none { it.features.isNotEmpty() } && !key.isNullOrBlank()) {
+            notes += "Google results can't be checked for \"$feature\"; only OpenStreetMap ones are filtered."
+        }
+
+        // Merge duplicates (the same place from two searches), keyword matches first, then nearest.
+        val merged = LinkedHashMap<String, Found>()
+        found.forEach { f ->
+            val near = merged.values.firstOrNull { o -> o.key == f.key || (o.place.name.equals(f.place.name, true) && Geo.distanceM(o.place.point, f.place.point) < 60) }
+            if (near == null) merged[f.key] = f
+        }
+        fun hits(f: Found) = keywords.count { f.haystack.contains(it) }
+        var list = merged.values.sortedWith(compareBy<Found>({ -hits(it) }, { Geo.distanceM(center, it.place.point) }))
+        if (keywords.isNotEmpty() && list.isNotEmpty() && list.none { hits(it) > 0 }) {
+            notes += "None of the results mention " + keywords.joinToString(" / ") + "; look_at_place can check candidates visually."
+        }
+        list = list.take(limit)
+
+        val origin = when {
+            fix != null -> "you"
+            centerName != null -> centerName!!
+            else -> center.pair()
+        }
+        val label = searchLabel(a)
+        val sb = StringBuilder()
+        if (list.isEmpty()) {
+            sb.append("Nothing found for ").append(label).append(" within ").append(Geo.formatDistance(radius.toDouble())).append(" of ").append(origin)
+                .append(". Try a larger radius_m, other words, other osm_tags, or a looser with_feature.")
+        } else {
+            sb.append("Places for ").append(label).append(" near ").append(origin).append(":\n")
+            list.forEachIndexed { i, f ->
+                val p = f.place
+                val d = Geo.distanceM(center, p.point)
+                sb.append(i + 1).append(". ").append(p.name).append(" — ").append(Geo.formatDistance(d)).append(' ')
+                    .append(Geo.bearing(center, p.point)).append(" · ").append(p.point.pair())
+                p.detail?.let { sb.append(" · ").append(it) }
+                p.placeId?.let { sb.append(" · place_id ").append(it) }
+                if (f.features.isNotEmpty()) sb.append("\n   has: ").append(f.features.distinct().take(12).joinToString(", "))
+                if (keywords.isNotEmpty() && hits(f) > 0) sb.append("\n   mentions: ").append(keywords.filter { f.haystack.contains(it) }.joinToString(", "))
+                f.extra.forEach { sb.append("\n   ").append(it) }
+                sb.append('\n')
+            }
+            sb.append("Use show_route with a place's coordinates to guide the user there, or look_at_place to see it.")
+        }
+        notes.forEach { sb.append("\n(").append(it).append(')') }
+
+        // Pictures of the best matches, so the model can check them itself.
+        val shots = ArrayList<GeoImagery.Shot>()
+        val look = a.optInt("look", 0).coerceIn(0, 4)
+        val img = imagery
+        if (look > 0 && img != null && list.isNotEmpty()) {
+            coroutineScope {
+                list.take(look).mapIndexed { i, f ->
+                    async { runCatching { img.tiles(f.place.point, 19, GeoImagery.Layer.SATELLITE, listOf(f.place.point), "Result ${i + 1} (${f.place.name})") }.getOrNull() }
+                }.forEach { d -> d.await()?.let { shots += it } }
+            }
+            if (shots.isNotEmpty()) {
+                sb.append("\n\nAttached images:\n")
+                shots.forEachIndexed { i, s -> sb.append(i + 1).append(". ").append(s.caption).append('\n') }
+            }
+        }
+
+        val sorted = list.map { it.place }
         return ToolResult(
-            output = out.trim(),
-            summary = if (sorted.isEmpty()) "No \"$query\" nearby" else "${sorted.size} × \"$query\" nearby · nearest ${Geo.formatDistance(Geo.distanceM(center, sorted[0].point))}",
-            map = GeoMap(me = fix?.point ?: center, accuracyM = fix?.accuracyM?.roundToInt(), places = sorted, query = query, source = if (key.isNullOrBlank()) "osm" else "google").toJson(),
+            output = sb.toString().trim(),
+            summary = if (sorted.isEmpty()) "Nothing found for $label" else "${sorted.size} places · nearest ${Geo.formatDistance(Geo.distanceM(center, sorted.minByOrNull { Geo.distanceM(center, it.point) }!!.point))}",
+            map = GeoMap(
+                me = fix?.point ?: center, accuracyM = fix?.accuracyM?.roundToInt(), places = sorted,
+                query = queries.firstOrNull() ?: label, source = if (key.isNullOrBlank()) "osm" else "google",
+            ).toJson(),
+            images = shots.map { it.attachment },
         )
+    }
+
+    private suspend fun look(a: JSONObject): ToolResult {
+        val img = imagery ?: throw ToolError("Images aren't available in this build.")
+        val point: GeoPoint
+        var name = a.optString("place").trim()
+        if (a.has("lat") && a.has("lng")) {
+            point = GeoPoint(a.getDouble("lat"), a.getDouble("lng"))
+        } else if (name.isNotEmpty()) {
+            val g = geocode(name) ?: throw ToolError("Couldn't find \"$name\".")
+            name = g.first
+            point = g.second
+        } else {
+            throw ToolError("Give lat and lng, or place.")
+        }
+        if (!valid(point)) throw ToolError("Those coordinates aren't valid.")
+        val key = googleKey()
+        val views = strings(a.optJSONArray("views")).map { it.lowercase(Locale.ROOT) }.ifEmpty {
+            listOfNotNull("satellite", "photos", if (!key.isNullOrBlank()) "street" else null)
+        }
+        val zoom = a.optInt("zoom", 18).coerceIn(14, 19)
+        val count = a.optInt("count", 3).coerceIn(1, 4)
+        val label = name.ifBlank { point.pair() }
+        val shots = ArrayList<GeoImagery.Shot>()
+        val notes = ArrayList<String>()
+        coroutineScope {
+            val jobs = views.distinct().map { v ->
+                async {
+                    try {
+                        when (v) {
+                            "satellite" -> listOf(img.tiles(point, zoom, GeoImagery.Layer.SATELLITE, emptyList(), label))
+                            "map" -> listOf(img.tiles(point, zoom, GeoImagery.Layer.MAP, emptyList(), label))
+                            "photos" -> img.nearbyPhotos(point, a.optInt("photo_radius_m", 150), count).also {
+                                if (it.isEmpty()) notes += "No public photos were taken within ${a.optInt("photo_radius_m", 150)} m."
+                            }
+                            "street" -> if (key.isNullOrBlank()) {
+                                notes += "Street View needs a Google Maps key (Settings → Location & maps)."
+                                emptyList<GeoImagery.Shot>()
+                            } else {
+                                listOfNotNull(img.streetView(key, point, if (a.has("heading")) a.optInt("heading") else null, label)).also {
+                                    if (it.isEmpty()) notes += "No Street View imagery here."
+                                }
+                            }
+                            "place_photos" -> {
+                                val pid = a.optString("place_id").trim()
+                                if (key.isNullOrBlank() || pid.isEmpty()) {
+                                    notes += "place_photos needs a Google Maps key and a place_id from find_places."
+                                    emptyList<GeoImagery.Shot>()
+                                } else {
+                                    img.placePhotos(key, pid, count)
+                                }
+                            }
+                            else -> {
+                                notes += "Unknown view \"$v\"."
+                                emptyList<GeoImagery.Shot>()
+                            }
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        notes += "$v failed: ${e.message?.take(100)}"
+                        emptyList<GeoImagery.Shot>()
+                    }
+                }
+            }
+            jobs.forEach { shots += it.await() }
+        }
+        val sb = StringBuilder("Views of ").append(label).append(" (").append(point.pair()).append("):\n")
+        if (shots.isEmpty()) sb.append("No images could be made.\n")
+        shots.forEachIndexed { i, s -> sb.append(i + 1).append(". ").append(s.caption).append('\n') }
+        notes.forEach { sb.append('(').append(it).append(")\n") }
+        sb.append("The images follow this result. If you can't see images, say so instead of guessing what they show.")
+        return ToolResult(
+            output = sb.toString().trim(),
+            isError = shots.isEmpty(),
+            summary = "${shots.size} views of ${label.take(40)}",
+            map = GeoMap(places = listOf(MapPlace(label, point)), query = label).toJson(),
+            images = shots.map { it.attachment },
+        )
+    }
+
+    /** A named place or address to coordinates (Nominatim). */
+    private suspend fun geocode(q: String): Pair<String, GeoPoint>? {
+        val arr = http.get("https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&q=" + enc(q), langHeader()).optJSONArray("data") ?: return null
+        val o = arr.optJSONObject(0) ?: return null
+        val lat = o.optString("lat").toDoubleOrNull() ?: return null
+        val lng = o.optString("lon").toDoubleOrNull() ?: return null
+        return o.optString("display_name").split(", ").take(3).joinToString(", ").ifBlank { q } to GeoPoint(lat, lng)
+    }
+
+    private suspend fun nominatimFound(q: String, center: GeoPoint, radius: Int, limit: Int): List<Found> =
+        osmPlaces(q, "", center, radius, limit).map { p ->
+            Found(p, (p.name + " " + p.detail.orEmpty()).lowercase(Locale.ROOT), key = "n:" + p.point.pair())
+        }
+
+    private suspend fun googleFound(key: String, q: String, c: GeoPoint, radius: Int, limit: Int, details: Boolean): List<Found> {
+        val body = JSONObject()
+            .put("textQuery", q)
+            .put("maxResultCount", limit.coerceIn(1, 20))
+            .put(
+                "locationBias",
+                JSONObject().put("circle", JSONObject().put("center", JSONObject().put("latitude", c.lat).put("longitude", c.lng)).put("radius", radius.toDouble().coerceAtMost(50_000.0))),
+            )
+        val fields = "places.id,places.displayName,places.formattedAddress,places.location,places.rating,places.userRatingCount," +
+            "places.currentOpeningHours.openNow,places.types,places.primaryTypeDisplayName" +
+            if (details) ",places.editorialSummary,places.reviews,places.websiteUri,places.regularOpeningHours.weekdayDescriptions,places.nationalPhoneNumber" else ""
+        val o = http.post("https://places.googleapis.com/v1/places:searchText", mapOf("X-Goog-Api-Key" to key, "X-Goog-FieldMask" to fields), body)
+        val base = parseGooglePlaces(o)
+        val arr = o.optJSONArray("places") ?: JSONArray()
+        return base.mapIndexed { i, p ->
+            val raw = arr.optJSONObject(i) ?: JSONObject()
+            val extra = ArrayList<String>()
+            raw.optJSONObject("primaryTypeDisplayName")?.optString("text")?.takeIf { it.isNotBlank() }?.let { extra += "type: $it" }
+            raw.optJSONObject("editorialSummary")?.optString("text")?.takeIf { it.isNotBlank() }?.let { extra += "about: $it" }
+            raw.optString("websiteUri").takeIf { it.isNotBlank() }?.let { extra += "web: $it" }
+            raw.optString("nationalPhoneNumber").takeIf { it.isNotBlank() }?.let { extra += "phone: $it" }
+            raw.optJSONObject("regularOpeningHours")?.optJSONArray("weekdayDescriptions")?.let { w ->
+                extra += "hours: " + (0 until w.length()).joinToString("; ") { w.optString(it) }
+            }
+            val reviews = raw.optJSONArray("reviews")
+            val reviewText = StringBuilder()
+            if (reviews != null) {
+                for (j in 0 until minOf(reviews.length(), 5)) {
+                    val t = reviews.optJSONObject(j)?.optJSONObject("text")?.optString("text").orEmpty()
+                    if (t.isNotBlank()) {
+                        reviewText.append(t).append(' ')
+                        if (j < 3) extra += "review: \"" + t.replace('\n', ' ').take(220) + "\""
+                    }
+                }
+            }
+            val types = raw.optJSONArray("types")?.let { t -> (0 until t.length()).joinToString(" ") { t.optString(it) } }.orEmpty()
+            Found(
+                p,
+                listOf(p.name, p.detail.orEmpty(), types, extra.joinToString(" "), reviewText.toString()).joinToString(" ").lowercase(Locale.ROOT),
+                extra,
+                key = "g:" + (p.placeId ?: p.point.pair()),
+            )
+        }
+    }
+
+    /**
+     * One Overpass query for every filter, plus (with [feature]) the features to look for, matched
+     * to the places whose area contains them or lies within [featureRadius] meters.
+     */
+    private suspend fun overpassFound(specs: List<String>, feature: String?, featureRadius: Int, c: GeoPoint, radius: Int, details: Boolean): List<Found> {
+        val mains = specs.map { parseSpec(it) }
+        val feat = feature?.let { parseSpec(it) }
+        val around = "(around:$radius,${c.lat},${c.lng})"
+        val q = buildString {
+            append("[out:json][timeout:30];(")
+            mains.forEach { m -> append("nwr").append(overpassFilter(m)).append(around).append(';') }
+            append(")->.main;.main out center bb tags 200;")
+            if (feat != null) {
+                append("nwr").append(overpassFilter(feat)).append("(around:${radius + 300},${c.lat},${c.lng})->.f;.f out center tags 500;")
+            }
+        }
+        var json: JSONObject? = null
+        var last: Exception? = null
+        for (endpoint in OVERPASS) {
+            try {
+                json = http.get("$endpoint?data=" + enc(q))
+                break
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                last = e
+            }
+        }
+        val els = (json ?: throw (last ?: ToolError("The OpenStreetMap search failed."))).optJSONArray("elements") ?: JSONArray()
+
+        class El(val id: String, val lat: Double, val lng: Double, val tags: JSONObject, val bounds: DoubleArray?)
+        val all = LinkedHashMap<String, El>()
+        for (i in 0 until els.length()) {
+            val e = els.optJSONObject(i) ?: continue
+            val lat = if (e.has("lat")) e.optDouble("lat") else e.optJSONObject("center")?.optDouble("lat") ?: continue
+            val lng = if (e.has("lon")) e.optDouble("lon") else e.optJSONObject("center")?.optDouble("lon") ?: continue
+            val b = e.optJSONObject("bounds")?.let { doubleArrayOf(it.optDouble("minlat"), it.optDouble("minlon"), it.optDouble("maxlat"), it.optDouble("maxlon")) }
+            val id = e.optString("type") + e.optLong("id")
+            val prev = all[id]
+            all[id] = El(id, lat, lng, e.optJSONObject("tags") ?: JSONObject(), b ?: prev?.bounds)
+        }
+        val places = all.values.filter { el -> mains.any { matches(it, el.tags) } }
+        val features = if (feat != null) all.values.filter { matches(feat, it.tags) } else emptyList()
+        val primaryTag = specs.first()
+        return places.mapNotNull { el ->
+            val access = el.tags.optString("access")
+            if (access == "private" || access == "no") return@mapNotNull null
+            val has = if (feat == null) emptyList() else features.filter { f ->
+                f.id != el.id && (inside(f.lat, f.lng, el.bounds, featureRadius) || Geo.distanceM(GeoPoint(el.lat, el.lng), GeoPoint(f.lat, f.lng)) <= featureRadius.coerceAtLeast(15))
+            }.map { f -> describeFeature(f.tags) }
+            if (feat != null && has.isEmpty()) return@mapNotNull null
+            val base = parseOverpass(JSONObject().put("elements", JSONArray().put(JSONObject().put("lat", el.lat).put("lon", el.lng).put("tags", el.tags))), primaryTag).firstOrNull()
+                ?: return@mapNotNull null
+            val name = el.tags.optString("name").ifBlank { labelFor(el.tags, primaryTag) }
+            val extra = ArrayList<String>()
+            el.tags.optString("description").takeIf { it.isNotBlank() }?.let { extra += "description: ${it.take(200)}" }
+            if (details) {
+                val t = el.tags.keys().asSequence().filter { it != "name" }.joinToString("; ") { k -> "$k=${el.tags.optString(k)}" }
+                if (t.isNotBlank()) extra += "tags: ${t.take(600)}"
+            }
+            val hay = (el.tags.keys().asSequence().joinToString(" ") { k -> "$k ${el.tags.optString(k)}" } + " " + has.joinToString(" ")).lowercase(Locale.ROOT)
+            Found(base.copy(name = name), hay, extra, has, key = "o:" + el.id)
+        }
+    }
+
+    private fun inside(lat: Double, lng: Double, b: DoubleArray?, padM: Int): Boolean {
+        if (b == null) return false
+        val dLat = padM / 111_320.0
+        val dLng = padM / (111_320.0 * cos(Math.toRadians(lat)).coerceAtLeast(0.01))
+        return lat >= b[0] - dLat && lat <= b[2] + dLat && lng >= b[1] - dLng && lng <= b[3] + dLng
+    }
+
+    private fun describeFeature(t: JSONObject): String {
+        val main = listOf("playground", "amenity", "leisure", "tourism", "sport", "man_made", "shop", "natural")
+            .firstOrNull { t.has(it) }?.let { k -> t.optString(k).replace('_', ' ') }
+        val name = t.optString("name").ifBlank { null }
+        return listOfNotNull(name, main).joinToString(" · ").ifBlank { "feature" }
+    }
+
+    private fun labelFor(tags: JSONObject, spec: String): String {
+        val k = parseSpec(spec).firstOrNull()?.first
+        val v = k?.let { tags.optString(it) }?.takeIf { it.isNotBlank() }
+        return (v ?: spec.substringAfter('=').substringBefore('&')).replace('_', ' ').replaceFirstChar { it.titlecase(Locale.ROOT) }
+    }
+
+    /** "a=b&c~d|e&f!=g&h" -> conditions (key, op, value). */
+    private fun parseSpec(spec: String): List<Triple<String, String, String>> = spec.split('&').mapNotNull { part ->
+        val p = part.trim().replace("\"", "")
+        when {
+            p.isEmpty() -> null
+            p.contains("!=") -> Triple(p.substringBefore("!=").trim(), "!=", p.substringAfter("!=").trim())
+            p.contains("!~") -> Triple(p.substringBefore("!~").trim(), "!~", p.substringAfter("!~").trim())
+            p.contains('~') -> Triple(p.substringBefore('~').trim(), "~", p.substringAfter('~').trim())
+            p.contains('=') -> Triple(p.substringBefore('=').trim(), "=", p.substringAfter('=').trim())
+            else -> Triple(p, "has", "")
+        }
+    }
+
+    private fun overpassFilter(c: List<Triple<String, String, String>>): String = c.joinToString("") { (k, op, v) ->
+        when (op) {
+            "=" -> "[\"$k\"=\"$v\"]"
+            "!=" -> "[\"$k\"!=\"$v\"]"
+            "~" -> "[\"$k\"~\"$v\",i]"
+            "!~" -> "[\"$k\"!~\"$v\",i]"
+            else -> "[\"$k\"]"
+        }
+    }
+
+    private fun matches(c: List<Triple<String, String, String>>, t: JSONObject): Boolean = c.all { (k, op, v) ->
+        val value = if (t.has(k)) t.optString(k) else null
+        when (op) {
+            "=" -> value == v
+            "!=" -> value != v
+            "~" -> value != null && runCatching { Regex(v, RegexOption.IGNORE_CASE).containsMatchIn(value) }.getOrDefault(false)
+            "!~" -> value == null || !runCatching { Regex(v, RegexOption.IGNORE_CASE).containsMatchIn(value) }.getOrDefault(false)
+            else -> value != null
+        }
     }
 
     private suspend fun route(a: JSONObject): ToolResult {

@@ -36,6 +36,8 @@ import com.aurora.agent.tools.ArtifactTools
 import com.aurora.agent.tools.AskOutcome
 import com.aurora.agent.tools.AskTools
 import com.aurora.agent.tools.CompositeTools
+import com.aurora.agent.tools.ConnectorTools
+import com.aurora.agent.tools.WebTools
 import com.aurora.agent.tools.BgJob
 import com.aurora.agent.tools.Gate
 import com.aurora.agent.tools.JobRegistry
@@ -501,6 +503,9 @@ class ChatSession internal constructor(
         parts += mgr.locationTools()
         parts += ArtifactTools(mgr.artifacts, id)
         parts += AskTools(mgr, id) { mgr.settings() }
+        // Workspace chats already have web_fetch; others get it here, and every chat gets web_search.
+        parts += WebTools(mgr.connectorHub, includeFetch = workspace() == null)
+        parts += ConnectorTools(mgr.connectorHub) { mgr.settings() }
         return CompositeTools(parts)
     }
 
@@ -543,7 +548,9 @@ class ChatSession internal constructor(
             head.append("\n\n# Project instructions (").append(p.name).append(")\n").append(p.instructions.trim())
         }
         if (tools.specs.isEmpty()) return head.toString()
-        if (ws == null) return head.append("\n\n").append(Prompts.toolRules(hasWorkspace = false)).toString()
+        val hasConnectors = tools.specs.any { it.name == "connector_list" }
+        val connectors = if (hasConnectors) "\n\n" + Prompts.connectorRules(connectorSummary()) else ""
+        if (ws == null) return head.append("\n\n").append(Prompts.toolRules(hasWorkspace = false)).append(connectors).toString()
         val agents: String? = withContext(Dispatchers.IO) {
             runCatching {
                 val fs = WorkspaceFs(mgr.app, ws)
@@ -555,12 +562,31 @@ class ChatSession internal constructor(
         val sb = head
         sb.append("\n\n").append(Prompts.workspaceRules(ws.name, isSubagent, canSpawn))
         sb.append("\n\n").append(Prompts.toolRules(hasWorkspace = true))
+        sb.append(connectors)
         if (!agents.isNullOrBlank()) {
             sb.append("\n\n# Project instructions (AGENTS.md)\n")
             sb.append("The user keeps these instructions in the workspace root. Follow them.\n\n")
             sb.append(agents.trim())
         }
         return sb.toString()
+    }
+
+    /**
+     * One line per installed connector, for the system prompt. It only changes when the user adds,
+     * removes or sets up a connector, so the prompt stays cacheable between those changes.
+     */
+    private fun connectorSummary(): String {
+        val hub = mgr.connectorHub
+        val st = hub.store.state.value
+        val lines = st.installed.filter { it.enabled }.map { i ->
+            val d = hub.store.def(i)
+            val ready = if (hub.store.isReady(i)) "ready" else "needs setup"
+            "- ${i.id}: ${i.label} (${if (d?.isMcp == true) "MCP" else "REST"}, $ready)" + (d?.tagline?.let { " — $it" } ?: "")
+        }
+        val head = if (lines.isEmpty()) "No connectors are installed." else "Installed connectors:\n" + lines.joinToString("\n")
+        val discovery = if (st.agentCanInstall) "Connector discovery is on: you may suggest and install connectors (the user approves each install)."
+        else "Connector discovery is off: don't install connectors; the user adds them in Connectors."
+        return head + "\n" + discovery
     }
 
     /** Returns true when the run ended by itself without an error. */
@@ -809,15 +835,22 @@ class ChatSession internal constructor(
             return
         }
         val mode = currentMode()
-        when (gateFor(ToolCatalog.kind(call.name), mode)) {
+        val own = tools.gate(call, mode)
+        when (own?.gate ?: gateFor(ToolCatalog.kind(call.name), mode)) {
             Gate.BLOCK -> {
+                val ownReason = own?.reason
+                val why = ownReason ?: "Blocked by ${mode.label} mode"
                 finishTool(
                     call.id, ToolStatus.DENIED,
-                    summary = "Blocked by ${mode.label} mode",
-                    output = "This action is not allowed in ${mode.label} mode. The user can change the mode if they want it.",
+                    summary = why,
+                    output = if (ownReason != null) {
+                        "This action is blocked: $ownReason. Don't retry it or work around it; tell the user if it matters."
+                    } else {
+                        "This action is not allowed in ${mode.label} mode. The user can change the mode if they want it."
+                    },
                     diff = emptyList(), startedAt = started, undoId = null,
                 )
-                if (ws != null) logAudit(ws, call.name, call.args, "BLOCKED", "Blocked by ${mode.label} mode")
+                if (ws != null) logAudit(ws, call.name, call.args, "BLOCKED", why)
                 return
             }
             Gate.ASK -> {
@@ -857,7 +890,8 @@ class ChatSession internal constructor(
         // Termux enforces the command's own limit and still reports its output, so give it a head start.
         val graceMs = when (call.name) {
             "run_command" -> COMMAND_GRACE_MS
-            "ask_user" -> 5_000L // ask_user ends itself at its limit with a friendlier message
+            // These end themselves at their limit with a friendlier message.
+            "ask_user", "connector_install" -> 5_000L
             else -> 0L
         }
         val work: Deferred<ToolResult> = workScope.async { tools.execute(call) }
@@ -894,6 +928,7 @@ class ChatSession internal constructor(
                 )
                 outcome.artifactRef?.let { ref -> updateTool(call.id) { it.copy(artifactRef = ref) } }
                 outcome.map?.let { m -> updateTool(call.id) { it.copy(map = m) } }
+                if (outcome.images.isNotEmpty()) updateTool(call.id) { it.copy(images = outcome.images) }
                 if (ws != null) logAudit(ws, call.name, call.args, if (outcome.isError) "ERROR" else "DONE", outcome.summary)
                 if (outcome.isError) {
                     DebugLog.warn(

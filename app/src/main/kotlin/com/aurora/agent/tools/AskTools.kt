@@ -110,4 +110,7 @@ class CompositeTools(private val parts: List<ToolRuntime>) : ToolRuntime {
         val owner = if (undoId.startsWith(DeviceTools.UNDO_PREFIX)) parts.firstOrNull { it is DeviceTools } else null
         return (owner ?: parts.first()).undo(undoId)
     }
+
+    override fun gate(call: ModelEvent.ToolCall, mode: com.aurora.agent.model.PermissionMode): GateDecision? =
+        owner(call.name)?.gate(call, mode)
 }

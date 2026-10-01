@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -38,8 +39,10 @@ import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -252,6 +255,29 @@ fun ToolCard(
             }
         }
 
+        // What the model was shown (satellite views, photos): the user sees the same pictures.
+        if (block.images.isNotEmpty()) {
+            ToolImages(block.images, Modifier.padding(start = 12.dp, end = 12.dp, bottom = 10.dp))
+        }
+
+        // An install waiting for credentials or a sign-in: one tap to the connector's setup page.
+        if (block.name == "connector_install" && block.status == ToolStatus.RUNNING) {
+            val context = LocalContext.current
+            val hub = remember { com.aurora.agent.data.AppGraph.connectors(context) }
+            val pending by hub.store.pendingSetups.collectAsStateWithLifecycle()
+            val target = pending[block.id]
+            if (target != null) {
+                val label = hub.store.get(target)?.label ?: "connector"
+                Row(
+                    Modifier.fillMaxWidth().padding(start = 52.dp, end = 12.dp, bottom = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    MiniAction("Set up $label", Aurora.Amber) { com.aurora.agent.connectors.ConnectorNav.open.value = target }
+                }
+            }
+        }
+
         // Reading outside the workspace needs Android's All files access: offer it right here.
         if (block.status == ToolStatus.ERROR && block.output.contains("All files access")) {
             val context = LocalContext.current
@@ -300,12 +326,25 @@ fun ToolCard(
                     )
                 }
 
-                if (awaiting) {
+                // Only real permission prompts get Approve/Deny. An open question (ask_user) is answered
+                // with its own form; approving or denying it did nothing, since nothing waits for a decision.
+                if (block.status == ToolStatus.AWAITING_APPROVAL && !asking) {
                     Row(
                         Modifier.fillMaxWidth().padding(top = 4.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
                     ) {
                         PillButton("Deny", { onDecision(block.id, false) }, filled = false)
+                        // Connector actions can be allowed for good, like "Always allow" in other assistants.
+                        if (block.name == "connector_call" || block.name == "connector_request") {
+                            val context = LocalContext.current
+                            PillButton("Always allow", {
+                                val hub = com.aurora.agent.data.AppGraph.connectors(context)
+                                com.aurora.agent.tools.ConnectorTools.targetOf(hub, block.name, block.args)?.let { (inst, action, _) ->
+                                    hub.store.update(inst.id) { it.copy(toolPolicies = it.toolPolicies + (action to com.aurora.agent.connectors.Policy.ALLOW)) }
+                                }
+                                onDecision(block.id, true)
+                            }, filled = false, color = Aurora.Cyan)
+                        }
                         PillButton("Approve", { onDecision(block.id, true) })
                     }
                 }
@@ -483,6 +522,54 @@ fun openAllFilesAccess(context: android.content.Context) {
                 android.content.Intent(android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
                     .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
             )
+        }
+    }
+}
+
+/** A row of the pictures a tool produced, decoded off the main thread. */
+@Composable
+private fun ToolImages(images: List<com.aurora.agent.model.Attachment>, modifier: Modifier = Modifier) {
+    var big by remember { mutableStateOf<String?>(null) }
+    Row(
+        modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        images.forEach { a ->
+            val bmp by androidx.compose.runtime.produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, a.uri) {
+                value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    runCatching {
+                        val path = android.net.Uri.parse(a.uri).path ?: return@runCatching null
+                        val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = 2 }
+                        android.graphics.BitmapFactory.decodeFile(path, opts)?.asImageBitmap()
+                    }.getOrNull()
+                }
+            }
+            Box(
+                Modifier.size(132.dp).clip(RoundedCornerShape(12.dp)).background(Aurora.CodeBg).clickable { big = a.uri },
+                contentAlignment = Alignment.Center,
+            ) {
+                val b = bmp
+                if (b != null) {
+                    androidx.compose.foundation.Image(b, a.name, contentScale = androidx.compose.ui.layout.ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                } else {
+                    Text("…", color = Aurora.InkFaint)
+                }
+            }
+        }
+    }
+    big?.let { uri ->
+        val full by androidx.compose.runtime.produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, uri) {
+            value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching { android.net.Uri.parse(uri).path?.let { android.graphics.BitmapFactory.decodeFile(it)?.asImageBitmap() } }.getOrNull()
+            }
+        }
+        androidx.compose.ui.window.Dialog(onDismissRequest = { big = null }) {
+            Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Color.Black).clickable { big = null }, contentAlignment = Alignment.Center) {
+                val f = full
+                if (f != null) {
+                    androidx.compose.foundation.Image(f, null, contentScale = androidx.compose.ui.layout.ContentScale.Fit, modifier = Modifier.fillMaxWidth())
+                }
+            }
         }
     }
 }

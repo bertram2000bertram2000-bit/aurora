@@ -83,6 +83,20 @@ private fun HoldBackdrop() {
     }
 }
 
+/** View tag key for a document waiting for the WebView's first layout. Any id unique in the app works. */
+private val R_PENDING = "aurora.artifact.pending".hashCode() or 0x7f000000
+
+/** Runs after load: a page with no background anywhere gets white, like in a browser; then a resize nudge. */
+private const val DEFAULT_BACKGROUND_JS = """
+(function(){
+  function clear(c){return !c||c==='transparent'||/rgba\(0, 0, 0, 0\)/.test(c);}
+  var h=getComputedStyle(document.documentElement).backgroundColor;
+  var b=document.body?getComputedStyle(document.body).backgroundColor:'';
+  if(clear(h)&&clear(b)){document.documentElement.style.backgroundColor='#fff';}
+  try{window.dispatchEvent(new Event('resize'));}catch(e){}
+})();
+"""
+
 /** What an artifact card loads: the source of one version plus its title and type. */
 private data class Loaded(val meta: ArtifactMeta, val version: Int, val content: String)
 
@@ -123,7 +137,23 @@ fun ArtifactWebView(document: String, chatId: String, artifactId: String, reload
                     v.parent?.requestDisallowInterceptTouchEvent(true)
                     false
                 }
+                // The page is loaded only once the view has a real size (see update), so a page that
+                // sizes its canvas from the window at load time doesn't get 0x0 and stay black.
+                addOnLayoutChangeListener { v, l, t, r, b, _, _, _, _ ->
+                    val wv = v as WebView
+                    val pending = wv.getTag(R_PENDING) as? Pair<*, *>
+                    if (pending != null && r - l > 0 && b - t > 0) {
+                        wv.setTag(R_PENDING, null)
+                        wv.post { wv.loadDataWithBaseURL("https://artifact.aurora/", pending.second as String, "text/html", "utf-8", null) }
+                    }
+                }
                 webViewClient = object : WebViewClient() {
+                    override fun onPageFinished(view: WebView, url: String?) {
+                        // Pages that set no background would show the app's dark view behind them, which
+                        // makes default black text invisible. Give them a browser's white page instead.
+                        view.evaluateJavascript(DEFAULT_BACKGROUND_JS, null)
+                    }
+
                     override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                         val scheme = request.url.scheme.orEmpty()
                         if (request.isForMainFrame && (scheme == "http" || scheme == "https")) {
@@ -146,7 +176,12 @@ fun ArtifactWebView(document: String, chatId: String, artifactId: String, reload
         update = { wv ->
             if (wv.tag != key) {
                 wv.tag = key
-                wv.loadDataWithBaseURL("https://artifact.aurora/", document, "text/html", "utf-8", null)
+                if (wv.width > 0 && wv.height > 0) {
+                    wv.setTag(R_PENDING, null)
+                    wv.loadDataWithBaseURL("https://artifact.aurora/", document, "text/html", "utf-8", null)
+                } else {
+                    wv.setTag(R_PENDING, key to document)
+                }
             }
         },
         onRelease = { wv ->

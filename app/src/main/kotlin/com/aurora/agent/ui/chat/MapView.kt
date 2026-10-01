@@ -245,6 +245,7 @@ html,body,#m{margin:0;height:100%;background:#0b0718}
 .leaflet-container{background:#0b0718;font:11px sans-serif}
 .leaflet-control-attribution{background:rgba(7,4,15,.6)!important;color:#8a7fa8!important;font-size:9px}
 .leaflet-control-attribution a{color:#b9add6!important}
+.osm .leaflet-tile-pane{filter:invert(1) hue-rotate(180deg) brightness(.85) contrast(.9)}
 .me{width:22px;height:22px;position:relative}
 .me span{position:absolute;inset:4px;border-radius:50%;background:#22d3ee;border:2.5px solid #fff;box-shadow:0 0 10px #22d3ee}
 .me:before{content:'';position:absolute;inset:-6px;border-radius:50%;background:rgba(34,211,238,.35);animation:p 1.8s ease-out infinite}
@@ -258,26 +259,55 @@ border:2.5px solid #fff;box-shadow:0 3px 10px rgba(0,0,0,.6)}
 <script>${assets.first}</script>
 <script>
 (function(){
-var d=$data;
-var m=L.map('m',{zoomControl:false,dragging:false,touchZoom:false,scrollWheelZoom:false,doubleClickZoom:false,boxZoom:false,keyboard:false,tap:false});
-L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png',{subdomains:'abcd',maxZoom:20,
- attribution:'&copy; OpenStreetMap &copy; CARTO'}).addTo(m);
-var pts=[];
-if(d.route&&d.route.length>3){var ll=[];for(var i=0;i+1<d.route.length;i+=2)ll.push([d.route[i],d.route[i+1]]);
- L.polyline(ll,{color:'#000',weight:9,opacity:.4}).addTo(m);
- L.polyline(ll,{color:'#ff3d9a',weight:5,opacity:.95,lineCap:'round',lineJoin:'round'}).addTo(m);
- L.polyline(ll,{color:'#ffd1e6',weight:1.5,opacity:.8,dashArray:'2 10'}).addTo(m);
- pts=pts.concat(ll);}
-(d.places||[]).forEach(function(p,i){
- L.marker([p.lat,p.lng],{icon:L.divIcon({className:'',html:'<div class="pin">'+(i+1)+'</div>',iconSize:[24,24],iconAnchor:[12,12]})}).addTo(m);
- pts.push([p.lat,p.lng]);});
-if(d.dest){L.marker([d.dest.lat,d.dest.lng],{icon:L.divIcon({className:'',html:'<div class="dest"><i></i></div>',iconSize:[30,30],iconAnchor:[15,32]})}).addTo(m);
- pts.push([d.dest.lat,d.dest.lng]);}
-if(d.me){var me=[d.me.lat,d.me.lng];
- if(d.acc&&d.acc>15)L.circle(me,{radius:d.acc,color:'#22d3ee',weight:1,opacity:.6,fillColor:'#22d3ee',fillOpacity:.1}).addTo(m);
- L.marker(me,{icon:L.divIcon({className:'',html:'<div class="me"><span></span></div>',iconSize:[22,22],iconAnchor:[11,11]}),zIndexOffset:1000}).addTo(m);
- pts.push(me);}
-if(pts.length>1)m.fitBounds(pts,{padding:[34,34],maxZoom:17});else if(pts.length)m.setView(pts[0],16);else m.setView([0,0],2);
+var d=$data, m=null, pts=[];
+// The WebView gets its page before Compose gives it a size. Leaflet set up on a 0x0 box fits the
+// view to nothing and never recovers, so wait for a real size, and refit whenever it changes.
+function fit(){
+ if(!m)return;
+ m.invalidateSize(false);
+ if(pts.length>1)m.fitBounds(pts,{padding:[34,34],maxZoom:17,animate:false});
+ else if(pts.length)m.setView(pts[0],16,{animate:false});
+ else m.setView([20,0],2,{animate:false});
+}
+function build(){
+ m=L.map('m',{zoomControl:false,dragging:false,touchZoom:false,scrollWheelZoom:false,doubleClickZoom:false,boxZoom:false,keyboard:false,tap:false,fadeAnimation:false});
+ var fails=0, osm=false;
+ var carto=L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png',{subdomains:'abcd',maxZoom:20,
+  attribution:'&copy; OpenStreetMap &copy; CARTO'});
+ // If the dark tiles can't load (blocked or down), fall back to OpenStreetMap's own tiles, darkened.
+ carto.on('tileerror',function(){
+  if(osm||++fails<3)return;
+  osm=true;m.removeLayer(carto);
+  document.getElementById('m').classList.add('osm');
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'&copy; OpenStreetMap'}).addTo(m);
+ });
+ carto.addTo(m);
+ if(d.route&&d.route.length>3){var ll=[];for(var i=0;i+1<d.route.length;i+=2)ll.push([d.route[i],d.route[i+1]]);
+  L.polyline(ll,{color:'#000',weight:9,opacity:.4}).addTo(m);
+  L.polyline(ll,{color:'#ff3d9a',weight:5,opacity:.95,lineCap:'round',lineJoin:'round'}).addTo(m);
+  L.polyline(ll,{color:'#ffd1e6',weight:1.5,opacity:.8,dashArray:'2 10'}).addTo(m);
+  pts=pts.concat(ll);}
+ (d.places||[]).forEach(function(p,i){
+  L.marker([p.lat,p.lng],{icon:L.divIcon({className:'',html:'<div class="pin">'+(i+1)+'</div>',iconSize:[24,24],iconAnchor:[12,12]})}).addTo(m);
+  pts.push([p.lat,p.lng]);});
+ if(d.dest){L.marker([d.dest.lat,d.dest.lng],{icon:L.divIcon({className:'',html:'<div class="dest"><i></i></div>',iconSize:[30,30],iconAnchor:[15,32]})}).addTo(m);
+  pts.push([d.dest.lat,d.dest.lng]);}
+ if(d.me){var me=[d.me.lat,d.me.lng];
+  if(d.acc&&d.acc>15)L.circle(me,{radius:d.acc,color:'#22d3ee',weight:1,opacity:.6,fillColor:'#22d3ee',fillOpacity:.1}).addTo(m);
+  L.marker(me,{icon:L.divIcon({className:'',html:'<div class="me"><span></span></div>',iconSize:[22,22],iconAnchor:[11,11]}),zIndexOffset:1000}).addTo(m);
+  pts.push(me);}
+ fit();
+}
+var el=document.getElementById('m'), last='';
+function check(){
+ var w=el.clientWidth,h=el.clientHeight;
+ if(w<20||h<20){setTimeout(check,60);return;}
+ var k=w+'x'+h;
+ if(!m)build();else if(k!==last)fit();
+ last=k;
+}
+window.addEventListener('resize',function(){setTimeout(check,30);});
+check();
 })();
 </script></body></html>
 """

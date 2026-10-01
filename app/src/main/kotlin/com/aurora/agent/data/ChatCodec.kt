@@ -116,6 +116,13 @@ internal object ChatCodec {
                 b.agentChatId?.let { o.put("agent", it) }
                 b.artifactRef?.let { o.put("art", it) }
                 b.map?.let { o.put("map", it) }
+                if (b.images.isNotEmpty()) {
+                    val imgs = JSONArray()
+                    b.images.forEach { a ->
+                        imgs.put(JSONObject().put("id", a.id).put("uri", a.uri).put("name", a.name).put("mime", a.mime).put("size", a.sizeBytes))
+                    }
+                    o.put("imgs", imgs)
+                }
                 val diff = JSONArray()
                 b.diff.forEach { d -> diff.put(JSONArray().put(d.kind.name).put(d.text)) }
                 o.put("diff", diff)
@@ -169,6 +176,15 @@ internal object ChatCodec {
                     agentChatId = if (o.has("agent")) o.getString("agent") else null,
                     artifactRef = if (o.has("art")) o.getString("art") else null,
                     map = if (o.has("map")) o.getString("map") else null,
+                    images = o.optJSONArray("imgs")?.let { arr ->
+                        (0 until arr.length()).mapNotNull { i ->
+                            val a = arr.optJSONObject(i) ?: return@mapNotNull null
+                            Attachment(
+                                id = a.optString("id"), uri = a.optString("uri"), name = a.optString("name"),
+                                mime = a.optString("mime", "image/jpeg"), sizeBytes = a.optLong("size", 0L), kind = AttachmentKind.IMAGE,
+                            )
+                        }
+                    }.orEmpty(),
                 )
             }
             else -> null

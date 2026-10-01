@@ -70,6 +70,8 @@ data class ToolBlock(
     val artifactRef: String? = null,
     /** A [GeoMap] as JSON, for location tools: shown as a map in the chat. */
     val map: String? = null,
+    /** Pictures the call produced (satellite views, street photos…): shown on the card and given to vision models. */
+    val images: List<Attachment> = emptyList(),
 ) : Block
 
 /** A request that failed: bad key, network error, rejected file. Shown as a red card. */
@@ -171,6 +173,8 @@ data class ToolResult(
     val artifactRef: String? = null,
     /** A [GeoMap] as JSON when the call has something to show on a map. */
     val map: String? = null,
+    /** Pictures for the model to look at (sent as images when the model reads images). */
+    val images: List<Attachment> = emptyList(),
 )
 
 fun modelKeyOf(m: ModelInfo): String = m.providerId + "|" + m.id

@@ -37,7 +37,7 @@ private const val MAX_RESULT_CHARS = 60_000
  * with the user, and every tool call gets exactly one result. When the request carries no tools,
  * earlier tool activity is folded into plain text, because APIs reject tool history without tools.
  */
-fun toEntries(history: List<ChatMessage>, modelKey: String, withTools: Boolean): List<Entry> {
+fun toEntries(history: List<ChatMessage>, modelKey: String, withTools: Boolean, imageInput: Boolean = true): List<Entry> {
     val out = mutableListOf<Entry>()
     for (m in history) {
         if (m.role == Role.USER) {
@@ -74,7 +74,27 @@ fun toEntries(history: List<ChatMessage>, modelKey: String, withTools: Boolean):
         } else {
             out += entry
         }
-        if (toolCalls.isNotEmpty()) out += Entry.ToolResults(toolCalls)
+        if (toolCalls.isNotEmpty()) {
+            out += Entry.ToolResults(toolCalls)
+            // Tool results are text in every API, so pictures a tool produced follow as a user turn
+            // (Anthropic merges it into the same turn as the results). Never changes afterwards, so
+            // the prefix stays cacheable. Models without image input get a note instead.
+            val pictured = toolCalls.filter { it.status == ToolStatus.DONE }
+                .map { b -> b.copy(images = b.images.filter { imageExists(it) }) }
+                .filter { it.images.isNotEmpty() }
+            if (pictured.isNotEmpty()) {
+                val parts = ArrayList<Part>()
+                pictured.forEach { b ->
+                    if (imageInput) {
+                        parts += Part.Text("[Images from ${b.name} (${b.summary}), in order: " + b.images.joinToString { it.name } + "]")
+                        b.images.forEach { parts += Part.File(it) }
+                    } else {
+                        parts += Part.Text("[${b.name} produced ${b.images.size} image(s), but this model can't see images.]")
+                    }
+                }
+                out += Entry.User(parts)
+            }
+        }
     }
     while (out.isNotEmpty() && out.first() !is Entry.User) out.removeAt(0)
     return out
@@ -97,3 +117,14 @@ fun toolResultText(b: ToolBlock): Pair<String, Boolean> {
 
 /** Emit a ToolCallProgress roughly every this many characters of streamed arguments. */
 internal const val PROGRESS_STEP = 1536
+
+/** True when [model] accepts images (unknown capabilities count as yes, as for attachments). */
+fun acceptsImages(model: com.aurora.agent.model.ModelInfo): Boolean =
+    model.inputs?.contains(com.aurora.agent.model.Modality.IMAGE) ?: true
+
+/** A tool image whose file was deleted is left out rather than failing the whole request. */
+private fun imageExists(a: Attachment): Boolean {
+    if (!a.uri.startsWith("file:")) return true
+    val path = android.net.Uri.parse(a.uri).path ?: return false
+    return java.io.File(path).exists()
+}
