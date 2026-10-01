@@ -119,9 +119,10 @@ class AnthropicProvider(
             if (u.has("output_tokens")) outputTokens = u.optInt("output_tokens", outputTokens)
         }
 
+        val tag = "${preset.name} · ${model.id}"
         val headers = anthropicHeaders(preset.id, apiKey) + gatewayHeaders(preset.id, sessionId)
         var truncated = false
-        Http.postSse("$baseUrl/messages", headers, JsonBody(body.toString(), blobs)).collect { line ->
+        Http.postSse("$baseUrl/messages", headers, JsonBody(body.toString(), blobs), tag).collect { line ->
             val data = sseData(line) ?: return@collect
             if (data.isEmpty()) return@collect
             val obj = runCatching { JSONObject(data) }.getOrNull() ?: return@collect
@@ -163,7 +164,7 @@ class AnthropicProvider(
                         "timeout_error" -> 504
                         else -> null
                     }
-                    throw ApiException(code, err?.str("message") ?: obj.toString())
+                    throw streamError(tag, obj, code)
                 }
                 else -> Unit
             }

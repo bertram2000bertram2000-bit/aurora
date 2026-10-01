@@ -95,12 +95,12 @@ class GeminiProvider(
 
         var usage: Usage? = null
         val url = "$baseUrl/models/${model.id}:streamGenerateContent?alt=sse"
-        Http.postSse(url, headers, JsonBody(body.toString(), blobs)).collect { line ->
+        Http.postSse(url, headers, JsonBody(body.toString(), blobs), "$providerId · ${model.id}").collect { line ->
             val data = sseData(line) ?: return@collect
             if (data.isEmpty()) return@collect
             val obj = runCatching { JSONObject(data) }.getOrNull() ?: return@collect
             obj.optJSONObject("error")?.let { err ->
-                throw ApiException(err.optInt("code", 0).takeIf { it > 0 }, err.str("message") ?: err.toString())
+                throw streamError("$providerId · ${model.id}", obj, err.optInt("code", 0).takeIf { it > 0 })
             }
             if (obj.optJSONArray("candidates")?.optJSONObject(0)?.str("finishReason") == "MAX_TOKENS") truncated = true
             obj.optJSONObject("usageMetadata")?.let { u ->

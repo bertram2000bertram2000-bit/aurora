@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -27,12 +28,9 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -41,7 +39,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -190,7 +187,6 @@ private fun ageLabel(fetchedAt: Long): String {
  * Provider categories on top (only ones with a key), vendor filter for aggregators like
  * OpenRouter, search, then the live model list with context, inputs/outputs and prices.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ModelPickerSheet(
     settings: Settings,
@@ -201,7 +197,6 @@ fun ModelPickerSheet(
     onOpenSettings: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val providers = Providers.withDemo.filter { settings.isConfigured(it) }
     var providerId by remember {
         mutableStateOf(current?.providerId?.takeIf { id -> providers.any { it.id == id } } ?: providers.first().id)
@@ -213,12 +208,15 @@ fun ModelPickerSheet(
 
     // First visit to a provider with no cached list: fetch it.
     LaunchedEffect(providerId) {
-        if (preset.format != ApiFormat.MOCK && listState.models.isEmpty() && !listState.loading) onRefresh(providerId)
+        // Cline lists saved before ClinePass support lack the subscription models; refresh them once.
+        val staleCline = providerId == "cline" && listState.models.isNotEmpty() && listState.models.none { it.id.startsWith("cline-pass/") }
+        if (preset.format != ApiFormat.MOCK && (listState.models.isEmpty() || staleCline) && !listState.loading) onRefresh(providerId)
     }
 
     val vendors = remember(listState.models) {
         listState.models.mapNotNull { it.vendor }.groupingBy { it }.eachCount()
-            .entries.sortedByDescending { it.value }.map { it.key to it.value }
+            .entries.sortedWith(compareBy<Map.Entry<String, Int>> { it.key != "cline-pass" }.thenByDescending { it.value })
+            .map { it.key to it.value }
     }
     val shown = remember(listState.models, vendor, query) {
         val q = query.trim().lowercase()
@@ -228,13 +226,8 @@ fun ModelPickerSheet(
         }
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = Color(0xFF0C0719),
-        contentColor = Aurora.Ink,
-    ) {
-        Column(Modifier.fillMaxWidth().fillMaxHeight(0.88f).navigationBarsPadding()) {
+    AuroraSheet(onDismiss = onDismiss, heightFraction = 0.92f) {
+        Column(Modifier.fillMaxWidth().weight(1f)) {
             Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("Choose a model", style = MaterialTheme.typography.titleLarge, color = Aurora.Ink, modifier = Modifier.weight(1f))
                 Box(Modifier.size(40.dp).clip(CircleShape).clickable(onClick = onDismiss), contentAlignment = Alignment.Center) {
@@ -338,11 +331,12 @@ fun ModelPickerSheet(
             }
 
             LazyColumn(
-                Modifier.weight(1f).nestedScroll(SheetScrollGuard),
+                Modifier.weight(1f),
+                state = rememberLazyListState(),
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                items(shown, key = { it.providerId + "|" + it.id }) { m ->
+                items(shown, key = { it.providerId + "|" + it.id }, contentType = { "model" }) { m ->
                     ModelCard(m, selected = current != null && m.id == current.id && m.providerId == current.providerId) {
                         onSelect(m)
                     }

@@ -111,7 +111,23 @@ fun ToolsCard(settings: Settings, onTimeouts: (Int, Int, Int) -> Unit) {
     }
     val installed = remember(checkKey) { TermuxRunner.isInstalled(context) }
     val permitted = remember(checkKey) { TermuxRunner.hasPermission(context) }
-    val grant = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { checkKey++ }
+    // Android only shows the permission dialog when it knows Termux's permission. If Termux was
+    // installed after Aurora, or the dialog was dismissed before, the request is refused silently;
+    // then the switch in App info → Permissions → Additional permissions is the way.
+    var needsManualGrant by remember { mutableStateOf(false) }
+    val grant = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        checkKey++
+        if (!granted) needsManualGrant = true
+    }
+    val openAppInfo = {
+        runCatching {
+            context.startActivity(
+                Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+        }
+        Unit
+    }
     var testResult by remember { mutableStateOf<String?>(null) }
     var testing by remember { mutableStateOf(false) }
     var copied by remember { mutableStateOf(false) }
@@ -171,7 +187,21 @@ fun ToolsCard(settings: Settings, onTimeouts: (Int, Int, Int) -> Unit) {
                 color = Aurora.InkFaint,
             )
         } else if (!permitted) {
-            PillButton("Grant permission", { grant.launch(TermuxRunner.PERMISSION) })
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                PillButton("Grant permission", { grant.launch(TermuxRunner.PERMISSION) })
+                PillButton("Open app settings", openAppInfo, filled = false)
+            }
+            Text(
+                if (needsManualGrant) {
+                    "Android didn't show the permission prompt. Tap \"Open app settings\", then Permissions → " +
+                        "Additional permissions → \"Run commands in Termux environment\" → Allow. If it isn't listed there, " +
+                        "Termux was installed after Aurora: install this Aurora update again (or reinstall Aurora) so Android picks up Termux's permission."
+                } else {
+                    "If no prompt appears: App settings → Permissions → Additional permissions → \"Run commands in Termux environment\"."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = if (needsManualGrant) Aurora.Amber else Aurora.InkFaint,
+            )
         }
 
         if (installed) {
@@ -203,7 +233,7 @@ fun ToolsCard(settings: Settings, onTimeouts: (Int, Int, Int) -> Unit) {
                             testing = false
                         }
                     }
-                }, enabled = permitted)
+                })
             }
             testResult?.let {
                 Text(it, style = MaterialTheme.typography.bodySmall, color = if (it.startsWith("✓")) Aurora.Mint else Aurora.Danger)

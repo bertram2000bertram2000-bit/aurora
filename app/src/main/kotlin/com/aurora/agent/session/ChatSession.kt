@@ -26,6 +26,7 @@ import com.aurora.agent.model.modelKeyOf
 import com.aurora.agent.model.newId
 import com.aurora.agent.model.priceUsage
 import com.aurora.agent.provider.ApiException
+import com.aurora.agent.provider.DebugLog
 import com.aurora.agent.provider.Http
 import com.aurora.agent.provider.ProviderFactory
 import com.aurora.agent.service.AgentService
@@ -230,6 +231,126 @@ class ChatSession internal constructor(
         workScope.cancel()
     }
 
+    // ---------------------------------------------------------------- rewind: edit, resend, revert
+
+    enum class Rewind { EDIT, RESEND, REVERT }
+
+    /** File changes (by this chat and its subagents) made after [messageId] that can be undone. */
+    fun changesAfter(messageId: String): Int = undoableAfter(messageId).size
+
+    private fun undoableAfter(messageId: String): List<ToolBlock> {
+        val msgs = _state.value.messages
+        val idx = msgs.indexOfFirst { it.id == messageId }
+        if (idx < 0) return emptyList()
+        val out = ArrayList<ToolBlock>()
+        for (m in msgs.drop(idx + 1)) {
+            for (b in m.blocks) {
+                if (b !is ToolBlock) continue
+                if (b.undoId != null && !b.undone && (b.status == ToolStatus.DONE || b.status == ToolStatus.BACKGROUND)) out += b
+                // A subagent's changes belong to the call that started it.
+                b.agentChatId?.let { out += mgr.subagentChanges(it) }
+            }
+        }
+        return out
+    }
+
+    /**
+     * Goes back to the user message [messageId]:
+     * - EDIT replaces its text with [newText] and runs again from there,
+     * - RESEND runs it again as it was,
+     * - REVERT removes it and everything after, and returns its text for the input box.
+     * With [undoFiles], every file change made after that point (including by subagents) is undone
+     * first, newest first. Anything that can't be undone is reported, never silently skipped.
+     */
+    fun rewind(messageId: String, mode: Rewind, newText: String?, undoFiles: Boolean, onDone: (String?) -> Unit) {
+        mgr.scope.launch {
+            // Stop whatever is running and let it settle before history changes under it.
+            if (_state.value.running) {
+                stop()
+                agentJob?.join()
+            }
+            jobs.stopAll()
+            val msgs = _state.value.messages
+            val idx = msgs.indexOfFirst { it.id == messageId && it.role == Role.USER }
+            if (idx < 0) {
+                onDone(null)
+                return@launch
+            }
+            val target = msgs[idx]
+            val failures = ArrayList<String>()
+            var undone = 0
+            if (undoFiles) {
+                val todo = undoableAfter(messageId).asReversed()
+                val tools = toolsForChat(model())
+                for (b in todo) {
+                    try {
+                        tools.undo(b.undoId ?: continue)
+                        undone++
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        failures += "${b.name} (${b.summary}): ${e.message ?: e.javaClass.simpleName}"
+                    }
+                }
+                workspace()?.let { ws -> logAudit(ws, "rewind", "{\"undone\":$undone}", if (failures.isEmpty()) "DONE" else "PARTIAL", "Rewound; undid $undone changes") }
+            }
+            synchronized(pendingNotes) { pendingNotes.clear() }
+            if (failures.isNotEmpty()) {
+                addNote(
+                    "[Note from Aurora: the user went back to an earlier point. These file changes from the removed part " +
+                        "of the conversation could not be undone and are still in the workspace: " + failures.joinToString("; ") + "]",
+                )
+                DebugLog.warn("rewind", "Some changes couldn't be undone", listOf("chat" to id), failures.joinToString("\n"))
+            }
+            val notice = when {
+                !undoFiles || (undone == 0 && failures.isEmpty()) -> null
+                failures.isEmpty() -> "Restored $undone file change" + (if (undone == 1) "" else "s") + "."
+                else -> "Restored $undone file changes; ${failures.size} couldn't be undone (details in Settings → Debug log)."
+            }
+            val kept = msgs.subList(0, idx)
+            when (mode) {
+                Rewind.REVERT -> {
+                    mutate {
+                        it.copy(
+                            messages = kept,
+                            queue = emptyList(),
+                            draftAttachments = target.attachments,
+                            notice = notice,
+                            retryStatus = null,
+                        )
+                    }
+                    persist()
+                    onDone(target.text)
+                }
+                Rewind.EDIT, Rewind.RESEND -> {
+                    val text = if (mode == Rewind.EDIT) newText?.trim().orEmpty() else target.text
+                    if (text.isEmpty() && target.attachments.isEmpty()) {
+                        mutate { it.copy(messages = kept, notice = notice) }
+                        persist()
+                        onDone(null)
+                        return@launch
+                    }
+                    val note = takeNotes()
+                    mutate {
+                        it.copy(
+                            messages = kept + target.copy(id = newId(), text = text, note = note, steer = false),
+                            queue = emptyList(),
+                            notice = notice,
+                            retryStatus = null,
+                        )
+                    }
+                    persist()
+                    startAgent()
+                    onDone(null)
+                }
+            }
+        }
+    }
+
+    fun clearNotice() {
+        if (_state.value.notice != null) mutate { it.copy(notice = null) }
+    }
+
     // ---------------------------------------------------------------- undo
 
     fun undo(toolId: String) {
@@ -390,9 +511,12 @@ class ChatSession internal constructor(
             var error: String? = null
             var truncated = false
             var attempt = 0
-            // One model request, retried automatically for rate limits, overload, server errors,
-            // dropped connections and empty replies, but only while nothing has been shown yet,
-            // so a retry never duplicates or contradicts visible output.
+            // After a 400 or a mid-reply error event, the next attempts leave out replayed thinking
+            // and reasoning data: some gateways reject it, and the model doesn't need it to go on.
+            var compat = false
+            // One model request, retried automatically (up to MAX_RETRIES times, backing off from 2 s
+            // to 60 s) for rate limits, overload, server errors, timeouts, dropped connections,
+            // cut-off streams and empty replies. Only errors waiting can't fix stop the run.
             while (true) {
                 calls.clear()
                 truncated = false
@@ -412,7 +536,8 @@ class ChatSession internal constructor(
                     try {
                         val m = model ?: throw ApiException(null, "Choose a model first.")
                         val provider = mgr.providerFor?.invoke(m) ?: ProviderFactory.create(mgr.app, m, mgr.settings(), mgr.store)
-                        provider.stream(history, prompt, tools.specs, id).collect { ev ->
+                        val sent = if (compat) withoutReplay(history) else history
+                        provider.stream(sent, prompt, tools.specs, id).collect { ev ->
                             if (ev !is ModelEvent.Usage && ev !is ModelEvent.Truncated) produced = true
                             when (ev) {
                                 is ModelEvent.Thinking -> buffer.add(true, ev.delta)
@@ -439,8 +564,16 @@ class ChatSession internal constructor(
                         throw e
                     } catch (e: ApiException) {
                         failure = e
+                    } catch (e: java.io.IOException) {
+                        failure = ApiException(null, "Connection lost: ${e.message ?: e.javaClass.simpleName}", network = true)
                     } catch (e: Exception) {
-                        fatal = e.message ?: e.javaClass.simpleName
+                        val what = e.javaClass.simpleName + (e.message?.let { ": $it" } ?: "")
+                        DebugLog.error(
+                            "run", "Internal error reading the reply",
+                            listOf("chat" to id, "model" to (model?.let { modelKeyOf(it) } ?: "none"), "attempt" to "${attempt + 1}"),
+                            e.stackTraceToString().take(6000),
+                        )
+                        fatal = "Aurora couldn't process the reply ($what). The details are in Settings → Debug log."
                     } finally {
                         ticker.cancel()
                         buffer.flush()
@@ -460,12 +593,30 @@ class ChatSession internal constructor(
                     error = fatal
                     break
                 }
-                if (!f.retryable || produced || attempt >= MAX_RETRIES) {
+                if (!f.retryable || attempt >= MAX_RETRIES) {
                     error = (f.message ?: "Request failed.") + if (attempt > 0) " (tried ${attempt + 1} times)" else ""
+                    DebugLog.error(
+                        "run", if (f.retryable) "Gave up after ${attempt + 1} attempts" else "Not retried: this error won't fix itself",
+                        listOf("chat" to id, "model" to (model?.let { modelKeyOf(it) } ?: "none"), "error" to (f.message ?: "?")),
+                    )
                     break
                 }
-                // Anything half-shown from the failed attempt (it can only be empty here) is dropped.
+                if (f.code == 400 || f.message?.contains("mid-reply") == true) compat = true
+                DebugLog.warn(
+                    "retry", "Retry ${attempt + 1}/$MAX_RETRIES",
+                    listOf(
+                        "chat" to id,
+                        "model" to (model?.let { modelKeyOf(it) } ?: "none"),
+                        "error" to (f.message ?: "?"),
+                        "partial reply dropped" to produced.toString(),
+                        "next attempt" to if (compat) "without replayed reasoning" else "unchanged",
+                    ),
+                )
+                // The failed attempt's partial reply is dropped and the request starts over, so the
+                // retry never duplicates text. Its tool calls hadn't run yet (they only run once the
+                // reply is complete), so dropping them is safe too.
                 editBlocks(assistantId) { emptyList() }
+                mutate { s -> s.copy(messages = s.messages.map { m -> if (m.id == assistantId) m.copy(reasoningDetails = null) else m }) }
                 waitBeforeRetry(f, attempt)
                 attempt++
             }
@@ -500,11 +651,18 @@ class ChatSession internal constructor(
         false
     }
 
+    /** History without signed thinking or reasoning_details: plain text, tool calls and results only. */
+    private fun withoutReplay(history: List<ChatMessage>): List<ChatMessage> = history.map { m ->
+        if (m.role != Role.ASSISTANT) m
+        else m.copy(reasoningDetails = null, blocks = m.blocks.filterNot { it is ThinkingBlock })
+    }
+
     /** Counts down visibly so the user knows the app is waiting on purpose, not stuck. */
     private suspend fun waitBeforeRetry(e: ApiException, attempt: Int) {
         val code = e.code
         val reason = when {
             code == 429 -> "Rate limited"
+            code == 400 -> "Request rejected (400)"
             code == 529 || code == 503 -> "Provider overloaded"
             code != null && code >= 500 -> "Provider error $code"
             e.message?.contains("empty reply") == true -> "Empty reply"
@@ -636,6 +794,13 @@ class ChatSession internal constructor(
                     undoId = outcome.undoId,
                 )
                 if (ws != null) logAudit(ws, call.name, call.args, if (outcome.isError) "ERROR" else "DONE", outcome.summary)
+                if (outcome.isError) {
+                    DebugLog.warn(
+                        "tool", "${call.name} failed",
+                        listOf("chat" to id, "summary" to outcome.summary, "time" to "${now() - started} ms"),
+                        "Arguments:\n${call.args}\n\nResult:\n${outcome.output.take(8000)}",
+                    )
+                }
             }
             ToolControl.BACKGROUND -> toBackground(call, tools, ws, work, started, byUser = true)
             ToolControl.STOP -> {
@@ -663,6 +828,7 @@ class ChatSession internal constructor(
                     diff = emptyList(), startedAt = started, undoId = null,
                 )
                 if (ws != null) logAudit(ws, call.name, call.args, "TIMEOUT", "Timed out after ${limitSec}s")
+                DebugLog.warn("tool", "${call.name} timed out after ${limitSec}s", listOf("chat" to id), "Arguments:\n${call.args}")
             }
             else -> Unit
         }
@@ -985,7 +1151,7 @@ class ChatSession internal constructor(
 
     internal companion object {
         const val MAX_STEPS = 60
-        const val MAX_RETRIES = 3
+        const val MAX_RETRIES = 8
         const val FLUSH_MS = 40L
         const val COMMAND_GRACE_MS = 10_000L
         const val MAX_JOB_OUTPUT = 20_000

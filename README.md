@@ -18,7 +18,9 @@ An Android AI agent: chat with any model through your own API keys, and let it w
 - web_fetch: pages and docs as readable text
 - Every call has a time limit (configurable per kind, with a maximum); the agent can ask for a longer one or run slow work as a background job (job_output, stop_job, list_jobs), and each running card has Background and Stop buttons. A finished job wakes an idle agent with a note
 - Subagents: spawn_agent hands a self-contained task to a new agent with its own context and, optionally, another model. Each one is its own chat you can open; several can run at once (limit in Settings). Default model and prompt are set in Settings → Subagents
-- Automatic retries: rate limits, overload, 5xx, dropped connections and empty replies are retried 3 times with backoff (honouring Retry-After) and a visible countdown; failed replies get a Retry button
+- Automatic retries: rate limits, overload, 5xx, timeouts, dropped or cut-off streams, empty replies and detail-less rejections are retried up to 8 times (2 s → 60 s backoff, honouring Retry-After) with a visible countdown. After a 400 the retry leaves out replayed reasoning, which some gateways reject. Errors waiting can't fix (bad key, no credits, used-up ClinePass window, too-long prompt) stop right away with a clear explanation
+- Debug log (Settings → Debug log): every request with status, timing and request ids; raw provider errors plus the request body that caused them; retries and why; tool, Termux and crash reports. Copy or export for bug reports; keys are masked
+- Edit, resend or revert to any of your messages (tap the bubble). Reverting can also undo every file change made after that point, including subagents' changes, newest first
 - Permission modes per workspace: Read-only, Ask, Auto-edit, Full auto, plus an emergency stop that drops to Read-only
 - Approval cards with a diff before any change; deletes go to `.trash/`; every change has an Undo button
 - Activity log per workspace, exportable as JSON lines
@@ -35,7 +37,8 @@ An Android AI agent: chat with any model through your own API keys, and let it w
 - Prompt caching tuned for high hit rates: tools and system prompt never change within a chat, history is append-only (undo is reported in the next turn instead of rewriting old results), Claude gets cache breakpoints with an optional 1-hour lifetime (direct and via OpenRouter), OpenAI gets a per-chat prompt_cache_key, others cache the stable prefix automatically
 
 **Chat**
-- Attachments with no app-side limit (images, PDFs, text/code, WAV/MP3, video where the model accepts it), streamed into requests without loading whole files into memory; only blocked when the provider says the model can't read that type
+- Roleplay-friendly formatting: *actions* in italics, **bold**, ***both***, ~~strike~~, "dialogue" tinted, quotes and rules; in replies and in your own messages
+- Attach from Android's photo picker (no file browsing), the camera, or any file; attachments have no app-side limit (images, PDFs, text/code, WAV/MP3, video where the model accepts it), streamed into requests without loading whole files into memory; only blocked when the provider says the model can't read that type
 - Saved chat history per folder
 
 ## Build the APK
@@ -71,6 +74,10 @@ app/src/main/kotlin/com/aurora/agent/
   ui/         chat, tool cards, model picker, settings, usage dashboard, chat list
   ChatViewModel.kt   connects the chat screen to the current session
 ```
+
+## ClinePass
+
+With a Cline key, the Cline model list starts with the ClinePass models (`cline-pass/…`, marked "· ClinePass"). Those run on your ClinePass subscription with no per-token charge; the usage line shows "ClinePass" instead of a price. Everything below them in the list is billed per token from Cline credits. When a ClinePass usage window is used up, the error says so and isn't retried.
 
 ## Built-in keys (optional)
 

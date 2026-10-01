@@ -42,6 +42,17 @@
                 android:value="Runs an AI agent task the user started, reading and editing files in a folder the user chose." />
         </service>
 
+        <!-- Gives the camera app a place to save a photo the user takes for an attachment. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.files"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+
         <!-- Receives command results from Termux through a PendingIntent; never called by other apps directly. -->
         <receiver
             android:name=".service.TermuxResultReceiver"

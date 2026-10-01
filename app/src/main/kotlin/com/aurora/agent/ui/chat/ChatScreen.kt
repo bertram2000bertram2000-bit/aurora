@@ -87,6 +87,24 @@ import com.aurora.agent.session.SessionActivity
 import com.aurora.agent.ui.theme.Aurora
 import com.aurora.agent.ui.theme.glass
 import kotlinx.coroutines.launch
+import androidx.compose.ui.unit.sp
+import com.aurora.agent.model.Modality
+import androidx.core.content.FileProvider
+import androidx.activity.result.PickVisualMediaRequest
+import android.net.Uri
+import com.aurora.agent.session.ChatSession
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ExperimentalFoundationApi
 
 // ------------------------------------------------------------------ list rows
 
@@ -186,6 +204,7 @@ fun ChatScreen(
     onOpenSettings: () -> Unit,
     onOpenChats: () -> Unit,
     onOpenActivity: (String) -> Unit,
+    onOpenDebug: () -> Unit,
 ) {
     val state by vm.state.collectAsStateWithLifecycle()
     val settings by vm.settings.collectAsStateWithLifecycle()
@@ -203,6 +222,8 @@ fun ChatScreen(
     }
     var showPicker by remember { mutableStateOf(false) }
     var showWorkspaces by remember { mutableStateOf(false) }
+    var rewinding by remember { mutableStateOf<Pair<ChatMessage, ChatSession.Rewind>?>(null) }
+    val clipboard = LocalClipboardManager.current
     val model = state.modelOverride ?: settings.selectedModel
     val actions = remember(vm) {
         ToolActions(
@@ -217,9 +238,31 @@ fun ChatScreen(
     val mode = workspace?.mode ?: demoMode
     val isDemo = model?.providerId == Providers.DEMO.id
 
+    var showAttach by remember { mutableStateOf(false) }
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         vm.addAttachments(uris.map { attachmentFromUri(context, it) })
     }
+    // Android's photo picker: recent photos and albums, no storage permission, no file browsing.
+    val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) { uris ->
+        vm.addAttachments(uris.map { attachmentFromUri(context, it) })
+    }
+    // The camera app writes into a file only it and Aurora can reach (see res/xml/file_paths.xml).
+    var cameraTarget by rememberSaveable { mutableStateOf<String?>(null) }
+    val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { saved ->
+        val target = cameraTarget
+        cameraTarget = null
+        if (saved && target != null) vm.addAttachments(listOf(attachmentFromUri(context, Uri.parse(target))))
+    }
+    val takePhoto: () -> Unit = {
+        runCatching {
+            val dir = java.io.File(context.filesDir, "camera").apply { mkdirs() }
+            val file = java.io.File(dir, "photo-" + System.currentTimeMillis() + ".jpg")
+            val uri = FileProvider.getUriForFile(context, context.packageName + ".files", file)
+            cameraTarget = uri.toString()
+            camera.launch(uri)
+        }
+    }
+    val videoOk = model?.inputs?.contains(Modality.VIDEO) == true
 
     val blocked = state.draftAttachments.any { checkAttachment(it, model) is AttachCheck.Blocked }
     val canSend = model != null && (draft.isNotBlank() || state.draftAttachments.isNotEmpty()) && !blocked
@@ -250,7 +293,20 @@ fun ChatScreen(
                     onChooseModel = { showPicker = true },
                 )
             } else {
-                MessageList(state, actions, onRetry = vm::retryLast)
+                MessageList(
+                    state,
+                    actions,
+                    onRetry = vm::retryLast,
+                    onOpenDebug = onOpenDebug,
+                    onMessageAction = { m, a ->
+                        when (a) {
+                            MessageAction.COPY -> clipboard.setText(AnnotatedString(m.text))
+                            MessageAction.EDIT -> rewinding = m to ChatSession.Rewind.EDIT
+                            MessageAction.RESEND -> rewinding = m to ChatSession.Rewind.RESEND
+                            MessageAction.REVERT -> rewinding = m to ChatSession.Rewind.REVERT
+                        }
+                    },
+                )
             }
         }
 
@@ -263,6 +319,7 @@ fun ChatScreen(
         )
 
         state.retryStatus?.let { RetryLine(it) }
+        state.notice?.let { NoticeLine(it, onDismiss = vm::clearNotice) }
 
         QueuePanel(
             queue = state.queue,
@@ -270,6 +327,29 @@ fun ChatScreen(
             onCancel = vm::cancelQueued,
             modifier = Modifier.padding(bottom = 8.dp),
         )
+
+        AnimatedVisibility(visible = showAttach) {
+            AttachTray(
+                onPhotos = {
+                    showAttach = false
+                    photoPicker.launch(
+                        PickVisualMediaRequest(
+                            if (videoOk) ActivityResultContracts.PickVisualMedia.ImageAndVideo
+                            else ActivityResultContracts.PickVisualMedia.ImageOnly,
+                        ),
+                    )
+                },
+                onCamera = {
+                    showAttach = false
+                    takePhoto()
+                },
+                onFiles = {
+                    showAttach = false
+                    filePicker.launch(arrayOf("*/*"))
+                },
+                photosLabel = if (videoOk) "Photos & videos" else "Photos",
+            )
+        }
 
         ComposerToolbar(
             model = model,
@@ -291,7 +371,7 @@ fun ChatScreen(
             model = model,
             running = state.running,
             canSend = canSend,
-            onAttach = { filePicker.launch(arrayOf("*/*")) },
+            onAttach = { showAttach = !showAttach },
             onRemoveAttachment = vm::removeAttachment,
             onSend = {
                 vm.send(draft)
@@ -318,6 +398,21 @@ fun ChatScreen(
                 onOpenActivity(id)
             },
             onDismiss = { showWorkspaces = false },
+        )
+    }
+
+    rewinding?.let { (m, rewindMode) ->
+        val changes = remember(m.id) { vm.changesAfter(m.id) }
+        RewindDialog(
+            msg = m,
+            mode = rewindMode,
+            changes = changes,
+            running = state.running,
+            onConfirm = { newText, undo ->
+                rewinding = null
+                vm.rewind(m.id, rewindMode, newText, undo) { restored -> setDraft(restored) }
+            },
+            onDismiss = { rewinding = null },
         )
     }
 
@@ -618,8 +713,15 @@ private fun EmptyState(
 }
 
 @Composable
-private fun MessageList(state: ChatUiState, actions: ToolActions, onRetry: () -> Unit) {
+private fun MessageList(
+    state: ChatUiState,
+    actions: ToolActions,
+    onRetry: () -> Unit,
+    onOpenDebug: () -> Unit,
+    onMessageAction: (ChatMessage, MessageAction) -> Unit,
+) {
     val rows = remember(state.messages) { buildRows(state.messages) }
+    var actionsFor by remember { mutableStateOf<String?>(null) }
     // Only the newest error card, on a reply that is the last thing in the chat, can be retried.
     val retryableId = remember(state.messages, state.running) {
         val last = state.messages.lastOrNull()
@@ -657,7 +759,15 @@ private fun MessageList(state: ChatUiState, actions: ToolActions, onRetry: () ->
         ) {
             items(rows, key = { it.key }) { row ->
                 when (row) {
-                    is UserRow -> UserBubble(row.msg)
+                    is UserRow -> UserBubble(
+                        row.msg,
+                        showActions = actionsFor == row.msg.id,
+                        onToggle = { actionsFor = if (actionsFor == row.msg.id) null else row.msg.id },
+                        onAction = { a ->
+                            actionsFor = null
+                            onMessageAction(row.msg, a)
+                        },
+                    )
                     is ThinkingRow -> ThinkingBlockView(row.block)
                     is TextRow -> Box(
                         Modifier
@@ -666,7 +776,7 @@ private fun MessageList(state: ChatUiState, actions: ToolActions, onRetry: () ->
                             .padding(horizontal = 16.dp, vertical = 14.dp),
                     ) { RichText(row.block.text) }
                     is ToolsRow -> ToolGroup(row.blocks, actions)
-                    is ErrorRow -> ErrorCard(row.block.message, onRetry = if (row.block.id == retryableId) onRetry else null)
+                    is ErrorRow -> ErrorCard(row.block.message, onRetry = if (row.block.id == retryableId) onRetry else null, onDebug = onOpenDebug)
                     is UsageRow -> UsageLine(row.usage)
                     is NoteRow -> NoteLine(noteText(row.msg.note.orEmpty()))
                 }
@@ -709,7 +819,7 @@ private fun UsageLine(u: Usage) {
         if (u.cached > 0) add("$pct% cached")
         if (u.cacheWrite > 0) add("${formatTokens(u.cacheWrite)} cache write")
         add("${formatTokens(u.output)} out")
-        u.cost?.let { add((if (u.costEstimated) "≈" else "") + formatUsd(it)) }
+        if (u.subscription) add("ClinePass") else u.cost?.let { add((if (u.costEstimated) "≈" else "") + formatUsd(it)) }
     }
     Text(
         parts.joinToString(" · "),
@@ -721,7 +831,7 @@ private fun UsageLine(u: Usage) {
 }
 
 @Composable
-private fun ErrorCard(message: String, onRetry: (() -> Unit)?) {
+private fun ErrorCard(message: String, onRetry: (() -> Unit)?, onDebug: () -> Unit) {
     Column(
         Modifier
             .fillMaxWidth()
@@ -733,10 +843,12 @@ private fun ErrorCard(message: String, onRetry: (() -> Unit)?) {
             Spacer(Modifier.width(10.dp))
             Text(message, style = MaterialTheme.typography.bodyMedium, color = Aurora.Ink)
         }
-        if (onRetry != null) {
-            Row(Modifier.fillMaxWidth().padding(top = 10.dp), horizontalArrangement = Arrangement.End) {
-                PillButton("Retry", onRetry, filled = false, color = Aurora.Amber)
-            }
+        Row(
+            Modifier.fillMaxWidth().padding(top = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+        ) {
+            PillButton("Debug log", onDebug, filled = false, color = Aurora.InkDim)
+            if (onRetry != null) PillButton("Retry", onRetry, filled = false, color = Aurora.Amber)
         }
     }
 }
@@ -878,8 +990,12 @@ private fun ActivityBanner(
     }
 }
 
+/** What can be done with a sent message from its bubble. */
+enum class MessageAction { COPY, EDIT, RESEND, REVERT }
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun UserBubble(msg: ChatMessage) {
+private fun UserBubble(msg: ChatMessage, showActions: Boolean, onToggle: () -> Unit, onAction: (MessageAction) -> Unit) {
     Column(
         Modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.End,
@@ -904,10 +1020,179 @@ private fun UserBubble(msg: ChatMessage) {
                             Modifier.background(Aurora.Accent)
                         },
                     )
+                    .combinedClickable(onClick = onToggle, onLongClick = onToggle)
                     .padding(horizontal = 16.dp, vertical = 11.dp),
             ) {
-                Text(msg.text, style = MaterialTheme.typography.bodyLarge.merge(TextStyle(color = Color.White)))
+                Text(
+                    remember(msg.text, msg.steer) { inlineFormat(msg.text, Color.White, onAccent = !msg.steer) },
+                    style = MaterialTheme.typography.bodyLarge.merge(TextStyle(color = Color.White)),
+                )
+            }
+        } else if (msg.attachments.isNotEmpty()) {
+            Text(
+                "Tap for options",
+                style = MaterialTheme.typography.labelSmall,
+                color = Aurora.InkFaint,
+                modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable(onClick = onToggle).padding(4.dp),
+            )
+        }
+        AnimatedVisibility(visible = showActions) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                BubbleAction("Copy") { onAction(MessageAction.COPY) }
+                BubbleAction("Edit") { onAction(MessageAction.EDIT) }
+                BubbleAction("Resend") { onAction(MessageAction.RESEND) }
+                BubbleAction("Revert to here", Aurora.Amber) { onAction(MessageAction.REVERT) }
             }
         }
+    }
+}
+
+@Composable
+private fun BubbleAction(label: String, color: Color = Aurora.Ink, onClick: () -> Unit) {
+    Text(
+        label,
+        style = MaterialTheme.typography.labelMedium,
+        color = color,
+        modifier = Modifier
+            .glass(RoundedCornerShape(50), tint = 0.6f)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 7.dp),
+    )
+}
+
+/**
+ * Confirms an edit, resend or revert. Shows how many file changes the agent made after that
+ * message and lets the user restore them too (on by default).
+ */
+@Composable
+private fun RewindDialog(
+    msg: ChatMessage,
+    mode: ChatSession.Rewind,
+    changes: Int,
+    running: Boolean,
+    onConfirm: (newText: String?, undoFiles: Boolean) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var text by remember(msg.id) { mutableStateOf(msg.text) }
+    var undo by remember(msg.id) { mutableStateOf(true) }
+    val title = when (mode) {
+        ChatSession.Rewind.EDIT -> "Edit message"
+        ChatSession.Rewind.RESEND -> "Send again?"
+        ChatSession.Rewind.REVERT -> "Revert to this message?"
+    }
+    val body = when (mode) {
+        ChatSession.Rewind.EDIT -> "Everything after this message is replaced by a new reply."
+        ChatSession.Rewind.RESEND -> "Everything after this message is removed and the model answers it again."
+        ChatSession.Rewind.REVERT -> "This message and everything after it are removed. Its text goes back into the message box."
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Color(0xFF140C28),
+        titleContentColor = Aurora.Ink,
+        textContentColor = Aurora.InkDim,
+        title = { Text(title) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(body + if (running) " The current run is stopped first." else "", style = MaterialTheme.typography.bodyMedium)
+                if (mode == ChatSession.Rewind.EDIT) {
+                    OutlinedTextField(
+                        value = text,
+                        onValueChange = { text = it },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 100.dp, max = 280.dp),
+                        textStyle = MaterialTheme.typography.bodyLarge.copy(color = Aurora.Ink),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = Aurora.Magenta,
+                            unfocusedBorderColor = Aurora.InkFaint.copy(alpha = 0.5f),
+                            cursorColor = Aurora.Magenta,
+                        ),
+                    )
+                }
+                if (changes > 0) {
+                    Row(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { undo = !undo }.padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(
+                            checked = undo,
+                            onCheckedChange = { undo = it },
+                            colors = CheckboxDefaults.colors(checkedColor = Aurora.Magenta, uncheckedColor = Aurora.InkDim),
+                        )
+                        Text(
+                            "Also undo the $changes file change" + (if (changes == 1) "" else "s") +
+                                " made after it (edits, new files, moves and deletes)",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Aurora.Ink,
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onConfirm(if (mode == ChatSession.Rewind.EDIT) text else null, undo && changes > 0) },
+                enabled = mode != ChatSession.Rewind.EDIT || text.isNotBlank() || msg.attachments.isNotEmpty(),
+            ) {
+                Text(
+                    when (mode) {
+                        ChatSession.Rewind.EDIT -> "Send"
+                        ChatSession.Rewind.RESEND -> "Send again"
+                        ChatSession.Rewind.REVERT -> "Revert"
+                    },
+                    color = if (mode == ChatSession.Rewind.REVERT) Aurora.Amber else Aurora.Magenta,
+                )
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel", color = Aurora.InkDim) } },
+    )
+}
+
+/** Where an attachment comes from: the photo picker, the camera, or any file. */
+@Composable
+private fun AttachTray(onPhotos: () -> Unit, onCamera: () -> Unit, onFiles: () -> Unit, photosLabel: String) {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        AttachTile("🖼️", photosLabel, Aurora.Magenta, onPhotos, Modifier.weight(1f))
+        AttachTile("📷", "Camera", Aurora.Cyan, onCamera, Modifier.weight(1f))
+        AttachTile("📄", "Files", Aurora.Violet, onFiles, Modifier.weight(1f))
+    }
+}
+
+@Composable
+private fun AttachTile(symbol: String, label: String, glow: Color, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    Column(
+        modifier
+            .glass(RoundedCornerShape(18.dp), tint = 0.6f, glow = glow)
+            .clickable(onClick = onClick)
+            .padding(vertical = 12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(symbol, fontSize = 22.sp)
+        Spacer(Modifier.size(4.dp))
+        Text(label, style = MaterialTheme.typography.labelMedium, color = Aurora.Ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+/** A short confirmation from the app, e.g. "Restored 3 file changes." Dismisses itself. */
+@Composable
+private fun NoticeLine(text: String, onDismiss: () -> Unit) {
+    LaunchedEffect(text) {
+        kotlinx.coroutines.delay(8000)
+        onDismiss()
+    }
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp)
+            .glass(RoundedCornerShape(50), tint = 0.55f, glow = Aurora.Mint)
+            .clickable(onClick = onDismiss)
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        StaticDot(Aurora.Mint, Modifier.size(7.dp))
+        Spacer(Modifier.width(10.dp))
+        Text(text, style = MaterialTheme.typography.labelMedium, color = Aurora.Ink, modifier = Modifier.weight(1f))
+        Icon(Icons.Default.Close, "Dismiss", tint = Aurora.InkFaint, modifier = Modifier.size(16.dp))
     }
 }

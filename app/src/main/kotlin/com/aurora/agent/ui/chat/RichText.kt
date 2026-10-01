@@ -35,6 +35,15 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import com.aurora.agent.model.InlineMarkdown
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.ui.text.withLink
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.graphics.Color
 import com.aurora.agent.ui.theme.Aurora
 
 // ------------------------------------------------------------------ parsing
@@ -44,7 +53,11 @@ private sealed interface Md {
     data class Heading(val level: Int, val text: AnnotatedString) : Md
     data class Bullet(val marker: String, val text: AnnotatedString) : Md
     data class Code(val lang: String, val code: String) : Md
+    data class Quote(val text: AnnotatedString) : Md
+    data object Rule : Md
 }
+
+private val RULE = Regex("^(\\*\\s*){3,}$|^(-\\s*){3,}$|^(_\\s*){3,}$")
 
 private val NUMBERED = Regex("^(\\d+)[.)]\\s+(.*)$")
 
@@ -81,7 +94,20 @@ private fun parseMarkdown(src: String): List<Md> {
                 val level = trimmed.takeWhile { it == '#' }.length.coerceIn(1, 3)
                 out += Md.Heading(level, inlineFormat(trimmed.dropWhile { it == '#' }.trim()))
             }
-            trimmed.startsWith("- ") || trimmed.startsWith("* ") -> {
+            RULE.matches(trimmed.trim()) -> {
+                flush()
+                out += Md.Rule
+            }
+            trimmed.startsWith(">") -> {
+                flush()
+                val quote = StringBuilder(trimmed.removePrefix(">").trimStart())
+                while (i + 1 < lines.size && lines[i + 1].trimStart().startsWith(">")) {
+                    i++
+                    quote.append('\n').append(lines[i].trimStart().removePrefix(">").trimStart())
+                }
+                out += Md.Quote(inlineFormat(quote.toString()))
+            }
+            trimmed.startsWith("- ") || trimmed.startsWith("* ") || trimmed.startsWith("+ ") -> {
                 flush()
                 out += Md.Bullet("•", inlineFormat(trimmed.drop(2)))
             }
@@ -102,42 +128,47 @@ private fun parseMarkdown(src: String): List<Md> {
     return out
 }
 
-/** Inline formatting: **bold** and `code`. Unterminated markers (mid-stream) stay literal. */
-private fun inlineFormat(s: String): AnnotatedString = buildAnnotatedString {
-    var i = 0
-    while (i < s.length) {
-        when {
-            s.startsWith("**", i) -> {
-                val end = s.indexOf("**", i + 2)
-                if (end > i + 2) {
-                    withStyle(SpanStyle(fontWeight = FontWeight.Bold, color = Aurora.Ink)) { append(s.substring(i + 2, end)) }
-                    i = end + 2
-                } else {
-                    append(s[i]); i++
-                }
-            }
-            s[i] == '`' -> {
-                val end = s.indexOf('`', i + 1)
-                if (end > i + 1) {
-                    withStyle(
-                        SpanStyle(
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 0.9.em,
-                            color = Aurora.Peach,
-                            background = InlineCodeBg,
-                        ),
-                    ) { append(s.substring(i + 1, end)) }
-                    i = end + 1
-                } else {
-                    append(s[i]); i++
-                }
-            }
-            else -> {
-                append(s[i]); i++
-            }
+/**
+ * Inline formatting through [InlineMarkdown]: *italic* (roleplay actions get a soft lavender),
+ * **bold**, ***both***, ~~strike~~, `code`, [links](url) and "dialogue" in a warm tint.
+ * [base] is the text color the runs sit on.
+ */
+fun inlineFormat(s: String, base: Color = Aurora.Ink, onAccent: Boolean = false): AnnotatedString = buildAnnotatedString {
+    for (r in InlineMarkdown.parse(s)) {
+        val color = when {
+            r.code -> if (onAccent) base else Aurora.Peach
+            r.link != null -> if (onAccent) base else Aurora.Cyan
+            r.dialogue && !onAccent -> DialogueInk
+            r.italic && !r.bold && !onAccent -> ActionInk
+            else -> base
+        }
+        val style = SpanStyle(
+            color = color,
+            fontWeight = if (r.bold) FontWeight.Bold else null,
+            fontStyle = if (r.italic) FontStyle.Italic else null,
+            fontFamily = if (r.code) FontFamily.Monospace else null,
+            fontSize = if (r.code) 0.9.em else androidx.compose.ui.unit.TextUnit.Unspecified,
+            background = if (r.code) (if (onAccent) Color(0x33000000) else InlineCodeBg) else Color.Unspecified,
+            textDecoration = when {
+                r.strike && r.link != null -> TextDecoration.combine(listOf(TextDecoration.LineThrough, TextDecoration.Underline))
+                r.strike -> TextDecoration.LineThrough
+                r.link != null -> TextDecoration.Underline
+                else -> null
+            },
+        )
+        if (r.link != null) {
+            withLink(LinkAnnotation.Url(r.link)) { withStyle(style) { append(r.text) } }
+        } else {
+            withStyle(style) { append(r.text) }
         }
     }
 }
+
+/** Roleplay *actions*: softer than speech so the two read apart at a glance. */
+private val ActionInk = Color(0xFFC9B8F2)
+
+/** "Dialogue": a warm tint. */
+private val DialogueInk = Color(0xFFFFD9B8)
 
 // ------------------------------------------------------------------ rendering
 
@@ -163,6 +194,16 @@ fun RichText(text: String, modifier: Modifier = Modifier) {
                     Text(b.text, style = MaterialTheme.typography.bodyLarge, color = Aurora.Ink)
                 }
                 is Md.Code -> CodeBlock(b.code, b.lang)
+                is Md.Quote -> Row(Modifier.height(IntrinsicSize.Min)) {
+                    Box(Modifier.width(3.dp).fillMaxHeight().clip(RoundedCornerShape(2.dp)).background(Aurora.Violet.copy(alpha = 0.7f)))
+                    Text(
+                        b.text,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = Aurora.InkDim,
+                        modifier = Modifier.padding(start = 12.dp),
+                    )
+                }
+                Md.Rule -> Box(Modifier.fillMaxWidth().padding(vertical = 4.dp).height(1.dp).background(Aurora.InkFaint.copy(alpha = 0.35f)))
             }
         }
     }

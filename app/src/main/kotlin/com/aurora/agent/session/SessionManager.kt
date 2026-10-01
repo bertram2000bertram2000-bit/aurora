@@ -243,6 +243,15 @@ class SessionManager(
 
     // ---------------------------------------------------------------- subagents
 
+    /** Undoable file changes a subagent chat made, live or from its saved file. */
+    internal fun subagentChanges(chatId: String): List<ToolBlock> {
+        val msgs = session(chatId)?.state?.value?.messages ?: runCatching { chatStore.load(chatId)?.messages }.getOrNull() ?: return emptyList()
+        return msgs.flatMap { it.blocks }.filterIsInstance<ToolBlock>().flatMap { b ->
+            val own = if (b.undoId != null && !b.undone && b.status == com.aurora.agent.model.ToolStatus.DONE) listOf(b) else emptyList()
+            own + (b.agentChatId?.let { subagentChanges(it) } ?: emptyList())
+        }
+    }
+
     /**
      * Runs a subagent for a spawn_agent call: a new chat in the same folder with its own model and
      * prompt, visible in the chat list and openable from the call's card. Returns its final report.

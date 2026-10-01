@@ -57,7 +57,7 @@ object Providers {
             "https://opencode.ai/zen/go/v1", ApiFormat.OPENAI, "opencode.ai/auth",
         ),
         ProviderPreset(
-            "cline", "Cline", "Cline's API: Claude, GPT, Gemini and more with one key",
+            "cline", "Cline", "ClinePass subscription models (no per-token cost) plus Cline's pay-per-token catalog",
             "https://api.cline.bot/api/v1", ApiFormat.OPENAI, "app.cline.bot",
         ),
         ProviderPreset(
@@ -208,6 +208,8 @@ fun checkAttachment(a: Attachment, m: ModelInfo?): AttachCheck {
  * (reads 0.1×, writes 1.25×, or 2× for Claude's 1-hour cache).
  */
 fun priceUsage(u: Usage, m: ModelInfo?, longCacheTtl: Boolean): Usage {
+    // ClinePass is a flat monthly plan; whatever reference price the API reports isn't charged.
+    if (m != null && isSubscriptionModel(m)) return u.copy(cost = 0.0, costEstimated = false, subscription = true)
     if (u.cost != null) return u
     val inP = m?.inputPerM ?: return u
     val outP = m.outputPerM ?: return u
@@ -217,6 +219,9 @@ fun priceUsage(u: Usage, m: ModelInfo?, longCacheTtl: Boolean): Usage {
     val usd = (u.uncached * inP + u.cached * readP + u.cacheWrite * writeP + u.output * outP) / 1_000_000.0
     return u.copy(cost = usd, costEstimated = true)
 }
+
+/** Models billed by a subscription rather than per token. */
+fun isSubscriptionModel(m: ModelInfo): Boolean = m.providerId == "cline" && m.id.startsWith("cline-pass/")
 
 // ------------------------------------------------------------------ formatting
 

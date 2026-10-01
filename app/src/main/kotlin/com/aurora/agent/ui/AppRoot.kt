@@ -19,6 +19,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.aurora.agent.ChatViewModel
 import com.aurora.agent.ui.chat.ChatScreen
+import com.aurora.agent.ui.debug.DebugScreen
 import com.aurora.agent.ui.history.ActivityLogScreen
 import com.aurora.agent.ui.history.ChatsScreen
 import com.aurora.agent.ui.settings.SettingsScreen
@@ -44,9 +45,19 @@ fun AuroraApp() {
     Box(Modifier.fillMaxSize().background(Aurora.Bg)) {
         AuroraBackground()
         val current = screen
-        if (current != "chat") BackHandler { screen = if (current == "usage") "settings" else "chat" }
+        val backTo = when {
+            current == "usage" -> "settings"
+            current.startsWith("debug:") -> current.removePrefix("debug:")
+            else -> "chat"
+        }
+        if (current != "chat") BackHandler { screen = backTo }
         when {
-            current == "settings" -> SettingsScreen(onBack = { screen = "chat" }, onOpenUsage = { screen = "usage" })
+            current == "settings" -> SettingsScreen(
+                onBack = { screen = "chat" },
+                onOpenUsage = { screen = "usage" },
+                onOpenDebug = { screen = "debug:settings" },
+            )
+            current.startsWith("debug:") -> DebugScreen(onBack = { screen = backTo })
             current == "usage" -> UsageScreen(onBack = { screen = "settings" })
             current == "chats" -> ChatsScreen(chatVm, onBack = { screen = "chat" })
             current.startsWith("activity:") -> ActivityLogScreen(current.removePrefix("activity:"), onBack = { screen = "chat" })
@@ -55,6 +66,7 @@ fun AuroraApp() {
                 onOpenSettings = { screen = "settings" },
                 onOpenChats = { screen = "chats" },
                 onOpenActivity = { id -> screen = "activity:$id" },
+                onOpenDebug = { screen = "debug:chat" },
             )
         }
     }

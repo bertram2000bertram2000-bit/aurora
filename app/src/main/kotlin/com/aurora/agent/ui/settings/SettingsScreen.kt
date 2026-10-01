@@ -92,7 +92,7 @@ internal fun fieldColors(): TextFieldColors = OutlinedTextFieldDefaults.colors(
 )
 
 @Composable
-fun SettingsScreen(onBack: () -> Unit, onOpenUsage: () -> Unit, vm: SettingsViewModel = viewModel()) {
+fun SettingsScreen(onBack: () -> Unit, onOpenUsage: () -> Unit, onOpenDebug: () -> Unit, vm: SettingsViewModel = viewModel()) {
     val settings by vm.settings.collectAsStateWithLifecycle()
     val lists by vm.modelLists.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -200,6 +200,9 @@ fun SettingsScreen(onBack: () -> Unit, onOpenUsage: () -> Unit, vm: SettingsView
                 onCacheLong = vm::setCacheLongTtl,
             )
 
+            SectionLabel("Troubleshooting", Modifier.padding(start = 4.dp, top = 12.dp))
+            DebugEntryCard(onOpenDebug)
+
             Spacer(Modifier.size(24.dp))
         }
     }
@@ -230,6 +233,31 @@ fun SettingsScreen(onBack: () -> Unit, onOpenUsage: () -> Unit, vm: SettingsView
             onDelete = {},
             onDismiss = { creating = false },
         )
+    }
+}
+
+@Composable
+private fun DebugEntryCard(onClick: () -> Unit) {
+    val entries by com.aurora.agent.provider.DebugLog.entries.collectAsStateWithLifecycle()
+    val problems = entries.count { it.level != com.aurora.agent.provider.DebugLog.Level.INFO }
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .glass(RoundedCornerShape(18.dp), tint = 0.55f, glow = if (problems > 0) Aurora.Amber else null)
+            .clickable(onClick = onClick)
+            .padding(16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text("Debug log", style = MaterialTheme.typography.titleMedium, color = Aurora.Ink)
+            Text(
+                "Every request with status, timing and request id; raw provider errors with the request that caused them; " +
+                    "retries, tool failures and crashes. ${entries.size} entries" + (if (problems > 0) ", $problems problems." else "."),
+                style = MaterialTheme.typography.bodySmall,
+                color = Aurora.InkDim,
+            )
+        }
+        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, "Open debug log", tint = Aurora.InkDim)
     }
 }
 

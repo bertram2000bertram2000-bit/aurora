@@ -27,16 +27,36 @@ import java.net.URL
 class ApiException(val code: Int?, message: String, val retryAfterSec: Int? = null, val network: Boolean = false) :
     Exception(message) {
 
-    /** Worth trying again: rate limits, overload, server errors, timeouts and dropped connections. */
+    /**
+     * Worth trying again: rate limits, overload, server errors, timeouts, dropped connections, and
+     * client errors whose text says they're temporary. Never for things waiting can't fix: a bad
+     * key, no credits, a used-up subscription quota, an unknown model or a too-long prompt.
+     */
     val retryable: Boolean
-        get() = network || code in RETRYABLE_CODES
+        get() {
+            val text = message.orEmpty().lowercase()
+            if (PERMANENT.containsMatchIn(text)) return false
+            if (network) return true
+            val c = code ?: return TRANSIENT.containsMatchIn(text)
+            return c in RETRYABLE_CODES || c >= 500 || (c in 400..499 && c !in FATAL_CODES && TRANSIENT.containsMatchIn(text))
+        }
 
     companion object {
         val RETRYABLE_CODES = setOf(408, 409, 425, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524, 529)
+        private val FATAL_CODES = setOf(401, 402, 403, 404, 405, 413)
+        private val TRANSIENT = Regex(
+            "overload|rate.?limit|too many requests|timeout|timed out|temporar|try again|unavailable|capacity|busy|" +
+                "upstream|provider returned error|connection (reset|closed|error)|server error|no details|failed mid-reply",
+        )
+        private val PERMANENT = Regex(
+            "clinepass limit|not subscribed|no access to clinepass|insufficient.?(credits|balance|funds|quota)|" +
+                "invalid.{0,12}(api.?key|token)|unauthori[sz]ed|context.{0,20}(length|window)|maximum context|" +
+                "too many tokens|prompt is too long|model not found|does not exist|not a valid model",
+        )
     }
 }
 
-const val USER_AGENT = "aurora-agent/1.3 (Android)"
+const val USER_AGENT = "aurora-agent/1.4 (Android)"
 
 /**
  * OpenCode's gateways route by conversation: Go refuses requests without a stable session id,
@@ -44,6 +64,17 @@ const val USER_AGENT = "aurora-agent/1.3 (Android)"
  */
 internal fun gatewayHeaders(providerId: String, sessionId: String): Map<String, String> =
     if (providerId == "opencode" || providerId == "opencode-go") mapOf("x-opencode-session" to sessionId) else emptyMap()
+
+/**
+ * An error the provider reported inside a stream that had started fine. Logged with the raw event,
+ * and phrased so the user can tell it apart from a rejected request.
+ */
+internal fun streamError(tag: String, event: JSONObject, code: Int?): ApiException {
+    val reason = Http.errorReason(event.toString())
+    val e = ApiException(code, "$tag failed mid-reply: " + (reason ?: "the provider sent an error event with no details"))
+    DebugLog.error("stream", "Error event · $tag", listOf("code" to (code?.toString() ?: "none"), "retryable" to e.retryable.toString()), event.toString(2))
+    return e
+}
 
 /** Reads a JSON string field, treating a missing key or JSON null as absent. */
 internal fun JSONObject.str(key: String): String? = if (isNull(key)) null else optString(key)
@@ -88,6 +119,9 @@ class Blob(val prefix: String, val source: BlobSource)
  * any size limit of its own.
  */
 class JsonBody(private val json: String, private val blobs: Map<String, Blob>) {
+
+    /** The JSON with attachments still as placeholder tokens, for the debug log. */
+    val preview: String get() = json
 
     fun writeTo(out: OutputStream) {
         var last = 0
@@ -135,28 +169,39 @@ object Http {
     }
 
     /** GET with up to 3 automatic retries for rate limits, server errors and dropped connections. */
-    suspend fun getJson(url: String, headers: Map<String, String>): JSONObject {
+    suspend fun getJson(url: String, headers: Map<String, String>, retries: Int = 3): JSONObject {
         var attempt = 0
         while (true) {
             try {
                 return getJsonOnce(url, headers)
             } catch (e: ApiException) {
-                if (!e.retryable || attempt >= 3) throw e
+                if (!e.retryable || attempt >= retries) throw e
                 kotlinx.coroutines.delay(retryDelayMs(attempt, e.retryAfterSec))
                 attempt++
             }
         }
     }
 
-    /** 2 s, 5 s, 10 s with a little jitter, or the server's Retry-After (capped at 60 s). */
+    /** Tests shrink the waits; always 1.0 in the app. */
+    @Volatile internal var delayScale = 1.0
+
+    /** 2, 5, 10, 20, 30, 45, then 60 s with a little jitter, or the server's Retry-After (capped at 60 s). */
     fun retryDelayMs(attempt: Int, retryAfterSec: Int?): Long {
-        retryAfterSec?.let { return (it.coerceIn(1, 60) * 1000L) }
-        val base = when (attempt) {
-            0 -> 2_000L
-            1 -> 5_000L
-            else -> 10_000L
+        val ms = if (retryAfterSec != null) {
+            retryAfterSec.coerceIn(1, 60) * 1000L
+        } else {
+            val base = when (attempt) {
+                0 -> 2_000L
+                1 -> 5_000L
+                2 -> 10_000L
+                3 -> 20_000L
+                4 -> 30_000L
+                5 -> 45_000L
+                else -> 60_000L
+            }
+            base + (0..750).random()
         }
-        return base + (0..750).random()
+        return (ms * delayScale).toLong()
     }
 
     private suspend fun getJsonOnce(url: String, headers: Map<String, String>): JSONObject = withContext(Dispatchers.IO) {
@@ -183,32 +228,80 @@ object Http {
     /**
      * POSTs [body] and emits the response line by line. Cancelling the collector disconnects
      * the socket immediately, which is what makes Stop and steering-interrupts instant.
+     *
+     * Every request is written to the [DebugLog]: status, timings, request ids, and on failure
+     * the provider's raw error and the request body. [tag] names the provider and model there.
      */
-    fun postSse(url: String, headers: Map<String, String>, body: JsonBody): Flow<String> = callbackFlow {
+    fun postSse(url: String, headers: Map<String, String>, body: JsonBody, tag: String = ""): Flow<String> = callbackFlow {
+        val started = System.currentTimeMillis()
         val conn = connect(
             url, "POST",
             headers + mapOf("Content-Type" to "application/json", "Accept" to "text/event-stream"),
         )
         conn.doOutput = true
         conn.setChunkedStreamingMode(64 * 1024)
+        val tail = ArrayDeque<String>()
+        var lines = 0
+        var chars = 0L
+        var firstByteMs = -1L
+        var code = -1
         val worker = launch(Dispatchers.IO) {
             try {
                 conn.outputStream.use { body.writeTo(it) }
-                val code = conn.responseCode
-                if (code !in 200..299) throw ApiException(code, errorMessage(code, conn), retryAfter(conn))
+                code = conn.responseCode
+                firstByteMs = System.currentTimeMillis() - started
+                if (code !in 200..299) {
+                    val raw = readError(conn)
+                    val e = ApiException(code, describeError(code, raw, conn, url, tag), retryAfter(conn))
+                    DebugLog.error(
+                        "http", "HTTP $code · ${tag.ifBlank { hostOf(url) }}",
+                        requestFields(url, tag, code, started, conn) + listOf("retryable" to e.retryable.toString()),
+                        "Response body:\n" + raw.ifBlank { "(empty)" } + "\n\nRequest body:\n" + body.preview,
+                    )
+                    throw e
+                }
                 conn.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
                     while (true) {
                         val line = reader.readLine() ?: break
+                        lines++
+                        chars += line.length
+                        if (line.isNotBlank()) {
+                            tail.addLast(line.take(2000))
+                            if (tail.size > 8) tail.removeFirst()
+                        }
                         send(line)
                     }
                 }
+                DebugLog.info(
+                    "http", "HTTP $code · ${tag.ifBlank { hostOf(url) }}",
+                    requestFields(url, tag, code, started, conn) + listOf(
+                        "first byte" to "${firstByteMs} ms",
+                        "stream" to "$lines lines, ${chars / 1024} KB",
+                    ),
+                    "Last stream lines:\n" + tail.joinToString("\n"),
+                )
                 close()
             } catch (e: CancellationException) {
+                DebugLog.info(
+                    "http", "Cancelled · ${tag.ifBlank { hostOf(url) }}",
+                    listOf("url" to url, "after" to "${System.currentTimeMillis() - started} ms", "status" to code.toString()),
+                )
                 throw e
             } catch (e: ApiException) {
                 close(e)
             } catch (e: Exception) {
-                close(ApiException(null, "Network error: ${e.message ?: e.javaClass.simpleName}", network = true))
+                val what = e.javaClass.simpleName + (e.message?.let { ": $it" } ?: "")
+                val phase = when {
+                    code < 0 -> "before a response arrived"
+                    lines == 0 -> "before any data arrived"
+                    else -> "after $lines lines of the reply"
+                }
+                DebugLog.error(
+                    "http", "Connection failed · ${tag.ifBlank { hostOf(url) }}",
+                    listOf("url" to url, "phase" to phase, "after" to "${System.currentTimeMillis() - started} ms", "error" to what),
+                    "Last stream lines:\n" + tail.joinToString("\n") + "\n\n" + e.stackTraceToString().take(4000),
+                )
+                close(ApiException(null, "Connection to ${hostOf(url)} failed $phase ($what).", network = true))
             }
         }
         awaitClose {
@@ -217,24 +310,94 @@ object Http {
         }
     }
 
-    private fun errorMessage(code: Int, conn: HttpURLConnection): String {
-        val raw = runCatching { conn.errorStream?.bufferedReader()?.use { it.readText() } }.getOrNull().orEmpty()
-        val parsed: String? = runCatching {
-            val o = JSONObject(raw)
-            when (val e = o.opt("error")) {
-                is JSONObject -> e.str("message") ?: e.toString()
-                is String -> e
-                else -> o.str("message")
-            }
-        }.getOrNull()
-        val detail = (parsed ?: raw.ifBlank { conn.responseMessage.orEmpty() }).take(500)
+    private fun hostOf(url: String): String = runCatching { URL(url).host }.getOrDefault(url)
+
+    /** Ids providers attach to a response; quoting one lets their support find the request. */
+    private val REQUEST_ID_HEADERS = listOf(
+        "x-request-id", "request-id", "x-amzn-requestid", "cf-ray", "x-opencode-request-id", "x-openrouter-request-id",
+        "openai-processing-ms", "x-ratelimit-remaining-requests", "x-ratelimit-remaining-tokens", "retry-after",
+    )
+
+    private fun requestFields(url: String, tag: String, code: Int, started: Long, conn: HttpURLConnection): List<Pair<String, String>> {
+        val out = ArrayList<Pair<String, String>>()
+        if (tag.isNotBlank()) out += "model" to tag
+        out += "url" to url
+        out += "status" to "$code ${conn.responseMessage.orEmpty()}".trim()
+        out += "time" to "${System.currentTimeMillis() - started} ms"
+        conn.contentType?.let { out += "content-type" to it }
+        REQUEST_ID_HEADERS.forEach { h -> conn.getHeaderField(h)?.let { out += h to it } }
+        return out
+    }
+
+    private fun readError(conn: HttpURLConnection): String =
+        runCatching { conn.errorStream?.bufferedReader()?.use { it.readText() } }.getOrNull().orEmpty()
+
+    private fun errorMessage(code: Int, conn: HttpURLConnection): String =
+        describeError(code, readError(conn), conn, conn.url?.toString().orEmpty(), "")
+
+    /**
+     * Turns an error response into one readable line: what failed, where, the provider's own
+     * reason (from JSON, or from an SSE "event: error" body), what to do about it, and the request
+     * id. Never just dumps the raw body.
+     */
+    internal fun describeError(code: Int, raw: String, conn: HttpURLConnection?, url: String, tag: String): String {
+        val reason = errorReason(raw)
+        val where = tag.ifBlank { hostOf(url) }
         val hint = when (code) {
-            401, 403 -> "Check the API key. "
-            404 -> "Wrong base URL or model id. "
-            402 -> "Out of credits. "
+            400 -> if (reason == null) "The provider rejected the request without saying why; usually a temporary upstream failure. " else ""
+            401 -> "The API key was rejected. Check it in Settings. "
+            402 -> "Out of credits or no active plan. "
+            403 -> "The key isn't allowed to use this model or endpoint. "
+            404 -> "Wrong base URL, or this model id doesn't exist here. "
+            408, 504, 524 -> "The provider timed out. "
+            413 -> "The request is too large (long chat or big attachment). "
             429 -> "Rate limited or out of quota. "
+            500, 502, 503 -> "The provider had an internal error. "
+            529 -> "The provider is overloaded. "
             else -> ""
         }
-        return "HTTP $code: $hint$detail"
+        val requestId = conn?.let { c ->
+            listOf("x-request-id", "request-id", "x-opencode-request-id", "cf-ray").firstNotNullOfOrNull { c.getHeaderField(it) }
+        }
+        val detail = reason ?: if (raw.isBlank()) "no details" else "no details (body: ${raw.replace(Regex("\\s+"), " ").take(160)})"
+        return buildString {
+            append("HTTP ").append(code).append(" from ").append(where).append(": ").append(hint).append(detail.trim())
+            if (!requestId.isNullOrBlank()) append(" [request ").append(requestId).append("]")
+        }
+    }
+
+    /** The provider's error text from a JSON body or an SSE error event, or null when it gave none. */
+    internal fun errorReason(raw: String): String? {
+        val text = raw.trim()
+        if (text.isEmpty()) return null
+        val candidates = ArrayList<String>()
+        if (text.startsWith("{") || text.startsWith("[")) candidates += text
+        text.lineSequence().mapNotNull { sseData(it.trim()) }.filter { it.isNotEmpty() && it != "[DONE]" }.forEach { candidates += it }
+        for (c in candidates) {
+            val msg = runCatching { messageOf(JSONObject(c)) }.getOrNull()
+            if (!msg.isNullOrBlank()) return msg.take(600)
+        }
+        if (candidates.isNotEmpty()) return null
+        // Plain text or an HTML error page: keep the readable part.
+        val plain = text.replace(Regex("(?s)<[^>]+>"), " ").replace(Regex("\\s+"), " ").trim()
+        return plain.takeIf { it.isNotEmpty() }?.take(300)
+    }
+
+    private fun messageOf(o: JSONObject): String? {
+        val e = o.opt("error")
+        val parts = ArrayList<String>()
+        when (e) {
+            is JSONObject -> {
+                e.str("message")?.let { parts += it }
+                e.str("type")?.takeIf { t -> parts.none { it.contains(t) } }?.let { parts += "($it)" }
+                e.str("code")?.takeIf { c -> c != "null" && parts.none { it.contains(c) } }?.let { parts += "[$it]" }
+                e.optJSONObject("metadata")?.str("raw")?.let { parts += "— upstream: " + it.take(300) }
+                e.optJSONObject("metadata")?.str("provider_name")?.let { parts += "(via $it)" }
+            }
+            is String -> parts += e
+        }
+        if (parts.isEmpty()) o.str("message")?.let { parts += it }
+        if (parts.isEmpty()) o.str("detail")?.let { parts += it }
+        return parts.joinToString(" ").trim().ifEmpty { null }
     }
 }

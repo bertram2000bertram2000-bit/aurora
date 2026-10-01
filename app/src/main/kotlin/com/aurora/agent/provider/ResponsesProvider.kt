@@ -90,7 +90,7 @@ class ResponsesProvider(
         var truncated = false
 
         var usage: Usage? = null
-        Http.postSse("$baseUrl/responses", headers, JsonBody(body.toString(), blobs)).collect { line ->
+        Http.postSse("$baseUrl/responses", headers, JsonBody(body.toString(), blobs), "${preset.name} · ${model.id}").collect { line ->
             val data = sseData(line) ?: return@collect
             if (data.isEmpty() || data == "[DONE]") return@collect
             val obj = runCatching { JSONObject(data) }.getOrNull() ?: return@collect
@@ -127,9 +127,9 @@ class ResponsesProvider(
                         "server_error" -> 500
                         else -> null
                     }
-                    throw ApiException(code, err?.str("message") ?: "The model failed to respond.")
+                    throw streamError("${preset.name} · ${model.id}", obj, code)
                 }
-                "error" -> throw ApiException(null, obj.str("message") ?: obj.optJSONObject("error")?.str("message") ?: obj.toString())
+                "error" -> throw streamError("${preset.name} · ${model.id}", obj, null)
                 else -> Unit
             }
         }

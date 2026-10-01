@@ -8,6 +8,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
 import com.aurora.agent.model.newId
+import com.aurora.agent.provider.DebugLog
 import kotlinx.coroutines.CompletableDeferred
 import java.util.concurrent.ConcurrentHashMap
 
@@ -69,7 +70,10 @@ object TermuxRunner {
      * app's own time limit hit) also kills the command and everything it started in Termux.
      */
     suspend fun run(context: Context, command: String, workdir: String?, timeoutSec: Int): TermuxResult {
-        problem(context)?.let { return TermuxResult(null, "", "", it, false) }
+        problem(context)?.let {
+            DebugLog.warn("termux", "Termux not ready", listOf("problem" to it))
+            return TermuxResult(null, "", "", it, false)
+        }
         val id = newId()
         val done = CompletableDeferred<Bundle?>()
         pending[id] = done
@@ -110,6 +114,7 @@ object TermuxRunner {
             } catch (e: IllegalStateException) {
                 context.startForegroundService(intent)
             } catch (e: SecurityException) {
+                DebugLog.error("termux", "Termux refused the command", listOf("error" to (e.message ?: "SecurityException")))
                 return TermuxResult(
                     null, "", "",
                     "Termux refused the command. In Termux run: echo 'allow-external-apps = true' >> ~/.termux/termux.properties && termux-reload-settings",
@@ -121,6 +126,9 @@ object TermuxRunner {
             if (bundle == null) return TermuxResult(null, "", "", "Termux returned no result.", false)
             val err = bundle.getInt("err", -1)
             val errmsg = bundle.getString("errmsg")
+            if (err > 0 && !errmsg.isNullOrBlank()) {
+                DebugLog.warn("termux", "Termux reported an error", listOf("err" to err.toString(), "command" to command.take(300)), errmsg)
+            }
             val stdout = bundle.getString("stdout").orEmpty()
             val stdoutLen = bundle.getString("stdout_original_length")?.toIntOrNull() ?: stdout.length
             return TermuxResult(

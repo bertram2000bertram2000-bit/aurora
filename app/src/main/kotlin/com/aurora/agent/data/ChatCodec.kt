@@ -38,7 +38,7 @@ internal object ChatCodec {
         m.note?.let { o.put("note", it) }
         m.usage?.let { u ->
             val uo = JSONObject().put("in", u.input).put("cached", u.cached).put("write", u.cacheWrite).put("out", u.output)
-                .put("est", u.costEstimated)
+                .put("est", u.costEstimated).put("sub", u.subscription)
             u.cost?.let { uo.put("usd", it) }
             o.put("usage", uo)
         }
@@ -72,6 +72,7 @@ internal object ChatCodec {
                     u.optInt("in", 0), u.optInt("cached", 0), u.optInt("write", 0), u.optInt("out", 0),
                     cost = if (u.has("usd")) u.getDouble("usd") else null,
                     costEstimated = u.optBoolean("est", false),
+                    subscription = u.optBoolean("sub", false),
                 )
             },
             attachments = (0 until atts.length()).map { i ->

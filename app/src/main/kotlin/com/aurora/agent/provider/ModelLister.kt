@@ -44,7 +44,7 @@ object ModelLister {
                 if (preset.id == "openrouter") {
                     raw
                 } else if (preset.id == "cline") {
-                    enrich(raw, withPrices = true)
+                    raw
                 } else if (preset.id == "opencode" || preset.id == "opencode-go") {
                     val chat = raw.filterNot { NON_CHAT.containsMatchIn(it.id) }
                     // Their own prices and per-model API formats come from models.dev, which OpenCode itself uses.
@@ -80,16 +80,110 @@ object ModelLister {
     }
 
     /**
-     * Cline's model ids match OpenRouter's. If its /models endpoint isn't available, the public
-     * OpenRouter catalog stands in, which lists the same ids with full metadata.
+     * Cline: ClinePass subscription models first (flat monthly plan, no per-token charge), then
+     * Cline's free models, then the pay-per-token catalog. ClinePass ids ("cline-pass/…") come from
+     * Cline's recommended-models feed, which its own apps use; if that can't be reached, from the
+     * list built into this version.
      */
-    private suspend fun listCline(base: String, apiKey: String?): List<ModelInfo> = try {
-        listOpenAi(ProviderPreset("cline", "Cline", "", base, ApiFormat.OPENAI, ""), base, apiKey)
-    } catch (e: ApiException) {
-        if (e.code == 401 || e.code == 403) throw e
-        catalog().values.map { it.copy(providerId = "cline", metaSource = "OpenRouter catalog") }
-            .sortedBy { it.name.lowercase() }
-            .ifEmpty { throw e }
+    private suspend fun listCline(base: String, apiKey: String?): List<ModelInfo> {
+        val paid = try {
+            listOpenAi(ProviderPreset("cline", "Cline", "", base, ApiFormat.OPENAI, ""), base, apiKey)
+        } catch (e: ApiException) {
+            if (e.code == 401 || e.code == 403) throw e
+            catalog().values.map { it.copy(providerId = "cline", metaSource = "OpenRouter catalog") }
+                .sortedBy { it.name.lowercase() }
+        }
+        val (pass, free) = clineSubscriptionModels(base)
+        val special = (pass + free).map { it.id }.toSet()
+        val rest = enrich(paid.filterNot { it.id in special || it.id.startsWith("cline-pass/") }, withPrices = true)
+        return pass + free + rest
+    }
+
+    private suspend fun clineSubscriptionModels(base: String): Pair<List<ModelInfo>, List<ModelInfo>> {
+        val root = base.trim().trimEnd('/').substringBefore("/api/v1")
+        val feed = try {
+            Http.getJson("$root/api/v1/ai/cline/recommended-models", CLINE_CLIENT_HEADERS, retries = 1)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            DebugLog.warn("models", "ClinePass list unavailable, using the built-in one", listOf("error" to (e.message ?: e.javaClass.simpleName)))
+            null
+        }
+        val cat = catalog()
+        fun build(id: String, name: String?, description: String?, free: Boolean): ModelInfo {
+            val known = CLINE_PASS_KNOWN[id] ?: CLINE_PASS_KNOWN["cline-pass/" + id.substringAfter('/')]
+            val slug = id.substringAfter('/')
+            val or = cat[normalize(slug)]
+            val label = (name?.takeIf { it.isNotBlank() && !it.contains('/') } ?: known?.name ?: or?.name ?: slug)
+            return ModelInfo(
+                id = id,
+                name = if (free) (if (label.endsWith("(free)")) label else "$label (free)") else "$label · ClinePass",
+                providerId = "cline",
+                contextTokens = known?.contextTokens ?: or?.contextTokens,
+                maxOutputTokens = known?.maxOutputTokens ?: or?.maxOutputTokens,
+                inputs = known?.inputs ?: or?.inputs ?: setOf(Modality.TEXT),
+                outputs = setOf(Modality.TEXT),
+                inputPerM = 0.0,
+                outputPerM = 0.0,
+                cacheReadPerM = 0.0,
+                cacheWritePerM = 0.0,
+                reasoning = true,
+                metaSource = if (free) "Cline free model" else "ClinePass subscription" + (description?.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""),
+                apiFormat = ApiFormat.OPENAI,
+            )
+        }
+        fun entries(key: String): List<Triple<String, String?, String?>> {
+            val arr = feed?.optJSONArray(key) ?: return emptyList()
+            return (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                val id = o.str("id") ?: return@mapNotNull null
+                Triple(id, o.str("name"), o.str("description"))
+            }
+        }
+        val passFeed = entries("clinePass")
+        val pass = if (passFeed.isNotEmpty()) {
+            passFeed.map { (id, name, d) -> build(id, name, d, free = false) }
+        } else {
+            CLINE_PASS_KNOWN.values.map { build(it.id, it.name, null, free = false) }
+        }
+        val free = entries("free").filterNot { (id, _, _) -> pass.any { it.id == id } }
+            .map { (id, name, d) -> build(id, name, d, free = true) }
+        return pass to free
+    }
+
+    /** Identifies this app to Cline's API the way its own clients do. */
+    private val CLINE_CLIENT_HEADERS = mapOf(
+        "HTTP-Referer" to "https://github.com/aurora-agent",
+        "X-Title" to "Aurora",
+        "X-CLIENT-TYPE" to "aurora",
+        "X-PLATFORM" to "android",
+    )
+
+    /** ClinePass models as of this release (from Cline's own catalog); the live feed takes precedence. */
+    private val CLINE_PASS_KNOWN: Map<String, ModelInfo> = listOf(
+        Triple("cline-pass/mimo-v2.6-flash", "MiMo-V2.6-Flash", Triple(1_050_000, 131_072, true)),
+        Triple("cline-pass/mimo-v2.6-pro", "MiMo-V2.6-Pro", Triple(1_050_000, 131_072, true)),
+        Triple("cline-pass/glm-5.3", "GLM-5.3", Triple(1_048_576, 131_072, false)),
+        Triple("cline-pass/glm-5.3-flash", "GLM-5.3-Flash", Triple(1_048_576, 131_072, false)),
+        Triple("cline-pass/kimi-k3", "Kimi K3", Triple(1_048_576, 131_072, false)),
+        Triple("cline-pass/deepseek-v4-pro", "DeepSeek V4 Pro", Triple(1_048_576, 131_072, false)),
+        Triple("cline-pass/deepseek-v4.1-flash", "DeepSeek V4.1 Flash", Triple(1_048_576, 131_072, false)),
+        Triple("cline-pass/qwen3.8-max", "Qwen3.8 Max", Triple(1_000_000, 65_536, false)),
+        Triple("cline-pass/qwen3.7-max", "Qwen3.7 Max", Triple(1_000_000, 131_072, false)),
+        Triple("cline-pass/qwen3.7-plus", "Qwen3.7 Plus", Triple(1_000_000, 131_072, false)),
+        Triple("cline-pass/minimax-m3", "MiniMax-M3", Triple(1_048_576, 131_072, false)),
+        Triple("cline-pass/muse-spark-1.3-contributor", "Muse Spark 1.3 Contributor", Triple(1_048_576, 131_072, false)),
+        Triple("cline-pass/mimo-v2.5-pro", "MiMo-V2.5-Pro", Triple(1_050_000, 131_072, false)),
+        Triple("cline-pass/mimo-v2.5", "MiMo-V2.5", Triple(1_050_000, 131_072, true)),
+    ).associate { (id, name, spec) ->
+        id to ModelInfo(
+            id = id,
+            name = name,
+            providerId = "cline",
+            contextTokens = spec.first,
+            maxOutputTokens = spec.second,
+            inputs = if (spec.third) setOf(Modality.TEXT, Modality.IMAGE, Modality.AUDIO, Modality.VIDEO) else setOf(Modality.TEXT),
+        )
     }
 
     /** Reads the rich fields OpenRouter returns; plain servers just leave them null. */

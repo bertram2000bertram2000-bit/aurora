@@ -116,13 +116,13 @@ class OpenAiCompatProvider(
         var usage: Usage? = null
         var truncated = false
 
-        Http.postSse("$baseUrl/chat/completions", headers, JsonBody(body.toString(), blobs)).collect { line ->
+        Http.postSse("$baseUrl/chat/completions", headers, JsonBody(body.toString(), blobs), "${preset.name} · ${model.id}").collect { line ->
             val data = sseData(line) ?: return@collect
             if (data.isEmpty() || data == "[DONE]") return@collect
             val obj = runCatching { JSONObject(data) }.getOrNull() ?: return@collect
             obj.optJSONObject("error")?.let { err ->
                 // OpenRouter reports upstream failures inside the stream with an HTTP-like code.
-                throw ApiException(err.optInt("code", 0).takeIf { it > 0 }, err.str("message") ?: err.toString())
+                throw streamError("${preset.name} · ${model.id}", obj, err.optInt("code", 0).takeIf { it > 0 })
             }
             obj.optJSONObject("usage")?.let { usage = parseUsage(it) }
             if (obj.optJSONArray("choices")?.optJSONObject(0)?.str("finish_reason") == "length") truncated = true

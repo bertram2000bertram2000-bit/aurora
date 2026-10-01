@@ -102,6 +102,8 @@ data class Usage(
     /** US dollars. Reported by the provider when it can (OpenRouter), otherwise estimated from list prices. */
     val cost: Double? = null,
     val costEstimated: Boolean = false,
+    /** Covered by a flat subscription (ClinePass): no per-token charge. */
+    val subscription: Boolean = false,
 ) {
     /** Input tokens billed at the full rate. */
     val uncached: Int get() = (input - cached - cacheWrite).coerceAtLeast(0)
@@ -130,6 +132,8 @@ data class ChatUiState(
     val retryStatus: String? = null,
     /** Model this chat uses instead of the app-wide selection (subagents, or picked in a subagent chat). */
     val modelOverride: ModelInfo? = null,
+    /** One-off message from the app shown above the composer (e.g. what a rewind restored). */
+    val notice: String? = null,
     /** Bumped on every change so the list can follow streaming output. */
     val revision: Int = 0,
 )

@@ -30,6 +30,8 @@ object AppGraph {
     fun store(context: Context): SettingsStore =
         storeRef ?: synchronized(this) {
             storeRef ?: SettingsStore(context.applicationContext).also {
+                com.aurora.agent.provider.DebugLog.init(context.applicationContext.filesDir)
+                com.aurora.agent.provider.DebugLog.installCrashHandler()
                 it.applySeedKeys(
                     mapOf(
                         "openrouter" to BuildConfig.SEED_OPENROUTER,

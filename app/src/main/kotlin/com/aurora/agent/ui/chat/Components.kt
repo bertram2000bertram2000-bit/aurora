@@ -1,9 +1,5 @@
 package com.aurora.agent.ui.chat
 
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
-import androidx.compose.ui.input.nestedscroll.NestedScrollSource
-import androidx.compose.ui.unit.Velocity
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -135,15 +131,4 @@ fun CodeSurface(text: String, modifier: Modifier = Modifier) {
             softWrap = false,
         )
     }
-}
-
-/**
- * Keeps a list inside a bottom sheet from dragging the sheet. Without it, a fast fling to the top
- * hands its leftover speed to the sheet, which reads it as a swipe down and closes. The sheet still
- * closes from its handle, the scrim, the back gesture and the close button.
- */
-val SheetScrollGuard: NestedScrollConnection = object : NestedScrollConnection {
-    override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset = available
-
-    override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity = available
 }

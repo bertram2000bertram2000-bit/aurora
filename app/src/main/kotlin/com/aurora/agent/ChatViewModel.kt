@@ -75,6 +75,21 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     fun stopJob(jobId: String) = session.stopJob(jobId)
     fun undo(toolId: String) = session.undo(toolId)
     fun retryLast() = session.retryLast()
+    fun clearNotice() = session.clearNotice()
+
+    /** Undoable file changes made after a user message (shown before editing, resending or reverting). */
+    fun changesAfter(messageId: String): Int = session.changesAfter(messageId)
+
+    /** Edit, resend or revert to a user message; REVERT hands its text back via [onRestoreText]. */
+    fun rewind(messageId: String, mode: ChatSession.Rewind, newText: String?, undoFiles: Boolean, onRestoreText: (String) -> Unit) {
+        val chat = session.id
+        session.rewind(messageId, mode, newText, undoFiles) { text ->
+            if (text != null) {
+                drafts[chat] = text
+                onRestoreText(text)
+            }
+        }
+    }
     fun cancelQueued(id: String) = session.cancelQueued(id)
     fun takeQueuedForEdit(id: String): String? = session.takeQueuedForEdit(id)
 
