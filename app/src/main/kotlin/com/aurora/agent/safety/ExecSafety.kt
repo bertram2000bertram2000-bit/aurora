@@ -58,6 +58,9 @@ class ExecSafety(context: Context) {
             a.verdict == Verdict.BLOCK -> GateDecision(Gate.BLOCK, a.reasonText() + ". Aurora never runs this, in any mode")
             a.askCodes.any { it !in o.acknowledge } -> GateDecision(Gate.ALLOW)
             a.askCodes.isNotEmpty() || o.acknowledge.isNotEmpty() || o.allowUnrevertible -> GateDecision(Gate.ASK)
+            // Auto-edit: an ordinary command the guard finds no risk in runs without asking. It is checkpointed first,
+            // so Undo and "revert" still work.
+            mode == PermissionMode.AUTO_EDIT && a.verdict == Verdict.ALLOW -> GateDecision(Gate.ALLOW)
             else -> null
         }
     }
@@ -84,6 +87,8 @@ class ExecSafety(context: Context) {
             a.verdict == Verdict.BLOCK -> GateDecision(Gate.BLOCK, a.reasonText() + ". Aurora never runs this, in any mode")
             codes.any { it !in o.acknowledge } -> GateDecision(Gate.ALLOW)
             codes.isNotEmpty() || o.acknowledge.isNotEmpty() -> GateDecision(Gate.ASK)
+            // Auto-edit: commands that only read (dumpsys, pm list, getprop…) need no approval. Changes still ask.
+            mode == PermissionMode.AUTO_EDIT && a.verdict == Verdict.ALLOW && !a.mutating -> GateDecision(Gate.ALLOW)
             else -> null
         }
     }

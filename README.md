@@ -4,6 +4,9 @@ An Android AI agent: chat with any model through your own API keys, and let it w
 
 ## Features
 
+**Auto-edit runs ordinary commands (1.11.1)**
+- In Auto-edit mode, terminal commands the guard finds no risk in run without asking (they are still checkpointed). Risky ones keep asking. See [RELEASE-1.11.1.md](RELEASE-1.11.1.md).
+
 **Full terminal, with a safety net (1.11.0)**
 - The agent has a full Termux shell and Python, with no needless limits. Every command that changes files is checkpointed first, and "Revert to here", the Undo card or a plain "revert" restores it. Forbidden actions carry AUR-B codes, risky ones AUR-A codes (acknowledge + approval each time), and approval cards explain in plain words what a command does. See [RELEASE-1.11.0.md](RELEASE-1.11.0.md).
 

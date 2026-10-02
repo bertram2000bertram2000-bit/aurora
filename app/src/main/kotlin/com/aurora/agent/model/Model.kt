@@ -9,7 +9,7 @@ enum class Role { USER, ASSISTANT }
 enum class PermissionMode(val label: String, val blurb: String) {
     READ_ONLY("Read-only", "Reads only. Every change is blocked."),
     ASK("Ask", "Reads run freely. Edits and deletes ask first."),
-    AUTO_EDIT("Auto-edit", "Edits run freely. Deletes and moves ask."),
+    AUTO_EDIT("Auto-edit", "Edits and ordinary commands run freely. Deletes, moves and risky commands ask."),
     FULL_AUTO("Full auto", "Nothing asks. Still limited to the workspace.")
 }
 
