@@ -1,3 +1,4 @@
+test_a_kept_stream_and_later_calls_still_work (__main__.SessionTest.test_a_kept_stream_and_later_calls_still_work) ... ok
 test_an_aurora_variable_reaches_the_session (__main__.SessionTest.test_an_aurora_variable_reaches_the_session) ... ok
 test_big_output_is_cut_but_the_session_stays_healthy (__main__.SessionTest.test_big_output_is_cut_but_the_session_stays_healthy) ... ok
 test_concurrent_callers_take_turns_and_all_succeed (__main__.SessionTest.test_concurrent_callers_take_turns_and_all_succeed) ... ok
@@ -17,6 +18,7 @@ test_module_namespace_name (__main__.SessionTest.test_module_namespace_name) ...
 test_named_sessions_are_separate (__main__.SessionTest.test_named_sessions_are_separate) ... ok
 test_no_code_is_a_usage_error (__main__.SessionTest.test_no_code_is_a_usage_error) ... ok
 test_none_result_is_not_printed (__main__.SessionTest.test_none_result_is_not_printed) ... ok
+test_output_keeps_the_order_it_happened_in (__main__.SessionTest.test_output_keeps_the_order_it_happened_in) ... ok
 test_reset_forgets_variables_but_keeps_the_process (__main__.SessionTest.test_reset_forgets_variables_but_keeps_the_process) ... ok
 test_sleep_is_interrupted_by_the_time_limit (__main__.SessionTest.test_sleep_is_interrupted_by_the_time_limit) ... ok
 test_slow_import_is_paid_once (__main__.SessionTest.test_slow_import_is_paid_once) ... ok
@@ -34,7 +36,7 @@ test_time_limit_stops_a_busy_loop_and_keeps_the_session (__main__.SessionTest.te
 test_unicode_both_ways (__main__.SessionTest.test_unicode_both_ways) ... ok
 
 ----------------------------------------------------------------------
-Ran 34 tests in 16.981s
+Ran 36 tests in 17.161s
 
 OK
 exit=0

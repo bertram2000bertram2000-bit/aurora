@@ -1,6 +1,6 @@
-# Validation logs for 1.13.0
+# Validation logs for 1.13.1
 
-Produced on a development computer (Linux, 2 cores) with `bash backend-tests/run-kotlin.sh`, `bash backend-tests/run.sh` and the Python tests named below. Each log ends with its exit status.
+Produced on a development computer (Linux, 2 cores) as an ordinary non-root user with an empty environment (no `TMPDIR`, no `PYTHONUNBUFFERED`), the way GitHub's build machine runs them, with `bash backend-tests/run-kotlin.sh`, `bash backend-tests/run.sh` and the Python tests named below. Each log ends with its exit status.
 
 | File | What |
 |---|---|

@@ -21,7 +21,10 @@ class Base(unittest.TestCase):
         os.makedirs(self.home)
         self.script = os.path.join(self.tmp, 'aurora-py.py')
         pathlib.Path(self.script).write_text(TEXT)
-        self.env = dict(os.environ, TMPDIR=self.tmp, HOME=self.home, AURORA_PY_IDLE='600')
+        # Termux does not set PYTHONUNBUFFERED, and a CI runner does not either; a development container may. Without it Python
+        # block-buffers stdout when it is not a terminal, which is the case the session has to cope with.
+        self.env = {k: v for k, v in os.environ.items() if k != 'PYTHONUNBUFFERED'}
+        self.env.update(TMPDIR=self.tmp, HOME=self.home, AURORA_PY_IDLE='600')
         self.sessions = set()
 
     def tearDown(self):
@@ -60,6 +63,20 @@ class SessionTest(Base):
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertEqual(p.stdout.split(), ['out', 'child'])
         self.assertEqual(p.stderr.split(), ['err', 'childerr'])
+
+    def test_output_keeps_the_order_it_happened_in(self):
+        # print() and a child process (os.system, subprocess) write to the same file; Python's own buffer must not reorder them.
+        p = self.run_code('import os, sys\nprint("a")\nos.system("echo b")\nsys.stdout.write("c")\nos.system("echo d")\n'
+                          'sys.stderr.write("e")\nos.system("echo f 1>&2")\nprint("g")')
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(p.stdout, 'a\nb\ncd\ng\n')
+        self.assertEqual(p.stderr, 'ef\n')
+
+    def test_a_kept_stream_and_later_calls_still_work(self):
+        self.run_code('import sys\nkept = sys.stdout\nprint("one")')
+        p = self.run_code('kept.write("two\\n")\nimport os\nos.system("echo three")\nprint("four")')
+        self.assertEqual(p.stdout, 'two\nthree\nfour\n')
+        self.assertEqual(self.run_code('print("five")').stdout, 'five\n')
 
     def test_subprocess_run_with_capture_returns(self):
         p = self.run_code('import subprocess\nr = subprocess.run(["echo", "hi"], capture_output=True, text=True)\nr.stdout', timeout=20)

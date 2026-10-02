@@ -3,10 +3,11 @@ import java.io.File
 
 private var failures = 0
 private lateinit var base: File
-private fun sh(script: String): String {
+private fun sh(script: String, env: Map<String, String?> = emptyMap()): String {
     val pb = ProcessBuilder("bash", "-c", script)
     pb.environment()["AURORA_CP_ROOT"] = File(base, "cp").path
     pb.environment()["HOME"] = File(base, "home").path
+    for ((k, v) in env) if (v == null) pb.environment().remove(k) else pb.environment()[k] = v
     pb.redirectErrorStream(true)
     val p = pb.start()
     val out = p.inputStream.bufferedReader().readText()
@@ -235,6 +236,40 @@ fun main() {
     // 9i. the normal mode is unchanged: FULL never watches
     val (fid, fsn) = watch(listOf(rw.path), CheckpointScripts.Mode.FULL)
     ok("FULL mode always saves", fsn.ok && !fsn.watching && File(base, "cp/$fid/r1.tar").exists(), fsn.lines.toString())
+
+    // 10. no usable temporary folder. A shell that is not Termux's (Shizuku's, a bare environment, a CI runner) has no TMPDIR, and
+    // Termux's own tmp path cannot be created there by anyone but root. The scripts must then keep their work files beside the
+    // checkpoints instead of reporting every unchanged folder as changed. TMPDIR below a regular file can never be created, as root or not.
+    val blocker = File(base, "not-a-folder").apply { writeText("x") }
+    val noTmp = mapOf("TMPDIR" to File(blocker, "tmp").path, "PREFIX" to null)
+    val nt = File(home, "no tmp proj").apply { mkdirs() }
+    File(nt, "a.txt").writeText("alpha\n"); File(nt, "d").mkdirs(); File(nt, "d/b.txt").writeText("beta\n")
+    val ntBefore = tree(nt)
+    val nid = CheckpointScripts.newId(); Thread.sleep(3)
+    val nsn = CheckpointScripts.parse(sh(CheckpointScripts.snapshot(nid, listOf(nt.path), nt.path, "python3 job.py"), noTmp))
+    ok("no tmp folder: snapshot ok", nsn.ok, nsn.lines.toString())
+    val nsl = CheckpointScripts.parse(sh(CheckpointScripts.seal(nid), noTmp))
+    ok("no tmp folder: an unchanged folder is seen as unchanged", nsl.unchanged, nsl.lines.toString())
+    ok("no tmp folder: and its checkpoint is dropped", !File(base, "cp/$nid").exists())
+    val nid2 = CheckpointScripts.newId(); Thread.sleep(3)
+    CheckpointScripts.parse(sh(CheckpointScripts.snapshot(nid2, listOf(nt.path), nt.path, "python3 job.py"), noTmp))
+    sh("echo changed > '${nt.path}/a.txt' && rm -rf '${nt.path}/d'")
+    val nsl2 = CheckpointScripts.parse(sh(CheckpointScripts.seal(nid2), noTmp))
+    ok("no tmp folder: a change is seen", !nsl2.unchanged && nsl2.changedRoots.size == 1, nsl2.lines.toString())
+    val nrv = CheckpointScripts.parse(sh(CheckpointScripts.revert(nid2, false), noTmp))
+    ok("no tmp folder: revert is exact", nrv.ok && nrv.exact && !nrv.partial, nrv.lines.toString())
+    ok("no tmp folder: the folder is back", tree(nt) == ntBefore)
+    ok("no tmp folder: the work files went beside the checkpoints", File(base, "cp/.tmp").isDirectory)
+    ok("no tmp folder: and none are left", File(base, "cp/.tmp").list().orEmpty().none { it.startsWith("aurora-walk.") })
+
+    // 10b. when even that is impossible the fingerprint must not claim "same as before"
+    val nid3 = CheckpointScripts.newId(); Thread.sleep(3)
+    CheckpointScripts.parse(sh(CheckpointScripts.snapshot(nid3, listOf(nt.path), nt.path, "python3 job.py"), noTmp))
+    deleteTree(File(base, "cp/.tmp")); File(base, "cp/.tmp").writeText("blocked")
+    val bsl = CheckpointScripts.parse(sh(CheckpointScripts.seal(nid3), noTmp))
+    ok("a walk that cannot start is never reported as unchanged", !bsl.unchanged && bsl.changedRoots.size == 1, bsl.lines.toString())
+    ok("and the checkpoint is kept", File(base, "cp/$nid3").exists())
+    File(base, "cp/.tmp").delete()
 
     deleteTree(base)
     println(if (failures == 0) "\nALL PASSED" else "\n$failures FAILED")

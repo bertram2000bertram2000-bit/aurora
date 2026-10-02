@@ -1,4 +1,4 @@
-# Aurora 1.13.0 — faster files, faster commands, more tools
+# Aurora 1.13.1 — faster files, faster commands, more tools
 
 Goal of this release: much faster file reading and writing and command start-up, more things the agent can reach, and no extra load on the phone. Speed now comes from removing repeated work and overlapping waits, and the pacing is decided from the phone's state instead of a fixed brake.
 
@@ -6,13 +6,13 @@ Goal of this release: much faster file reading and writing and command start-up,
 
 ## Install
 
-Download `aurora-v1.13.0.zip` to Downloads, then paste this into Termux:
+Download `aurora-v1.13.1.zip` to Downloads, then paste this into Termux:
 
 ```bash
-( Z=$(ls -t ~/storage/downloads/aurora-v1.13.0*.zip | head -1) && T=$(mktemp -d ~/aurora-build.XXXXXX) && trap 'rm -rf "$T"' EXIT && unzip -q "$Z" 'aurora/build-in-termux.sh' -d "$T" && bash "$T/aurora/build-in-termux.sh" "$Z" )
+( Z=$(ls -t ~/storage/downloads/aurora-v1.13.1*.zip | head -1) && T=$(mktemp -d ~/aurora-build.XXXXXX) && trap 'rm -rf "$T"' EXIT && unzip -q "$Z" 'aurora/build-in-termux.sh' -d "$T" && bash "$T/aurora/build-in-termux.sh" "$Z" )
 ```
 
-It installs Node.js if Termux has none, saves your previous source in Downloads, pushes this one, watches the GitHub build and downloads the APK to `Downloads/aurora-apk/app-release.apk`. Install it over your current Aurora (same application ID, version code 32).
+It installs Node.js if Termux has none, saves your previous source in Downloads, pushes this one, watches the GitHub build and downloads the APK to `Downloads/aurora-apk/app-release.apk`. Install it over your current Aurora (same application ID, version code 33).
 
 **You do not need to paste the Termux setup command again.** The first time Aurora talks to your old bridge (v3) it replaces it with v4 by itself, when no command is running, keeping the old one as `~/.aurora/bridge.py.prev` and putting it back if the new one does not start.
 
@@ -23,6 +23,15 @@ Your audit showed Node.js and npm missing. They are now handled three ways, so i
 - The build command above installs `nodejs-lts` when `node` is missing (it never blocks the build if that fails).
 - The Termux setup command (Settings → Tools & terminal) now installs it too.
 - The new `ensure_tools` tool installs it when you ask Aurora (“install node” or “install the toolbox”). By hand: `pkg install -y nodejs-lts`.
+
+## Fixed since 1.13.0
+
+1.13.0 never produced an APK: the GitHub build stopped in its own tests (`backend-tests/run-kotlin.sh`, 8 checks in the checkpoint suite). Two real bugs were behind it, and both are fixed here.
+
+1. **Checkpoints could not tell an unchanged folder from a changed one when Termux's tmp folder was missing.** After a command, the checkpoint code fingerprints the folder again, and it needed a temporary work folder for that. Without a `TMPDIR` it fell back to Termux's own tmp path, which only a user who can create `/data/...` can make. On the build machine (an ordinary user) that failed, the fingerprint came back empty, and every folder looked changed: the checkpoint was never dropped and a revert always said "approximate". On my own machine the tests ran as root, which can create that path, so they passed there. The work files now go to `TMPDIR`, else Termux's tmp, else beside the checkpoints (a folder the script has to write anyway). If no work folder can be made at all, the fingerprint is a value that never equals anything, so the result is "changed" and the checkpoint is kept, never "unchanged".
+2. **`aurora-py` could print output in the wrong order.** Python holds `print()` output in a buffer when stdout is a file, while a program started by the code (`os.system`, `subprocess`) writes straight to the file, so its lines came out first. Output is now written through for the length of each call.
+
+Why my tests missed them: I had run the suites as root and in a container that sets `PYTHONUNBUFFERED`. Both are now removed from the way they run, and the full run was repeated as an ordinary user with an empty environment, which is how GitHub runs it. New tests reproduce both bugs (a `TMPDIR` that can never be created; output ordering with child processes). Against the 1.13.0 files the checkpoint tests fail 12 checks as an ordinary user; with the fix they all pass.
 
 ## What changed
 
@@ -68,11 +77,11 @@ File reading and writing stays as safe as before: names are checked, symlinks ar
 
 All of these run in the GitHub build before the APK is compiled (a failing test stops the build and prints which one):
 
-- `backend-tests/run-kotlin.sh`: 1,024 checks in 20 groups, including the guard and checkpoint suites, search, governor and shell prelude, jobs, direct file layer and file tools (both modes compared on the same trees, symlink escapes, FIFOs, case renames, undo), Termux bridge (including the update of a real v3 bridge to v4 and both rollback cases, the setup command, Node.js in it), and the three new tools against a scripted phone.
-- `backend-tests/pysession_test.py`: 34 tests of `aurora-py` with real processes (state persistence, capture of child processes, timeouts that `except Exception` cannot swallow, concurrency, idle exit, socket permissions).
+- `backend-tests/run-kotlin.sh`: 1,034 checks in 20 groups, including the guard and checkpoint suites, search, governor and shell prelude, jobs, direct file layer and file tools (both modes compared on the same trees, symlink escapes, FIFOs, case renames, undo), Termux bridge (including the update of a real v3 bridge to v4 and both rollback cases, the setup command, Node.js in it), and the three new tools against a scripted phone.
+- `backend-tests/pysession_test.py`: 36 tests of `aurora-py` with real processes (state persistence, capture of child processes, timeouts that `except Exception` cannot swallow, concurrency, idle exit, socket permissions).
 - `backend-tests/bridge_memory_test.py`, `search_setup_test.py`, `search_launcher_test.py` and the Java process tests as before.
 
-Logs of this run are in `validation/`.
+Logs of this run are in `validation/`. They were produced as an ordinary (non-root) user with an empty environment, like GitHub's build machine.
 
 ## Suggested checks on the phone
 

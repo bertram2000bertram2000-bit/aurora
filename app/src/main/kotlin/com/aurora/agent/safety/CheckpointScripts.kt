@@ -54,9 +54,15 @@ object CheckpointScripts {
 
     private const val COMMON = """
         set -u
-        export TMPDIR="§{TMPDIR:-§{PREFIX:-/data/data/com.termux/files/usr}/tmp}"
-        mkdir -p -- "§TMPDIR" 2>/dev/null
         CPROOT="§{AURORA_CP_ROOT:-§HOME/.aurora/checkpoints}"
+        # Work files (the folder walks' lists) go to TMPDIR, or to Termux's tmp folder when TMPDIR is not set. A shell that
+        # is not Termux's (Shizuku's, a bare environment) has neither, and the Termux path cannot be created there, so
+        # the work files then go beside the checkpoints, a folder this script has to be able to write anyway.
+        T="§{TMPDIR:-§{PREFIX:-/data/data/com.termux/files/usr}/tmp}"
+        if ! { mkdir -p -- "§T" 2>/dev/null && [ -d "§T" ] && [ -w "§T" ]; }; then
+          T="§CPROOT/.tmp"; mkdir -p -- "§T" 2>/dev/null
+        fi
+        export TMPDIR="§T"; unset T
         # Priority is not set here: the command's own wrapper (Aurora's performance governor) has already decided how
         # hard the phone may be pushed, and everything started below inherits it.
         NICE=(env)
@@ -146,9 +152,11 @@ object CheckpointScripts {
         fp3() {
           local W
           if [ -d "§1" ] && [ ! -L "§1" ]; then
-            W="§(mktemp -d "§TMPDIR/aurora-walk.XXXXXX")" || return 1
+            # A walk that cannot even start must not look like a folder that is the same as before: this value never
+            # equals a fingerprint or itself, so the caller sees "changed" (seal), "later changes" (revert) or "differs".
+            W="§(mktemp -d "§TMPDIR/aurora-walk.XXXXXX" 2>/dev/null)" || { echo "unreadable-§§-§RANDOM-§SECONDS"; return 0; }
             walk "§1" "§W" 0
-            cat "§W/fp"; rm -rf -- "§W"
+            cat "§W/fp" 2>/dev/null || echo "unreadable-§§-§RANDOM-§SECONDS"; rm -rf -- "§W"
           elif [ -e "§1" ] || [ -L "§1" ]; then
             find "§1" -maxdepth 0 -printf '\t%y\t%s\t%T@\t%l\t%m\0' 2>/dev/null | LC_ALL=C sort -z | sha256sum | cut -d' ' -f1
           else

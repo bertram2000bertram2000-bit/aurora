@@ -15,7 +15,7 @@ internal object TermuxScripts {
 #   aurora-py --status | --reset | --stop [--session NAME]
 # The last expression's value is shown like in a notebook. Only the Termux user can reach a session: its socket is in a
 # private folder and mode 600. A session ends by itself after AURORA_PY_IDLE seconds (default 1800) without a call.
-import argparse, ast, fcntl, gc, json, os, signal, socket, subprocess, sys, tempfile, time, traceback
+import argparse, ast, fcntl, gc, io, json, os, signal, socket, subprocess, sys, tempfile, time, traceback
 
 VERSION = 1
 LIMIT = 200000
@@ -101,6 +101,12 @@ def run_code(ns, code, cwd, timeout, env):
     saved = (os.dup(1), os.dup(2))
     os.dup2(out_f.fileno(), 1)  # captured at the file-descriptor level, so os.system() and child processes show up too
     os.dup2(err_f.fileno(), 2)
+    # Write-through streams for the length of the call. Python's own stdout buffer (it is a block buffer whenever stdout is not
+    # a terminal) would hold print() output until the end, while a child process (os.system, subprocess) writes straight to the
+    # file: the child's lines would come out first. Written through, everything arrives in the order it happened.
+    real_streams = (sys.stdout, sys.stderr)
+    sys.stdout = io.TextIOWrapper(io.FileIO(1, "w", closefd=False), encoding="utf-8", errors="backslashreplace", write_through=True)
+    sys.stderr = io.TextIOWrapper(io.FileIO(2, "w", closefd=False), encoding="utf-8", errors="backslashreplace", write_through=True)
     old_handler = signal.signal(signal.SIGALRM, on_alarm)
     try:
         try:
@@ -135,8 +141,11 @@ def run_code(ns, code, cwd, timeout, env):
         try:
             sys.stdout.flush()
             sys.stderr.flush()
+            real_streams[0].flush()  # a stream the code kept from an earlier call
+            real_streams[1].flush()
         except Exception:
             pass
+        sys.stdout, sys.stderr = real_streams
         os.dup2(saved[0], 1)
         os.dup2(saved[1], 2)
         os.close(saved[0])
