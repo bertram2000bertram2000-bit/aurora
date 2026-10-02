@@ -119,7 +119,9 @@ object MapRenderer {
                     decode(dark)?.let { return@async Tile(tx, ty, it, false) }
                     decode(light)?.let { return@async Tile(tx, ty, it, true) }
                     val sub = "abcd"[Math.floorMod(x + ty, 4)]
-                    download("https://$sub.basemaps.cartocdn.com/dark_all/$z/$x/$ty@2x.png", dark)?.let { return@async Tile(tx, ty, it, false) }
+                    val carto = "https://$sub.basemaps.cartocdn.com/dark_all/$z/$x/$ty@2x.png"
+                    com.aurora.agent.service.MapTiles.keyed(carto)?.let { k -> download(k, dark)?.let { return@async Tile(tx, ty, it, false) } }
+                    download(carto, dark)?.let { return@async Tile(tx, ty, it, false) }
                     // CARTO unreachable: OpenStreetMap's own tiles, darkened when drawn.
                     download("https://tile.openstreetmap.org/$z/$x/$ty.png", light)?.let { return@async Tile(tx, ty, it, true) }
                     Tile(tx, ty, null, false)

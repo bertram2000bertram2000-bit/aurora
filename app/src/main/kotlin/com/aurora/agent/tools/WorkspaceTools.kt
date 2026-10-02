@@ -6,11 +6,14 @@ import com.aurora.agent.data.UndoRecord
 import com.aurora.agent.data.UndoStore
 import com.aurora.agent.model.DiffLine
 import com.aurora.agent.model.ModelEvent
+import com.aurora.agent.model.PermissionMode
 import com.aurora.agent.model.ToolResult
 import com.aurora.agent.model.Workspace
 import com.aurora.agent.model.formatBytes
 import com.aurora.agent.model.newId
 import com.aurora.agent.provider.USER_AGENT
+import com.aurora.agent.safety.CheckpointScripts
+import com.aurora.agent.safety.ExecSafety
 import com.aurora.agent.service.TermuxRunner
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -42,6 +45,7 @@ class WorkspaceTools(
 ) : ToolRuntime {
 
     private val appContext = context.applicationContext
+    private val safety by lazy { ExecSafety(appContext) }
 
     private fun bgProp() = prop("boolean", "Run as a background job and return immediately with a job id. Check it later with job_output.")
     private fun timeoutProp() = prop("integer", "Time limit in seconds. Defaults come from the user's settings.")
@@ -177,15 +181,19 @@ class WorkspaceTools(
             ToolSpec(
                 "run_command",
                 "Run a shell command in the user's Termux (bash) with the workspace folder as the working directory. " +
-                    "Python, pip, git, curl and anything the user installed in Termux are available; install more with " +
-                    "'pkg install -y' or 'pip install'. Returns the exit code, stdout and stderr (long output is truncated). " +
-                    "Use it to run scripts, tests, builds, formatters and data processing. Commands are not limited to the " +
-                    "workspace, so stay inside it. Long tasks: set run_in_background and check with job_output. " +
+                    "This is a full shell: Python, pip, git, curl, ffmpeg and anything installed in Termux are available; install more with " +
+                    "'pkg install -y' or 'pip install'. Write and run your own scripts, build tools, process data, automate the phone " +
+                    "(termux-api, am, pm, settings) and combine them as creatively as the task needs. Returns the exit code, stdout and " +
+                    "stderr (long output is truncated). Long tasks: set run_in_background and check with job_output. " +
+                    "SAFETY NET: before a command that changes files, Aurora saves the places it will change (the working folder, and " +
+                    "any paths in backup_paths) so the user can undo it. Some actions never run (AUR-B codes); risky ones are refused " +
+                    "with a NOTICE (AUR-A codes) until you acknowledge them with a reason, and then the user approves each one. " +
                     "Usually waits for the user's approval.",
                 schema(
                     "command" to prop("string", "The bash command to run, e.g. \"python3 analyze.py data.csv\"."),
                     "run_in_background" to bgProp(),
                     "timeout_seconds" to timeoutProp(),
+                    *ExecSafety.extraProps(),
                     required = listOf("command"),
                 ),
             ),
@@ -266,6 +274,14 @@ class WorkspaceTools(
         }
     }
 
+    override fun gate(call: ModelEvent.ToolCall, mode: PermissionMode): GateDecision? {
+        if (call.name != "run_command") return null
+        val a = args(call)
+        val command = a.optString("command")
+        if (command.isBlank()) return null
+        return safety.gate(command, WorkspaceFs.realPathOf(workspace.treeUri), safety.opts(a), mode)
+    }
+
     override suspend fun preview(call: ModelEvent.ToolCall): List<DiffLine> = withContext(Dispatchers.IO) {
         try {
             val a = args(call)
@@ -298,8 +314,10 @@ class WorkspaceTools(
                 }
                 "run_command" -> {
                     val dir = WorkspaceFs.realPathOf(workspace.treeUri) ?: TermuxRunner.HOME
+                    val command = a.need("command")
                     listOf(DiffLine(DiffLine.Kind.GAP, "Runs in Termux, in $dir")) +
-                        a.need("command").lines().map { DiffLine(DiffLine.Kind.ADD, it) }
+                        command.lines().map { DiffLine(DiffLine.Kind.ADD, it) } +
+                        safety.previewLines(command, dir, safety.opts(a))
                 }
                 "web_fetch" -> listOf(DiffLine(DiffLine.Kind.GAP, "GET " + a.need("url")))
                 else -> emptyList()
@@ -507,10 +525,13 @@ class WorkspaceTools(
         val existing = fs.child(parent, name)
         if (existing != null && existing.isDirectory) throw ToolError("\"${fs.display(segs)}\" is a folder.")
         val previous = existing?.let { fs.readBytes(it) }
-        val doc = existing ?: fs.createFile(parent, name)
-        fs.writeBytes(doc, content.toByteArray(Charsets.UTF_8))
         val undoId = newId()
-        undoStore.put(UndoRecord(undoId, workspace.id, "write", fs.display(segs), existed = previous != null), previous)
+        val bytes = content.toByteArray(Charsets.UTF_8)
+        undoStore.put(UndoRecord(undoId, workspace.id, "write", fs.display(segs), existed = previous != null,
+            afterHash = UndoStore.hash(bytes), applied = false), previous)
+        val doc = existing ?: fs.createFile(parent, name)
+        fs.writeBytes(doc, bytes)
+        undoStore.markApplied(workspace.id, undoId)
         val diff = lineDiff(previous?.let { decode(it) }.orEmpty(), content)
         val verb = if (previous == null) "Created" else "Wrote"
         return ToolResult(
@@ -530,9 +551,12 @@ class WorkspaceTools(
         val old = decode(previous)
         val updated = applyEdits(old, a)
         if (updated == old) throw ToolError("The edit changes nothing (new text equals old text).")
-        fs.writeBytes(doc, updated.toByteArray(Charsets.UTF_8))
         val undoId = newId()
-        undoStore.put(UndoRecord(undoId, workspace.id, "write", fs.display(segs), existed = true), previous)
+        val bytes = updated.toByteArray(Charsets.UTF_8)
+        undoStore.put(UndoRecord(undoId, workspace.id, "write", fs.display(segs), existed = true,
+            afterHash = UndoStore.hash(bytes), applied = false), previous)
+        fs.writeBytes(doc, bytes)
+        undoStore.markApplied(workspace.id, undoId)
         val diff = lineDiff(old, updated)
         val count = a.optJSONArray("edits")?.length() ?: 1
         return ToolResult(
@@ -554,9 +578,10 @@ class WorkspaceTools(
         if (fs.find(to) != null) throw ToolError("\"${fs.display(to)}\" already exists.")
         val fromDir = fs.parentOf(from, create = false)
         val toDir = fs.parentOf(to, create = true)
-        fs.move(doc, fromDir, toDir, to.last())
         val undoId = newId()
-        undoStore.put(UndoRecord(undoId, workspace.id, "move", fs.display(to), existed = true, fromPath = fs.display(from)), null)
+        undoStore.put(UndoRecord(undoId, workspace.id, "move", fs.display(to), existed = true, fromPath = fs.display(from), applied = false), null)
+        fs.move(doc, fromDir, toDir, to.last())
+        undoStore.markApplied(workspace.id, undoId)
         return ToolResult(
             output = "Moved ${fs.display(from)} to ${fs.display(to)}.",
             summary = "Moved ${fs.display(from)} → ${fs.display(to)}",
@@ -571,13 +596,15 @@ class WorkspaceTools(
         if (segs.first() == WorkspaceFs.TRASH) throw ToolError("Items in .trash can only be removed by you, not the agent.")
         val doc = fs.require(segs)
         val parent = fs.parentOf(segs, create = false)
-        val trashName = stamp() + "_" + segs.last()
-        fs.move(doc, parent, fs.trashDir(), trashName)
+        val trashName = stamp() + "_" + newId() + "_" + segs.last()
         val undoId = newId()
         undoStore.put(
-            UndoRecord(undoId, workspace.id, "delete", fs.display(segs), existed = true, trashPath = WorkspaceFs.TRASH + "/" + trashName),
+            UndoRecord(undoId, workspace.id, "delete", fs.display(segs), existed = true,
+                trashPath = WorkspaceFs.TRASH + "/" + trashName, applied = false),
             null,
         )
+        fs.move(doc, parent, fs.trashDir(), trashName)
+        undoStore.markApplied(workspace.id, undoId)
         return ToolResult(
             output = "Moved ${fs.display(segs)} to ${WorkspaceFs.TRASH}/$trashName.",
             summary = "Deleted ${fs.display(segs)} (in .trash)",
@@ -594,10 +621,20 @@ class WorkspaceTools(
         val background = a.optBoolean("run_in_background", false)
         val timeout = timeoutFor("run_command", call.args, settings(), background)
         val dir = WorkspaceFs.realPathOf(workspace.treeUri)
-        val r = TermuxRunner.run(appContext, command, dir, timeout)
-        r.error?.let { throw ToolError(it) }
+        val prepared = safety.prepare(command, dir, safety.opts(a))
+        val r = try {
+            TermuxRunner.run(appContext, command, dir, timeout)
+        } catch (t: Throwable) {
+            safety.finish(prepared) // keep the checkpoint honest even if the run was cancelled or crashed
+            throw t
+        }
+        val finished = safety.finish(prepared)
+        r.error?.let {
+            if (finished.undoId == null) throw ToolError(it)
+        }
         val code = r.exitCode
         val sb = StringBuilder()
+        r.error?.let { sb.append("Error: ").append(it).append('\n') }
         if (dir == null) sb.append("(The workspace isn't on local storage, so this ran in the Termux home folder.)\n")
         sb.append("exit code: ").append(code?.toString() ?: "unknown").append('\n')
         if (code == 124) sb.append("The command was stopped after ${timeout}s (time limit).\n")
@@ -605,11 +642,14 @@ class WorkspaceTools(
         if (r.stdoutTruncated) sb.append("… stdout was truncated by Termux; redirect to a file and read it for the full output.\n")
         if (r.stderr.isNotEmpty()) sb.append("--- stderr ---\n").append(r.stderr.trimEnd()).append('\n')
         if (r.stdout.isEmpty() && r.stderr.isEmpty()) sb.append("(no output)\n")
+        if (finished.note.isNotBlank()) sb.append("[checkpoint] ").append(finished.note).append('\n')
+        if (finished.undoId != null) sb.append("[checkpoint id: ").append(finished.undoId).append(" — the user can undo this, or you can restore it with the checkpoint tool]\n")
         val firstLine = command.lineSequence().first().take(50)
         return ToolResult(
             output = sb.toString().trimEnd(),
             isError = code != 0,
-            summary = (if (code == 0) "✓ " else "Exit ${code ?: "?"} · ") + firstLine,
+            summary = (if (code == 0) "✓ " else "Exit ${code ?: "?"} · ") + firstLine + if (finished.undoId != null) " · undoable" else "",
+            undoId = finished.undoId,
         )
     }
 
@@ -693,10 +733,25 @@ class WorkspaceTools(
 
     // ---------------------------------------------------------------- undo
 
-    override suspend fun undo(undoId: String): String = withContext(Dispatchers.IO) {
+    override suspend fun undo(undoId: String): String {
+        if (CheckpointScripts.validId(undoId)) return safety.revert(undoId, false)
+        return undoFile(undoId)
+    }
+
+    private suspend fun undoFile(undoId: String): String = withContext(Dispatchers.IO) {
         val (rec, backup) = undoStore.get(workspace.id, undoId) ?: throw ToolError("Nothing to undo; the record is gone.")
         val fs = WorkspaceFs(appContext, workspace)
         val segs = fs.segments(rec.path)
+        if (rec.action == "write") {
+            if (rec.existed && backup == null) throw ToolError("The backup bytes are missing; refusing to remove the original file.")
+            val current = fs.find(segs)
+            if (rec.afterHash != null && current != null) {
+                if (current.isDirectory) throw ToolError("A folder replaced this file; backup retained.")
+                val hash = UndoStore.hash(fs.readBytes(current))
+                val original = if (!rec.applied && backup != null) UndoStore.hash(backup) else null
+                if (hash != rec.afterHash && hash != original) throw ToolError("This file changed after the saved edit, or a write was interrupted. Backup retained; inspect before restoring.")
+            }
+        }
         val message = when (rec.action) {
             "write" -> if (rec.existed && backup != null) {
                 val parent = fs.parentOf(segs, create = true)

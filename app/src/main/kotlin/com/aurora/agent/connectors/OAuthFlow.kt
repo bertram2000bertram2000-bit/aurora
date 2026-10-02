@@ -6,6 +6,8 @@ import android.net.Uri
 import android.util.Base64
 import com.aurora.agent.provider.DebugLog
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
@@ -29,7 +31,7 @@ import java.security.SecureRandom
 object OAuthFlow {
     const val PORT = 47863
     const val PATH = "/callback"
-    private const val WAIT_MS = 5 * 60_000L
+    private const val WAIT_MS = 2 * 60_000L
 
     /** One sign-in at a time: they share the loopback port. */
     private val lock = Mutex()
@@ -45,7 +47,10 @@ object OAuthFlow {
     )
 
     /** Signs in and stores the tokens. Returns a short message for the user. */
-    suspend fun signIn(context: Context, store: ConnectorStore, instanceId: String, serverUrl: String?): String = lock.withLock {
+    suspend fun signIn(context: Context, store: ConnectorStore, instanceId: String, serverUrl: String?,
+        onStage: (String) -> Unit = {}, onBrowserReady: (String) -> Unit = {}): String {
+        if (!lock.tryLock()) throw NetException("Another browser sign-in is active. Cancel it before starting a new one.")
+        try {
         val inst = store.get(instanceId) ?: throw NetException("The connector was removed.")
         val spec = store.auth(inst).oauth ?: throw NetException("This sign-in option doesn't use OAuth.")
         val redirect = spec.redirectUri()
@@ -55,14 +60,19 @@ object OAuthFlow {
         val clientSecret: String?
         if (spec.discover) {
             val url = serverUrl ?: throw NetException("No server URL.")
-            endpoints = discover(url)
+            onStage("Finding sign-in server… (30 second limit)")
+            endpoints = withTimeout(30_000) { discover(url) }
             val savedId = store.secret(inst.id, "client_id")
-            if (savedId.isNullOrBlank()) {
+            if (savedId.isNullOrBlank() || store.secret(inst.id, "client_registration_url") != endpoints.register ||
+                store.secret(inst.id, "resource") != endpoints.resource) {
                 val reg = endpoints.register
                     ?: throw NetException("The server doesn't support automatic registration. Add it as a custom connector with a token instead.")
-                val (id, secret) = registerClient(reg, redirect, endpoints.scopes)
+                onStage("Registering Aurora… (15 second limit)")
+                val (id, secret) = withTimeout(15_000) { registerClient(reg, redirect, endpoints.scopes) }
+                currentCoroutineContext().ensureActive()
                 store.setSecret(inst.id, "client_id", id)
                 store.setSecret(inst.id, "client_secret", secret)
+                store.setSecret(inst.id, "client_registration_url", reg)
                 clientId = id
                 clientSecret = secret
             } else {
@@ -103,6 +113,8 @@ object OAuthFlow {
                 server.soTimeout = 1000
                 // The server is listening before the browser opens, so a fast redirect can't miss it.
                 withContext(Dispatchers.Main) {
+                    onBrowserReady(authUrl)
+                    onStage("Waiting for browser sign-in… (2 minute limit; Cancel is available)")
                     context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(authUrl)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 }
                 awaitCode(server, state)
@@ -115,9 +127,12 @@ object OAuthFlow {
         form += "redirect_uri" to redirect
         form += "code_verifier" to verifier
         endpoints.resource?.let { form += "resource" to it }
-        val tokens = tokenRequest(endpoints.token, form, clientId, clientSecret, spec.basicClientAuth)
+        onStage("Finishing sign-in… (20 second limit)")
+        val tokens = withTimeout(20_000) { tokenRequest(endpoints.token, form, clientId, clientSecret, spec.basicClientAuth) }
+        currentCoroutineContext().ensureActive()
         saveTokens(store, inst.id, tokens, keepRefresh = null)
-        "Signed in."
+        return "Signed in."
+        } finally { lock.unlock() }
     }
 
     /** Gets a new access token with the refresh token. Returns false when there is none or it was rejected. */
@@ -185,7 +200,7 @@ object OAuthFlow {
                 return query["code"]!!
             }
         }
-        throw NetException("Sign-in timed out after 5 minutes.")
+        throw NetException("Browser sign-in timed out after 2 minutes. Retry or reset now.")
     }
 
     private fun page(ok: Boolean, error: String?): ByteArray {
@@ -258,17 +273,13 @@ object OAuthFlow {
         val path = runCatching { URI(serverUrl).path.orEmpty() }.getOrDefault("").trimEnd('/')
 
         var metadataUrl: String? = null
-        runCatching {
+        try {
             val probe = JSONObject().put("jsonrpc", "2.0").put("id", 0).put("method", "initialize")
                 .put("params", McpClient.initParams())
-            val r = Net.request(
-                "POST", serverUrl,
-                mapOf("Content-Type" to "application/json", "Accept" to "application/json, text/event-stream"),
-                probe.toString().toByteArray(), timeoutMs = 20_000, maxBytes = 64 * 1024,
-            )
+            val r = Net.challenge(serverUrl, probe.toString().toByteArray())
             val www = r.header("www-authenticate").orEmpty()
             metadataUrl = Regex("resource_metadata=\"([^\"]+)\"").find(www)?.groupValues?.get(1)
-        }
+        } catch (e: CancellationException) { throw e } catch (_: Exception) { /* try well-known metadata */ }
         val candidates = listOfNotNull(
             metadataUrl,
             if (path.isNotEmpty()) "$origin/.well-known/oauth-protected-resource$path" else null,
@@ -305,7 +316,7 @@ object OAuthFlow {
                 authorize = meta.getString("authorization_endpoint"),
                 token = meta.optString("token_endpoint").ifBlank { "$issuerOrigin/token" },
                 register = meta.optString("registration_endpoint").ifBlank { null },
-                scopes = scopes,
+                scopes = scopes.ifEmpty { strings(meta.optJSONArray("scopes_supported")) },
                 resource = resource,
             )
         } else {
@@ -323,7 +334,7 @@ object OAuthFlow {
         if (scopes.isNotEmpty()) body.put("scope", scopes.joinToString(" "))
         val r = Net.request(
             "POST", url, mapOf("Content-Type" to "application/json", "Accept" to "application/json"),
-            body.toString().toByteArray(), timeoutMs = 30_000,
+            body.toString().toByteArray(), timeoutMs = 15_000,
         )
         val o = runCatching { JSONObject(r.text()) }.getOrNull()
         val id = o?.optString("client_id").orEmpty()
@@ -331,10 +342,21 @@ object OAuthFlow {
         return id to o?.optString("client_secret")?.takeIf { it.isNotBlank() }
     }
 
-    private suspend fun getJson(url: String): JSONObject? = runCatching {
-        val r = Net.request("GET", url, mapOf("Accept" to "application/json"), timeoutMs = 15_000, maxBytes = 512 * 1024)
-        if (r.code in 200..299) JSONObject(r.text()) else null
-    }.getOrNull()
+    private suspend fun getJson(url: String): JSONObject? {
+        var target = url
+        try {
+            repeat(4) {
+                currentCoroutineContext().ensureActive()
+                if (URI(target).scheme != "https") return null
+                val r = Net.request("GET", target, mapOf("Accept" to "application/json"), timeoutMs = 8_000, maxBytes = 512 * 1024)
+                if (r.code in 200..299) return JSONObject(r.text())
+                if (!Net.isRedirect(r.code)) return null
+                val location = r.header("location") ?: return null
+                target = URI(target).resolve(location).toString()
+            }
+        } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+        return null
+    }
 
     private fun strings(a: JSONArray?): List<String> = if (a == null) emptyList() else List(a.length()) { a.optString(it) }.filter { it.isNotBlank() }
 

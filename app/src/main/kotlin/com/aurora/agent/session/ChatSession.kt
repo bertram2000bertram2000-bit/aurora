@@ -516,6 +516,8 @@ class ChatSession internal constructor(
         // The terminal is there in every chat: without a folder it starts in the Termux home folder.
         if (workspace() == null) parts += TerminalTools(mgr.app, jobs) { mgr.settings() }
         parts += device
+        parts += mgr.systemTools()
+        parts += com.aurora.agent.tools.SafetyTools(mgr.app) { workspace()?.let { com.aurora.agent.tools.WorkspaceFs.realPathOf(it.treeUri) } }
         parts += mgr.locationTools()
         parts += ArtifactTools(mgr.artifacts, id)
         parts += AskTools(mgr, id) { mgr.settings() }
@@ -600,8 +602,14 @@ class ChatSession internal constructor(
         val st = hub.store.state.value
         val lines = st.installed.filter { it.enabled }.map { i ->
             val d = hub.store.def(i)
-            val ready = if (hub.store.isReady(i)) "ready" else "needs setup"
-            "- ${i.id}: ${i.label} (${if (d?.isMcp == true) "MCP" else "REST"}, $ready)" + (d?.tagline?.let { " — $it" } ?: "")
+            val viaHub = i.via.takeIf { it.isNotBlank() }?.let { hub.store.get(it) }
+            if (viaHub != null && !hub.store.isReady(i)) {
+                // Connected through a hub (Rube, Zapier): the app has no token of its own, so its tools are the hub's.
+                "- ${i.id}: ${i.label} (no direct connection; use it through ${viaHub.id}'s tools)"
+            } else {
+                val ready = if (hub.store.isReady(i)) "ready" else "needs setup"
+                "- ${i.id}: ${i.label} (${if (d?.isMcp == true) "MCP" else "REST"}, $ready)" + (d?.tagline?.let { " — $it" } ?: "")
+            }
         }
         val head = if (lines.isEmpty()) "No connectors are installed." else "Installed connectors:\n" + lines.joinToString("\n")
         val discovery = if (st.agentCanInstall) "Connector discovery is on: you may suggest and install connectors (the user approves each install)."
@@ -909,7 +917,8 @@ class ChatSession internal constructor(
         val limitSec = timeoutFor(call.name, call.args, settings, background)
         // Termux enforces the command's own limit and still reports its output, so give it a head start.
         val graceMs = when (call.name) {
-            "run_command" -> COMMAND_GRACE_MS
+            // Saving the checkpoint before the command (and sealing it after) happens inside the call.
+            "run_command" -> COMMAND_GRACE_MS + CHECKPOINT_GRACE_MS
             // These end themselves at their limit with a friendlier message.
             "ask_user", "connector_install" -> 5_000L
             else -> 0L
@@ -1336,6 +1345,7 @@ class ChatSession internal constructor(
         const val MAX_RETRIES = 8
         const val FLUSH_MS = 40L
         const val COMMAND_GRACE_MS = 10_000L
+        const val CHECKPOINT_GRACE_MS = 150_000L
         const val MAX_JOB_OUTPUT = 20_000
     }
 }

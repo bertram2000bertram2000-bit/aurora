@@ -79,6 +79,11 @@ data class Installed(
     val installedBy: String = "you",
     /** Set for custom connectors: their definition lives with the instance. */
     val custom: ConnectorDef? = null,
+    /**
+     * Id of the installed hub connector (Rube, Zapier) this app is reached through. The app itself
+     * has no token of its own, so it stays "needs setup" and the AI is told to use the hub's tools.
+     */
+    val via: String = "",
 ) {
     fun policyFor(kind: ActionKind): Policy = when (kind) {
         ActionKind.READ -> readPolicy
@@ -348,6 +353,7 @@ class ConnectorStore(context: Context) {
         .put("statusOk", i.statusOk ?: JSONObject.NULL)
         .put("installedAt", i.installedAt).put("installedBy", i.installedBy)
         .put("custom", i.custom?.toJson() ?: JSONObject.NULL)
+        .put("via", i.via)
 
     private fun instFromJson(o: JSONObject): Installed {
         fun pol(key: String, def: Policy) = runCatching { Policy.valueOf(o.optString(key)) }.getOrDefault(def)
@@ -375,6 +381,7 @@ class ConnectorStore(context: Context) {
             installedAt = o.optLong("installedAt", System.currentTimeMillis()),
             installedBy = o.optString("installedBy", "you"),
             custom = o.optJSONObject("custom")?.let { runCatching { ConnectorDef.fromJson(it) }.getOrNull() },
+            via = o.optString("via"),
         )
     }
 

@@ -38,6 +38,12 @@ jobs:
       - name: Accept SDK licenses
         run: "(yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses > /dev/null) || true"
 
+      - name: Test system process backend
+        run: bash backend-tests/run.sh
+
+      - name: Test search setup and restore
+        run: python3 backend-tests/search_setup_test.py
+
       - name: Build release APK
         env:
           AURORA_SEED_OPENROUTER: ${{ secrets.AURORA_SEED_OPENROUTER }}

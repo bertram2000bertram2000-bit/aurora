@@ -107,7 +107,12 @@ class CompositeTools(private val parts: List<ToolRuntime>) : ToolRuntime {
 
     /** Undo ids come from workspace tools, or from device tools (marked with their prefix). */
     override suspend fun undo(undoId: String): String {
-        val owner = if (undoId.startsWith(DeviceTools.UNDO_PREFIX)) parts.firstOrNull { it is DeviceTools } else null
+        val owner = when {
+            com.aurora.agent.safety.CheckpointScripts.validId(undoId) -> parts.firstOrNull { it is SafetyTools }
+            undoId.startsWith(DeviceTools.UNDO_PREFIX) -> parts.firstOrNull { it is DeviceTools }
+            undoId.startsWith(SystemTools.UNDO_PREFIX) -> parts.firstOrNull { it is SystemTools }
+            else -> null
+        }
         return (owner ?: parts.first()).undo(undoId)
     }
 

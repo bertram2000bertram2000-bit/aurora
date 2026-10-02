@@ -89,13 +89,26 @@ class SessionManager(
 
     internal fun deviceTools(): DeviceTools = device
 
+    private val system: com.aurora.agent.tools.SystemTools by lazy {
+        com.aurora.agent.tools.SystemTools(app, com.aurora.agent.data.SystemRecoveryStore(app)) { settings() }
+    }
+    internal fun systemTools(): com.aurora.agent.tools.SystemTools = system
+
+    /** Recovery remains reachable even if the original chat is gone or another folder is active. */
+    internal suspend fun restoreFile(workspaceId: String, undoId: String): String {
+        if (workspaceId == DeviceTools.UNDO_SCOPE) return device.undo(undoId)
+        val ws = workspace(workspaceId) ?: throw com.aurora.agent.tools.ToolError("Reattach the original workspace to restore this backup.")
+        return com.aurora.agent.tools.WorkspaceTools(app, ws, undoStore, com.aurora.agent.tools.JobRegistry(),
+            { settings() }, null, "recovery", device).undo(undoId)
+    }
+
     /** Where the phone is; asks for the permission when needed. Tests replace it. */
     internal var locationSource: LocationSource = AndroidLocationSource(app)
 
     private val location: LocationTools by lazy {
         LocationTools(
             { locationSource.current() },
-            googleKey = { store.apiKey(GOOGLE_MAPS_KEY_ID) },
+            googleKey = { store.apiKey(GOOGLE_MAPS_KEY_ID)?.takeIf { isGoogleMapsKey(it) } },
             imagery = com.aurora.agent.tools.GeoImagery(java.io.File(app.filesDir, "tool-images")),
         )
     }
@@ -451,3 +464,9 @@ class SessionManager(
 
 /** Vault entry for the optional Google Maps Platform key (Places, Routes, Maps Embed). */
 const val GOOGLE_MAPS_KEY_ID = "google-maps"
+
+/**
+ * Google Maps Platform keys are always "AIza" plus 35 letters, digits, - or _. Anything else
+ * (another map service's key) would only make every Google call fail, so it's never used for Google.
+ */
+fun isGoogleMapsKey(key: String): Boolean = Regex("^AIza[0-9A-Za-z_-]{35}$").matches(key.trim())

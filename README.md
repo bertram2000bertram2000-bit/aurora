@@ -4,6 +4,23 @@ An Android AI agent: chat with any model through your own API keys, and let it w
 
 ## Features
 
+**Full terminal, with a safety net (1.11.0)**
+- The agent has a full Termux shell and Python, with no needless limits. Every command that changes files is checkpointed first, and "Revert to here", the Undo card or a plain "revert" restores it. Forbidden actions carry AUR-B codes, risky ones AUR-A codes (acknowledge + approval each time), and approval cards explain in plain words what a command does. See [RELEASE-1.11.0.md](RELEASE-1.11.0.md).
+
+**Connector sign-in via Rube / Zapier (1.10.3)**
+- Apps that need their own developer registration (Google Drive, Gmail, Outlook…) now connect through Rube or Zapier from the app's own page: hub sign-in, then the app's approval page. See [RELEASE-1.10.3.md](RELEASE-1.10.3.md).
+
+**SearXNG repair (1.10.1)**
+- SearXNG now installs directly in Termux, avoiding the PRoot child-process hang seen on some Android 16 kernels. Every long setup step has a deadline and failed steps stop the installation.
+- The previous search launcher and active installation pointer are saved before switching; the installer prints a restore command. Existing Debian files and native package installations are retained.
+- [RELEASE-1.10.1.md](RELEASE-1.10.1.md) has the installation and build commands.
+
+**Android access and recovery (new in 1.10)**
+- Full installed-app inventory through Android, actual capability diagnostics, and a separate Shizuku Android terminal (ADB shell or root), plus screen capture and undoable setting edits
+- Durable file backups saved before mutations; saved recovery records reachable in Settings → Device access after restart
+- Connector setup has stage/time limits, immediate Cancel/reset and a browser retry button; Rube now uses Composio Connect
+- See [RELEASE-1.10.0.md](RELEASE-1.10.0.md) for setup, recovery limits and the paste-ready Termux build command
+
 **Models and providers**
 - OpenRouter, Anthropic, OpenAI, Google Gemini, OpenCode Zen, OpenCode Go, Cline, and any OpenAI-compatible server (Groq, DeepSeek, LM Studio, Ollama…) via a custom base URL
 - API keys encrypted with AES-256-GCM under a key held in the Android Keystore
@@ -22,7 +39,7 @@ An Android AI agent: chat with any model through your own API keys, and let it w
 - Results from connectors are treated as data, never as instructions; binary downloads are saved to a file the agent can read
 
 **Web**
-- The model's own web search when its maker runs one (GPT-4.1/5, o3, Claude, Gemini 3, Grok 4, Perplexity; through OpenRouter with the native engine pinned, or Claude on the Anthropic API). Every other model gets Aurora's free web_search, never OpenRouter's paid fallback. Aurora's search asks SearXNG running in Termux on the phone first (many engines at once, no key or quota; one setup command in Settings, started automatically) and falls back to DuckDuckGo (DuckDuckGo, or Brave / Tavily / Exa / SerpApi when that connector is set up); web_fetch works in every chat
+- The model's own web search when its maker runs one (GPT-4.1/5, o3, Claude, Gemini 3, Grok 4, Perplexity; through OpenRouter with the native engine pinned, or Claude on the Anthropic API). Every other model gets Aurora's free web_search, never OpenRouter's paid fallback. Aurora's search asks SearXNG running in Termux on the phone first (many engines at once, no key or quota; one setup command in Settings, started automatically) and falls back to DuckDuckGo, DuckDuckGo Lite, Bing (RSS) and Mojeek in turn; an empty result lists what each engine answered. Settings → Web search shows why SearXNG isn't running, with its log; web_fetch works in every chat
 - The current date and time ride along with every message, so the model always knows when "now" is
 - The Termux terminal (run_command) in every chat, also without a folder (it starts in the Termux home folder)
 
@@ -116,3 +133,8 @@ With a Cline key, the Cline model list starts with the ClinePass models (`cline-
 ## Built-in keys (optional)
 
 Keys can be baked into your own build without committing them: set repository secrets `AURORA_SEED_OPENROUTER`, `AURORA_SEED_OPENCODE` (used for OpenCode Zen and Go) and `AURORA_SEED_CLINE`. On first launch the app stores each one encrypted, exactly like a typed key. Removing a key in Settings is permanent; it won't be re-added.
+
+
+## Search setup fix in 1.10.2
+
+Includes the missing setuptools-scm build dependency, installs the exact msgspec 0.21.1 required by SearXNG, and supplies Termux libxml2/libxslt for the pinned lxml 6.1.3 source build. Retries resume a downloaded incomplete install at the same SearXNG commit. Activation backups, restore, step deadlines and fail-fast behavior are preserved.

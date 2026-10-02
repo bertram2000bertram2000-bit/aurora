@@ -32,7 +32,7 @@ object ToolCatalog {
         "edit_file", "write_file" -> ToolKind.WRITE
         "delete_file", "move_file" -> ToolKind.DESTRUCTIVE
         "web_fetch", "web_search" -> ToolKind.NETWORK
-        "run_command" -> ToolKind.EXEC
+        "run_command", "run_system_command", "system_setting", "system_recovery", "system_screenshot" -> ToolKind.EXEC
         "device_write", "device_edit", "device_delete" -> ToolKind.STRICT
         "get_location", "find_places", "show_route" -> ToolKind.LOCATION
         else -> ToolKind.READ
@@ -40,7 +40,7 @@ object ToolCatalog {
 
     /** Tools whose calls may run as background jobs. */
     val BACKGROUNDABLE = setOf(
-        "run_command", "search_files", "device_search", "web_fetch", "web_search", "spawn_agent", "ask_user",
+        "run_command", "run_system_command", "search_files", "device_search", "web_fetch", "web_search", "spawn_agent", "ask_user",
         "connector_call", "connector_request",
     )
 
@@ -144,10 +144,11 @@ fun timeoutFor(name: String, args: String, s: Settings, background: Boolean): In
     val max = s.maxTimeoutSec
     if (background && name != "ask_user" && name != "connector_install") return max
     val default = when (name) {
-        "run_command" -> s.commandTimeoutSec
+        "run_command", "run_system_command", "system_setting", "system_recovery" -> s.commandTimeoutSec
         "spawn_agent" -> max
         "ask_user", "connector_install" -> ToolCatalog.ASK_DEFAULT_TIMEOUT_SEC
         "connector_call", "connector_request" -> maxOf(s.toolTimeoutSec, 120)
+        "web_search" -> maxOf(s.toolTimeoutSec, 150)
         "job_output" -> maxOf(s.toolTimeoutSec, 75)
         else -> s.toolTimeoutSec
     }

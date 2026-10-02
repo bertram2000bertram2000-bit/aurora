@@ -1,6 +1,7 @@
 package com.aurora.agent.data
 
 import android.content.Context
+import android.util.AtomicFile
 import org.json.JSONObject
 import java.io.File
 
@@ -16,6 +17,9 @@ data class UndoRecord(
     val existed: Boolean,
     val fromPath: String? = null,
     val trashPath: String? = null,
+    val time: Long = System.currentTimeMillis(),
+    val afterHash: String? = null,
+    val applied: Boolean = true,
 )
 
 class UndoStore(context: Context) {
@@ -26,26 +30,29 @@ class UndoStore(context: Context) {
     @Synchronized
     fun put(record: UndoRecord, backup: ByteArray?) {
         val d = dir(record.workspaceId)
-        backup?.let { File(d, "${record.id}.bin").writeBytes(it) }
+        // Persist the backup first; a failed backup must prevent the original mutation.
+        backup?.let { atomicWrite(File(d, "${record.id}.bin"), it) }
         val o = JSONObject()
             .put("id", record.id)
             .put("ws", record.workspaceId)
             .put("action", record.action)
             .put("path", record.path)
             .put("existed", record.existed)
+            .put("time", record.time)
+            .put("applied", record.applied)
         record.fromPath?.let { o.put("from", it) }
         record.trashPath?.let { o.put("trash", it) }
-        File(d, "${record.id}.json").writeText(o.toString())
-        prune(d)
+        record.afterHash?.let { o.put("afterHash", it) }
+        atomicWrite(File(d, "${record.id}.json"), o.toString().toByteArray(Charsets.UTF_8))
     }
 
     @Synchronized
     fun get(workspaceId: String, id: String): Pair<UndoRecord, ByteArray?>? {
         val d = dir(workspaceId)
         val meta = File(d, "$id.json")
-        if (!meta.exists()) return null
+        if (!meta.exists() && !File(meta.path + ".bak").exists()) return null
         return runCatching {
-            val o = JSONObject(meta.readText())
+            val o = JSONObject(String(AtomicFile(meta).readFully(), Charsets.UTF_8))
             val rec = UndoRecord(
                 id = o.getString("id"),
                 workspaceId = o.getString("ws"),
@@ -54,25 +61,44 @@ class UndoStore(context: Context) {
                 existed = o.getBoolean("existed"),
                 fromPath = if (o.has("from")) o.getString("from") else null,
                 trashPath = if (o.has("trash")) o.getString("trash") else null,
+                time = o.optLong("time", meta.lastModified()),
+                afterHash = if (o.has("afterHash")) o.getString("afterHash") else null,
+                applied = o.optBoolean("applied", true),
             )
             val bin = File(d, "$id.bin")
-            rec to (if (bin.exists()) bin.readBytes() else null)
+            rec to (if (bin.exists() || File(bin.path + ".bak").exists()) AtomicFile(bin).readFully() else null)
         }.getOrNull()
     }
 
     @Synchronized
     fun remove(workspaceId: String, id: String) {
         val d = dir(workspaceId)
-        File(d, "$id.json").delete()
-        File(d, "$id.bin").delete()
+        AtomicFile(File(d, "$id.json")).delete()
+        AtomicFile(File(d, "$id.bin")).delete()
     }
 
-    /** Keeps the newest 300 records per workspace. */
-    private fun prune(d: File) {
-        val metas = d.listFiles()?.filter { f -> f.name.endsWith(".json") }?.sortedByDescending { it.lastModified() } ?: return
-        metas.drop(300).forEach { m ->
-            m.delete()
-            File(d, m.name.removeSuffix(".json") + ".bin").delete()
-        }
+    @Synchronized
+    fun markApplied(workspaceId: String, id: String) {
+        val (record, _) = get(workspaceId, id) ?: error("Undo record is missing; original backup retained if present.")
+        put(record.copy(applied = true), null)
+    }
+
+    @Synchronized
+    fun list(): List<UndoRecord> = root.listFiles().orEmpty().filter { it.isDirectory }.flatMap { d ->
+        d.listFiles().orEmpty().filter { it.name.endsWith(".json") || it.name.endsWith(".json.bak") }
+            .map { it.name.removeSuffix(".bak").removeSuffix(".json") }.distinct()
+            .mapNotNull { get(d.name, it)?.first }
+    }.sortedByDescending { it.time }
+
+    private fun atomicWrite(file: File, bytes: ByteArray) {
+        val atomic = AtomicFile(file)
+        val stream = atomic.startWrite()
+        try { stream.write(bytes); atomic.finishWrite(stream) }
+        catch (e: Exception) { atomic.failWrite(stream); throw e }
+    }
+
+    companion object {
+        fun hash(bytes: ByteArray): String = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(bytes).joinToString("") { "%02x".format(it.toInt() and 255) }
     }
 }

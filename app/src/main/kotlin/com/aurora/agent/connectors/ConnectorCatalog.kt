@@ -155,15 +155,15 @@ internal val mcpConnectors: List<ConnectorDef> = listOf(
         docs = "https://docs.apify.com/platform/integrations/mcp",
     ),
     mcp(
-        id = "rube-mcp", name = "Rube (500+ apps)", icon = "Ru", color = 0xFF6D28D9,
-        url = "https://rube.app/mcp",
+        id = "rube-mcp", name = "Rube / Composio Connect", icon = "Ru", color = 0xFF6D28D9,
+        url = "https://connect.composio.dev/mcp",
         tagline = "One sign-in: Gmail, Drive, Calendar, Slack, GitHub, Notion and 500+ more",
         description = "Composio's Rube MCP server. Sign in once in your browser; then connect each app (Gmail, Google Drive, " +
             "Calendar, Sheets, Outlook, Slack, GitHub, Notion, Linear, Jira…) with its normal sign-in page the first time the AI needs it. " +
             "No developer accounts or tokens needed.",
         capabilities = listOf("Gmail, Google Drive, Calendar, Sheets, Docs", "Outlook, Teams, OneDrive", "Slack, Discord, GitHub, Notion, Linear and 500+ more"),
         auths = listOf(mcpSignIn("Sign in with Rube")),
-        docs = "https://rube.app",
+        docs = "https://docs.composio.dev/docs/composio-connect",
     ),
     mcp(
         id = "zapier-oauth", name = "Zapier", icon = "Z", color = 0xFFFF4F00,

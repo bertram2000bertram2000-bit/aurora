@@ -39,7 +39,7 @@ internal object Net {
 
     fun open(url: String, method: String, headers: Map<String, String>, timeoutMs: Int = 60_000): HttpURLConnection {
         val conn = URL(url).openConnection() as HttpURLConnection
-        conn.connectTimeout = 20_000
+        conn.connectTimeout = minOf(20_000, timeoutMs)
         conn.readTimeout = timeoutMs
         conn.instanceFollowRedirects = false
         conn.useCaches = false
@@ -98,6 +98,20 @@ internal object Net {
             val (bytes, cut) = stream?.use { readLimited(it, maxBytes) } ?: (ByteArray(0) to false)
             val hdrs = conn.headerFields.orEmpty().filterKeys { it != null }.mapKeys { it.key.lowercase() }
             NetResponse(code, hdrs, bytes, url, cut)
+        }
+    }
+
+    /** OAuth discovery only needs the challenge headers; never wait for an open-ended SSE body. */
+    suspend fun challenge(url: String, body: ByteArray): NetResponse {
+        val conn = open(url, "POST", mapOf("Content-Type" to "application/json",
+            "Accept" to "application/json, text/event-stream"), timeoutMs = 10_000)
+        return cancellable(conn) {
+            conn.doOutput = true
+            conn.setFixedLengthStreamingMode(body.size)
+            conn.outputStream.use { it.write(body) }
+            val code = conn.responseCode
+            val headers = conn.headerFields.orEmpty().filterKeys { it != null }.mapKeys { it.key.lowercase() }
+            NetResponse(code, headers, ByteArray(0), url, false)
         }
     }
 

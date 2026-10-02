@@ -168,10 +168,10 @@ fun ToolsCard(settings: Settings, onTimeouts: (Int, Int, Int) -> Unit) {
         Text("Phone-wide reading & fast search", style = MaterialTheme.typography.titleMedium, color = Aurora.Ink)
         val fast = remember(checkKey) { com.aurora.agent.tools.DirectFiles.granted() }
         Text(
-            "With Android's \"All files access\" the agent can read any file on the phone (Download, Documents, DCIM, SD " +
+            "With Android's \"All files access\" the agent can read shared files on the phone (Download, Documents, DCIM, SD " +
                 "cards), in every chat, without asking. Changing or deleting anything outside the chat's folder always waits " +
                 "for your approval, even in Full auto, and can be undone. Workspace searches also read files directly: " +
-                "typically 5 to 20 times faster. Aurora's own data (your keys) stays off limits.",
+                "typically 5 to 20 times faster. Other apps' private data still needs separate privileges. Aurora's own data (your keys) stays off limits to these file tools.",
             style = MaterialTheme.typography.bodySmall,
             color = Aurora.InkDim,
         )
@@ -325,6 +325,11 @@ fun LocationCard() {
     var saved by remember { mutableStateOf(store.apiKey(com.aurora.agent.session.GOOGLE_MAPS_KEY_ID).orEmpty()) }
     var key by remember { mutableStateOf(saved) }
     var reveal by remember { mutableStateOf(false) }
+    var keyError by remember { mutableStateOf<String?>(null) }
+    var cartoSaved by remember { mutableStateOf(store.apiKey(com.aurora.agent.service.MapTiles.CARTO_KEY_ID).orEmpty()) }
+    var cartoKey by remember { mutableStateOf(cartoSaved) }
+    var cartoReveal by remember { mutableStateOf(false) }
+    val usingGoogle = saved.isNotBlank() && com.aurora.agent.session.isGoogleMapsKey(saved)
 
     Column(
         Modifier.fillMaxWidth().glass(RoundedCornerShape(18.dp), tint = 0.55f).padding(14.dp),
@@ -357,8 +362,11 @@ fun LocationCard() {
         )
         OutlinedTextField(
             value = key,
-            onValueChange = { key = it.trim() },
-            label = { Text("API key") },
+            onValueChange = {
+                key = it.trim()
+                keyError = null
+            },
+            label = { Text("Google Maps API key") },
             singleLine = true,
             visualTransformation = if (reveal) androidx.compose.ui.text.input.VisualTransformation.None
             else androidx.compose.ui.text.input.PasswordVisualTransformation(),
@@ -375,8 +383,22 @@ fun LocationCard() {
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             PillButton("Save", {
-                store.setApiKey(com.aurora.agent.session.GOOGLE_MAPS_KEY_ID, key.ifBlank { null })
-                saved = key
+                if (key.isNotBlank() && !com.aurora.agent.session.isGoogleMapsKey(key) && com.aurora.agent.service.MapTiles.looksLikeCartoKey(key)) {
+                    // A CARTO basemaps key: it belongs in the CARTO slot below.
+                    store.setApiKey(com.aurora.agent.service.MapTiles.CARTO_KEY_ID, key)
+                    com.aurora.agent.service.MapTiles.cartoKey = key
+                    cartoSaved = key
+                    cartoKey = key
+                    key = saved
+                    keyError = "That's a CARTO basemaps key, so it's saved as your CARTO key below."
+                } else if (key.isNotBlank() && !com.aurora.agent.session.isGoogleMapsKey(key)) {
+                    keyError = "That isn't a Google Maps Platform key (those start with \"AIza\" and are 39 characters). " +
+                        "OpenStreetMap needs no key at all: leave this empty and Aurora uses OpenStreetMap for places, routes and the map."
+                } else {
+                    keyError = null
+                    store.setApiKey(com.aurora.agent.session.GOOGLE_MAPS_KEY_ID, key.ifBlank { null })
+                    saved = key
+                }
             }, enabled = key != saved)
             if (saved.isNotBlank()) {
                 PillButton("Remove", {
@@ -387,9 +409,62 @@ fun LocationCard() {
             }
             Spacer(Modifier.weight(1f))
             Text(
-                if (saved.isNotBlank()) "Using Google" else "Using OpenStreetMap",
+                if (usingGoogle) "Using Google" else "Using OpenStreetMap",
                 style = MaterialTheme.typography.labelMedium,
-                color = if (saved.isNotBlank()) Aurora.Mint else Aurora.InkDim,
+                color = if (usingGoogle) Aurora.Mint else Aurora.InkDim,
+            )
+        }
+        val problem = keyError ?: if (saved.isNotBlank() && !usingGoogle) {
+            "The saved key isn't a Google Maps Platform key (those start with \"AIza\"), so Aurora ignores it and uses " +
+                "OpenStreetMap, which needs no key. Remove it, or replace it with a Google key."
+        } else null
+        problem?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = if (it.startsWith("That's a CARTO")) Aurora.Mint else Aurora.Amber) }
+
+        Text("CARTO basemaps key (optional)", style = MaterialTheme.typography.titleMedium, color = Aurora.Ink)
+        Text(
+            "The dark map in the chat and the map views the agent looks at are CARTO basemaps. They work without a key; " +
+                "a free key from carto.com/basemaps/apikey raises the monthly tile limit. Aurora adds it to every CARTO tile " +
+                "request and falls back to the keyless tiles if the key is refused.",
+            style = MaterialTheme.typography.bodySmall,
+            color = Aurora.InkDim,
+        )
+        OutlinedTextField(
+            value = cartoKey,
+            onValueChange = { cartoKey = it.trim() },
+            label = { Text("CARTO key") },
+            singleLine = true,
+            visualTransformation = if (cartoReveal) androidx.compose.ui.text.input.VisualTransformation.None
+            else androidx.compose.ui.text.input.PasswordVisualTransformation(),
+            trailingIcon = {
+                Text(
+                    if (cartoReveal) "Hide" else "Show",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = Aurora.InkDim,
+                    modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { cartoReveal = !cartoReveal }.padding(8.dp),
+                )
+            },
+            colors = fieldColors(),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            PillButton("Save", {
+                store.setApiKey(com.aurora.agent.service.MapTiles.CARTO_KEY_ID, cartoKey.ifBlank { null })
+                com.aurora.agent.service.MapTiles.cartoKey = cartoKey.ifBlank { null }
+                cartoSaved = cartoKey
+            }, enabled = cartoKey != cartoSaved)
+            if (cartoSaved.isNotBlank()) {
+                PillButton("Remove", {
+                    store.setApiKey(com.aurora.agent.service.MapTiles.CARTO_KEY_ID, null)
+                    com.aurora.agent.service.MapTiles.cartoKey = null
+                    cartoSaved = ""
+                    cartoKey = ""
+                }, filled = false, color = Aurora.Danger)
+            }
+            Spacer(Modifier.weight(1f))
+            Text(
+                if (cartoSaved.isNotBlank()) "Key in use" else "Keyless",
+                style = MaterialTheme.typography.labelMedium,
+                color = if (cartoSaved.isNotBlank()) Aurora.Mint else Aurora.InkDim,
             )
         }
     }

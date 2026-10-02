@@ -353,14 +353,17 @@ class DeviceTools(
         if (f.isDirectory) throw ToolError("\"${display(f)}\" is a folder.")
         guardTrash(f)
         val previous = if (f.exists()) backupOf(f) else null
+        val bytes = content.toByteArray(Charsets.UTF_8)
+        val undoId = UNDO_PREFIX + newId()
+        undoStore.put(UndoRecord(undoId, UNDO_SCOPE, "write", f.path, existed = previous != null,
+            afterHash = UndoStore.hash(bytes), applied = false), previous)
         f.parentFile?.let { if (!it.exists() && !it.mkdirs()) throw ToolError("Couldn't create the folder ${display(it)}.") }
         try {
-            f.writeText(content)
+            atomicReplace(f, bytes)
         } catch (e: Exception) {
             throw ToolError("Couldn't write ${display(f)}: ${e.message}")
         }
-        val undoId = UNDO_PREFIX + newId()
-        undoStore.put(UndoRecord(undoId, UNDO_SCOPE, "write", f.path, existed = previous != null), previous)
+        undoStore.markApplied(UNDO_SCOPE, undoId)
         val diff = lineDiff(previous?.let { decode(it) }.orEmpty(), content)
         val verb = if (previous == null) "Created" else "Wrote"
         return ToolResult(
@@ -378,13 +381,16 @@ class DeviceTools(
         val old = decode(previous)
         val updated = TextEdits.apply(old, a)
         if (updated == old) throw ToolError("The edit changes nothing (new text equals old text).")
+        val bytes = updated.toByteArray(Charsets.UTF_8)
+        val undoId = UNDO_PREFIX + newId()
+        undoStore.put(UndoRecord(undoId, UNDO_SCOPE, "write", f.path, existed = true,
+            afterHash = UndoStore.hash(bytes), applied = false), previous)
         try {
-            f.writeText(updated)
+            atomicReplace(f, bytes)
         } catch (e: Exception) {
             throw ToolError("Couldn't write ${display(f)}: ${e.message}")
         }
-        val undoId = UNDO_PREFIX + newId()
-        undoStore.put(UndoRecord(undoId, UNDO_SCOPE, "write", f.path, existed = true), previous)
+        undoStore.markApplied(UNDO_SCOPE, undoId)
         val diff = lineDiff(old, updated)
         return ToolResult(output = "Edited ${display(f)}.", summary = "Edited ${display(f)} ${diffStats(diff)}", diff = diff, undoId = undoId)
     }
@@ -395,9 +401,10 @@ class DeviceTools(
         if (f.path == homeCanon || f.parentFile == null) throw ToolError("Refusing to delete a storage root.")
         guardTrash(f)
         val target = trashTarget(f)
-        if (!f.renameTo(target)) throw ToolError("Couldn't move ${display(f)} to the trash (Android refused).")
         val undoId = UNDO_PREFIX + newId()
-        undoStore.put(UndoRecord(undoId, UNDO_SCOPE, "delete", f.path, existed = true, trashPath = target.path), null)
+        undoStore.put(UndoRecord(undoId, UNDO_SCOPE, "delete", f.path, existed = true, trashPath = target.path, applied = false), null)
+        if (!f.renameTo(target)) throw ToolError("Couldn't move ${display(f)} to the trash (Android refused).")
+        undoStore.markApplied(UNDO_SCOPE, undoId)
         return ToolResult(
             output = "Moved ${display(f)} to ${display(target)}. The user can restore it with Undo.",
             summary = "Deleted ${display(f)} (in .aurora-trash)",
@@ -408,7 +415,7 @@ class DeviceTools(
 
     /** Where a deleted item goes: shared storage's trash, or a trash next to it on other volumes. */
     private fun trashTarget(f: File): File {
-        val name = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date()) + "_" + f.name
+        val name = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date()) + "_" + newId() + "_" + f.name
         val dir = if (f.path.startsWith("$homeCanon/")) File(homeCanon, TRASH) else File(f.parentFile, TRASH)
         if (!dir.exists() && !dir.mkdirs()) throw ToolError("Couldn't create ${display(dir)}.")
         return File(dir, name)
@@ -430,10 +437,19 @@ class DeviceTools(
     override suspend fun undo(undoId: String): String = withContext(Dispatchers.IO) {
         val (rec, backup) = undoStore.get(UNDO_SCOPE, undoId) ?: throw ToolError("Nothing to undo; the record is gone.")
         val f = File(rec.path)
+        if (rec.action == "write") {
+            if (rec.existed && backup == null) throw ToolError("The backup bytes are missing; refusing to remove the original file.")
+            if (rec.afterHash != null && f.exists()) {
+                if (!f.isFile) throw ToolError("A folder replaced this file; backup retained.")
+                val hash = UndoStore.hash(backupOf(f))
+                val original = if (!rec.applied && backup != null) UndoStore.hash(backup) else null
+                if (hash != rec.afterHash && hash != original) throw ToolError("This file changed after the saved edit, or a write was interrupted. Backup retained; inspect before restoring.")
+            }
+        }
         val message = when (rec.action) {
             "write" -> if (rec.existed && backup != null) {
                 f.parentFile?.mkdirs()
-                f.writeBytes(backup)
+                atomicReplace(f, backup)
                 "Restored the previous ${display(f)}."
             } else {
                 if (f.exists()) {
@@ -454,6 +470,16 @@ class DeviceTools(
         }
         undoStore.remove(UNDO_SCOPE, undoId)
         message
+    }
+
+    /** Same-directory replacement avoids truncating the original if writing is interrupted. */
+    private fun atomicReplace(file: File, bytes: ByteArray) {
+        val parent = file.parentFile ?: throw ToolError("Can't replace a storage root.")
+        val temp = File(parent, ".aurora-write-${newId()}.tmp")
+        try {
+            java.io.FileOutputStream(temp).use { it.write(bytes); it.fd.sync() }
+            if (!temp.renameTo(file)) throw ToolError("Atomic replacement refused by Android; original file was kept.")
+        } finally { temp.delete() }
     }
 
     // ---------------------------------------------------------------- helpers

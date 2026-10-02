@@ -2,45 +2,136 @@ package com.aurora.agent.service
 
 import android.content.Context
 import com.aurora.agent.connectors.Net
+import com.aurora.agent.provider.DebugLog
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 
 /**
- * SearXNG, the self-hosted metasearch engine, running in Termux (inside proot-distro Debian) on
- * 127.0.0.1:8888. Aurora's web_search asks it first and falls back to DuckDuckGo. When it isn't
- * running, Aurora starts it through the Termux bridge, at most every two minutes.
+ * SearXNG, the self-hosted metasearch engine, running directly in Termux on
+ * 127.0.0.1:8888. Aurora's web_search asks it first and falls back to other free engines.
+ *
+ * When it isn't answering, Aurora rewrites the launcher (~/.aurora/searxng.sh, from the asset
+ * searxng-start.sh) through Termux and runs it. The launcher starts SearXNG in its own session so
+ * nothing that ends the calling command ends SearXNG, logs to ~/.aurora/searxng.log, and reports
+ * running / starting / launched / not-installed. When SearXNG doesn't come up, the status carries
+ * the actual reason and the last log lines.
  */
 object Searxng {
     const val DEFAULT_URL = "http://127.0.0.1:8888"
 
-    @Volatile private var lastStart = 0L
+    private val NOT_INSTALLED = Status(
+        false,
+        "SearXNG isn't installed in Termux yet. Copy the setup command, paste it into Termux, then come back here.",
+        installed = false,
+    )
 
-    /** The one-time Termux command that installs and autostarts SearXNG. */
+    /** What the last check found. [installed] is false when the setup command hasn't been run. */
+    data class Status(val ok: Boolean, val message: String, val installed: Boolean = true, val log: String = "")
+
+    @Volatile private var lastLaunch = 0L
+    @Volatile private var crashedAt = 0L
+    @Volatile private var crashStatus: Status? = null
+    @Volatile private var notInstalledAt = 0L
+
+    /** The one-time Termux command that installs SearXNG, writes the launcher and starts it. */
     fun setupCommand(context: Context): String =
-        context.assets.open("searxng-setup.sh").bufferedReader().use { it.readText() }
+        asset(context, "searxng-setup.sh").replace("#AURORA_LAUNCHER#", asset(context, "searxng-start.sh").trimEnd('\n'))
 
-    suspend fun healthy(base: String): Boolean = runCatching {
-        Net.request("GET", base.trimEnd('/') + "/healthz", timeoutMs = 2_500, maxBytes = 4096).code in 200..299
-    }.getOrDefault(false)
+    private fun asset(context: Context, name: String): String =
+        context.assets.open(name).bufferedReader().use { it.readText() }
+
+    /** Writes the current launcher to ~/.aurora/searxng.sh, then runs it with [arg]. */
+    private fun launcherCommand(context: Context, arg: String): String =
+        "mkdir -p ~/.aurora && cat > ~/.aurora/searxng.sh <<'AURORA_EOF'\n" +
+            asset(context, "searxng-start.sh").trimEnd('\n') +
+            "\nAURORA_EOF\nchmod +x ~/.aurora/searxng.sh && ~/.aurora/searxng.sh $arg"
+
+    private fun isLocal(base: String) = base.contains("127.0.0.1") || base.contains("localhost")
+
+    /** Null when SearXNG answers /healthz; otherwise why it doesn't, in plain words. */
+    suspend fun probe(base: String): String? = try {
+        val r = Net.request("GET", base.trimEnd('/') + "/healthz", timeoutMs = 6_000, maxBytes = 4096)
+        if (r.code in 200..299) null else "SearXNG answered HTTP ${r.code} at $base"
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: java.net.ConnectException) {
+        "Nothing is listening at $base (SearXNG isn't running)"
+    } catch (e: java.net.SocketTimeoutException) {
+        "SearXNG at $base didn't answer in time (still starting, or stuck)"
+    } catch (e: Exception) {
+        "Couldn't reach $base: ${e.message ?: e.javaClass.simpleName}"
+    }
 
     /**
-     * True when SearXNG answers. A local one that isn't running is started through Termux
-     * (the script the setup command installed) and given up to 20 seconds to come up.
+     * Makes sure SearXNG answers, starting a local one through Termux when needed and waiting up to
+     * [waitMs] for it. [force] retries even right after a crash (the Settings "Check" button).
      */
-    suspend fun ensureRunning(context: Context, base: String): Boolean {
-        if (healthy(base)) return true
-        val local = base.contains("127.0.0.1") || base.contains("localhost")
-        if (!local || !TermuxRunner.isInstalled(context) || !TermuxRunner.hasPermission(context)) return false
+    suspend fun ensureRunning(context: Context, base: String, waitMs: Long, force: Boolean = false): Status {
+        val first = probe(base) ?: return Status(true, "SearXNG is running")
+        if (!isLocal(base)) return Status(false, first)
         val now = System.currentTimeMillis()
-        if (now - lastStart < 120_000) return false
-        lastStart = now
-        val r = runCatching {
-            TermuxRunner.run(context, "[ -x ~/.aurora/searxng.sh ] && (nohup bash ~/.aurora/searxng.sh >/dev/null 2>&1 &)", null, 15)
-        }.getOrNull() ?: return false
-        if (r.error != null || r.exitCode != 0) return false
-        repeat(14) {
-            delay(1_500)
-            if (healthy(base)) return true
+        // It crashed recently: don't make every search wait for another doomed start.
+        if (!force && now - crashedAt < 10 * 60_000) crashStatus?.let { return it }
+        if (!force && now - notInstalledAt < 2 * 60_000) return NOT_INSTALLED
+
+        if (force || now - lastLaunch > 20_000) {
+            lastLaunch = now
+            val r = TermuxRunner.run(context, launcherCommand(context, "start"), null, 25)
+            if (r.error != null) return Status(false, "Couldn't start SearXNG through Termux: ${r.error}")
+            val out = r.stdout.trim()
+            if (out.contains("not-installed")) {
+                notInstalledAt = System.currentTimeMillis()
+                return NOT_INSTALLED
+            }
+            notInstalledAt = 0
+            if (r.exitCode != 0 || out.isEmpty()) {
+                return Status(false, "The SearXNG launcher failed (exit ${r.exitCode}): " + (r.stderr.trim().ifEmpty { out }).take(400))
+            }
         }
-        return false
+
+        val deadline = System.currentTimeMillis() + waitMs
+        var polls = 0
+        while (System.currentTimeMillis() < deadline) {
+            delay(1_500)
+            if (probe(base) == null) {
+                crashedAt = 0
+                crashStatus = null
+                return Status(true, "SearXNG is running")
+            }
+            // Every ~10 s: if the process is gone, stop waiting and report why.
+            if (++polls % 6 == 0) {
+                val s = TermuxRunner.run(context, "~/.aurora/searxng.sh status", null, 10)
+                if (s.error == null && s.stdout.trim() == "stopped") break
+            }
+        }
+
+        // Still not answering: find out whether it's booting or died, and why.
+        val st = TermuxRunner.run(
+            context,
+            "~/.aurora/searxng.sh status; echo '---'; tail -n 20 ~/.aurora/searxng.log 2>/dev/null",
+            null,
+            15,
+        )
+        if (st.error != null) {
+            val why = probe(base) ?: return Status(true, "SearXNG is running")
+            return Status(false, "$why. Couldn't ask Termux why: ${st.error}")
+        }
+        val state = st.stdout.substringBefore("---").trim()
+        val log = st.stdout.substringAfter("---", "").trim()
+        val reason = probe(base) ?: return Status(true, "SearXNG is running")
+        return when {
+            state.startsWith("running") -> Status(true, "SearXNG is running")
+            state.startsWith("starting") -> {
+                val secs = state.removePrefix("starting").trim().toIntOrNull()
+                Status(false, "SearXNG is still starting" + (secs?.let { " (${it}s so far)" } ?: "") + ". Its latest startup messages are below.", log = log)
+            }
+            else -> {
+                val s = Status(false, "SearXNG started but then stopped (crashed or was closed). $reason. Its log is below.", log = log)
+                crashedAt = System.currentTimeMillis()
+                crashStatus = s
+                DebugLog.warn("searxng", "SearXNG didn't start", listOf("reason" to reason), log.takeLast(3000))
+                s
+            }
+        }
     }
 }

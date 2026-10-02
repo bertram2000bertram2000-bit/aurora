@@ -11,6 +11,9 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <!-- Lets the agent run shell commands in Termux (granted by the user at runtime). -->
     <uses-permission android:name="com.termux.permission.RUN_COMMAND" />
+    <!-- Aurora is a personal device agent: app inventory must not be a filtered list. -->
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" tools:ignore="QueryAllPackagesPermission" />
+    <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
     <!-- Optional "All files access": lets workspace search and listing read files directly, many times
          faster than through the folder grant. Only granted if the user turns it on in Settings. -->
     <uses-permission
@@ -20,6 +23,7 @@
     <!-- Android 11+ hides other apps unless declared; needed to detect and reach Termux. -->
     <queries>
         <package android:name="com.termux" />
+        <package android:name="moe.shizuku.privileged.api" />
     </queries>
 
     <application
@@ -73,6 +77,15 @@
         <receiver
             android:name=".service.TermuxResultReceiver"
             android:exported="false" />
+
+        <!-- Only the Shizuku system service may deliver its Binder here. -->
+        <provider
+            android:name="rikka.shizuku.ShizukuProvider"
+            android:authorities="${applicationId}.shizuku"
+            android:multiprocess="false"
+            android:enabled="true"
+            android:exported="true"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
     </application>
 
 </manifest>

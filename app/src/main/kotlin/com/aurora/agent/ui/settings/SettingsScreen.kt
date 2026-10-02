@@ -56,6 +56,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.aurora.agent.data.AppGraph
 import com.aurora.agent.data.ModelListState
@@ -180,6 +181,8 @@ fun SettingsScreen(onBack: () -> Unit, onOpenUsage: () -> Unit, onOpenDebug: () 
 
             SectionLabel("Tools & terminal", Modifier.padding(start = 4.dp, top = 12.dp))
             ToolsCard(settings, onTimeouts = vm::setTimeouts)
+            SectionLabel("Device access", Modifier.padding(start = 4.dp, top = 12.dp))
+            DeviceAccessCard()
             WebSearchCard(settings.nativeWebSearch, vm::setNativeWebSearch)
             SearxngCard(settings.searxngUrl, vm::setSearxngUrl)
 
@@ -624,7 +627,7 @@ private fun WebSearchCard(native: Boolean, onChange: (Boolean) -> Unit) {
                 Text(
                     "Models whose maker runs its own search (GPT-4.1/5, o3, Claude, Gemini 3, Grok 4, Perplexity) use it; their maker " +
                         "bills it like any other use of that model. Every other model, or all of them with this off, uses Aurora's free search " +
-                        "(SearXNG on this phone, then DuckDuckGo). OpenRouter's paid fallback search is never used.",
+                        "(SearXNG on this phone, then DuckDuckGo, Bing and Mojeek). OpenRouter's paid fallback search is never used.",
                     style = MaterialTheme.typography.bodySmall,
                     color = Aurora.InkFaint,
                 )
@@ -639,44 +642,71 @@ private fun WebSearchCard(native: Boolean, onChange: (Boolean) -> Unit) {
     }
 }
 
-/** SearXNG on the phone: status, the one-time Termux setup command, and its address. */
+/** SearXNG on the phone: status (with the reason and log when it fails), the one-time Termux setup command, and its address. */
 @Composable
 private fun SearxngCard(url: String, onUrl: (String) -> Unit) {
     val context = LocalContext.current
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     var checkKey by remember { mutableStateOf(0) }
-    var running by remember { mutableStateOf<Boolean?>(null) }
+    var status by remember { mutableStateOf<com.aurora.agent.service.Searxng.Status?>(null) }
+    // Checks again whenever the screen comes back (e.g. after running the setup command in Termux).
+    LaunchedEffect(lifecycle) {
+        lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) { checkKey++ }
+    }
     LaunchedEffect(url, checkKey) {
-        running = null
-        running = com.aurora.agent.service.Searxng.ensureRunning(context, url)
+        if (checkKey == 0) return@LaunchedEffect
+        status = null
+        status = com.aurora.agent.service.Searxng.ensureRunning(context, url, waitMs = 150_000, force = true)
     }
     var copied by remember { mutableStateOf(false) }
     var editing by remember(url) { mutableStateOf(url) }
+    val st = status
     Column(
-        Modifier.fillMaxWidth().glass(RoundedCornerShape(20.dp), tint = 0.5f).padding(16.dp),
+        Modifier.fillMaxWidth().glass(RoundedCornerShape(20.dp), tint = 0.5f).padding(16.dp).animateContentSize(),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Text("Free web search: SearXNG, then DuckDuckGo", style = MaterialTheme.typography.bodyLarge, color = Aurora.Ink)
+        Text("Free web search: SearXNG first", style = MaterialTheme.typography.bodyLarge, color = Aurora.Ink)
         Text(
             "Models without their own search use SearXNG running in Termux on this phone: it asks Google, Bing, DuckDuckGo, " +
-                "Brave, Wikipedia and more at once, with no key, quota or bill. When it isn't reachable, DuckDuckGo answers instead. " +
-                "Aurora starts SearXNG by itself when Termux is set up.",
+                "Brave, Wikipedia and more at once, with no key, quota or bill. When it isn't reachable, Aurora searches " +
+                "DuckDuckGo, then Bing, then Mojeek. Aurora starts SearXNG by itself once it's installed.",
             style = MaterialTheme.typography.bodySmall,
             color = Aurora.InkFaint,
         )
-        StatusLine(
-            when (running) {
-                null -> "Checking SearXNG…"
-                true -> "SearXNG is running"
-                false -> "SearXNG isn't running (DuckDuckGo is used)"
-            },
-            running == true,
-        )
-        if (running == false) {
-            Text(
-                "1. Copy the setup command  2. Paste it into Termux and press Enter (it takes a few minutes the first time)  3. Come back and tap Check.",
-                style = MaterialTheme.typography.bodySmall,
-                color = Aurora.InkDim,
-            )
+        if (st == null) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = Aurora.InkDim)
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    "Checking SearXNG, starting it if needed (the first start can take a minute or two)…",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Aurora.Ink,
+                )
+            }
+        } else {
+            StatusLine(if (st.ok) "SearXNG is running" else "SearXNG isn't running", st.ok)
+            if (!st.ok) {
+                Text(st.message, style = MaterialTheme.typography.bodySmall, color = Aurora.InkDim)
+                if (st.log.isNotBlank()) {
+                    Text(
+                        st.log.lines().takeLast(14).joinToString("\n"),
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace, fontSize = 11.sp),
+                        color = Aurora.InkFaint,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color.Black.copy(alpha = 0.25f))
+                            .padding(8.dp),
+                    )
+                }
+                if (!st.installed) {
+                    Text(
+                        "1. Copy the setup command  2. Paste it into Termux and press Enter (native setup, with step time limits)  3. Come back here; it checks by itself.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Aurora.InkDim,
+                    )
+                }
+            }
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)) {
             PillButton("Check", { checkKey++ }, filled = false)

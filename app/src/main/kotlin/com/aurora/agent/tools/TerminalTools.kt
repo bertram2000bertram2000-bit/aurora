@@ -4,7 +4,10 @@ import android.content.Context
 import com.aurora.agent.data.Settings
 import com.aurora.agent.model.DiffLine
 import com.aurora.agent.model.ModelEvent
+import com.aurora.agent.model.PermissionMode
 import com.aurora.agent.model.ToolResult
+import com.aurora.agent.safety.CheckpointScripts
+import com.aurora.agent.safety.ExecSafety
 import com.aurora.agent.service.TermuxRunner
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withTimeoutOrNull
@@ -21,20 +24,27 @@ class TerminalTools(
     private val settings: () -> Settings,
 ) : ToolRuntime {
 
+    private val safety by lazy { ExecSafety(appContext) }
+
     override val specs: List<ToolSpec> = listOf(
         ToolSpec(
             "run_command",
             "Run a shell command in the user's Termux (bash) on this phone, starting in the Termux home folder " +
                 "(~ = ${TermuxRunner.HOME}; the phone's shared storage is ~/storage/shared when the user ran termux-setup-storage). " +
-                "Python, pip, git, curl, ffmpeg and anything installed in Termux are available; install more with 'pkg install -y' " +
-                "or 'pip install'. Returns the exit code, stdout and stderr. Use it to run scripts, do calculations, convert files, " +
-                "check the network, use command-line tools. Long tasks: set run_in_background and check with job_output. " +
+                "This is a full shell: Python, pip, git, curl, ffmpeg and anything installed in Termux are available; install more with " +
+                "'pkg install -y' or 'pip install'. Write and run your own scripts, process data, convert files, call APIs, automate the " +
+                "phone (termux-api, am, pm, settings) and combine them as creatively as the task needs. Returns the exit code, stdout and " +
+                "stderr. Long tasks: set run_in_background and check with job_output. " +
+                "SAFETY NET: before a command that changes files, Aurora saves the places it will change (the working folder, and any " +
+                "paths in backup_paths) so the user can undo it. Some actions never run (AUR-B codes); risky ones are refused with a NOTICE " +
+                "(AUR-A codes) until you acknowledge them with a reason, and then the user approves each one. " +
                 "Usually waits for the user's approval.",
             schema(
                 "command" to prop("string", "The bash command to run, e.g. \"python3 -c 'print(2**64)'\"."),
                 "cwd" to prop("string", "Optional working folder (absolute, or relative to ~)."),
                 "run_in_background" to prop("boolean", "Run as a background job and return immediately with a job id. Check it later with job_output."),
                 "timeout_seconds" to prop("integer", "Time limit in seconds. Defaults come from the user's settings."),
+                *ExecSafety.extraProps(),
                 required = listOf("command"),
             ),
         ),
@@ -63,11 +73,22 @@ class TerminalTools(
         }
     }
 
+    override fun gate(call: ModelEvent.ToolCall, mode: PermissionMode): GateDecision? {
+        if (call.name != "run_command") return null
+        val a = args(call)
+        val command = a.optString("command")
+        if (command.isBlank()) return null
+        return safety.gate(command, workdir(a), safety.opts(a), mode)
+    }
+
     override suspend fun preview(call: ModelEvent.ToolCall): List<DiffLine> {
         if (call.name != "run_command") return emptyList()
         val a = args(call)
-        return listOf(DiffLine(DiffLine.Kind.GAP, "Runs in Termux, in " + (workdir(a) ?: TermuxRunner.HOME))) +
-            a.optString("command").lines().map { DiffLine(DiffLine.Kind.ADD, it) }
+        val dir = workdir(a)
+        val command = a.optString("command")
+        return listOf(DiffLine(DiffLine.Kind.GAP, "Runs in Termux, in " + (dir ?: TermuxRunner.HOME))) +
+            command.lines().map { DiffLine(DiffLine.Kind.ADD, it) } +
+            safety.previewLines(command, dir, safety.opts(a))
     }
 
     override suspend fun execute(call: ModelEvent.ToolCall): ToolResult {
@@ -89,7 +110,8 @@ class TerminalTools(
         }
     }
 
-    override suspend fun undo(undoId: String): String = "Nothing to undo."
+    override suspend fun undo(undoId: String): String =
+        if (CheckpointScripts.validId(undoId)) safety.revert(undoId, false) else "Nothing to undo."
 
     private fun workdir(a: JSONObject): String? {
         val c = a.optString("cwd").trim()
@@ -107,20 +129,34 @@ class TerminalTools(
         if (command.isBlank()) throw ToolError("command is empty.")
         val background = a.optBoolean("run_in_background", false)
         val timeout = timeoutFor("run_command", call.args, settings(), background)
-        val r = TermuxRunner.run(appContext, command, workdir(a), timeout)
-        r.error?.let { throw ToolError(it) }
+        val dir = workdir(a)
+        val prepared = safety.prepare(command, dir, safety.opts(a))
+        val r = try {
+            TermuxRunner.run(appContext, command, dir, timeout)
+        } catch (t: Throwable) {
+            safety.finish(prepared) // keep the checkpoint honest even if the run was cancelled or crashed
+            throw t
+        }
+        val finished = safety.finish(prepared)
+        r.error?.let {
+            if (finished.undoId == null) throw ToolError(it)
+        }
         val code = r.exitCode
         val sb = StringBuilder()
+        r.error?.let { sb.append("Error: ").append(it).append('\n') }
         sb.append("exit code: ").append(code?.toString() ?: "unknown").append('\n')
         if (code == 124) sb.append("The command was stopped after ${timeout}s (time limit).\n")
         if (r.stdout.isNotEmpty()) sb.append("--- stdout ---\n").append(r.stdout.trimEnd()).append('\n')
         if (r.stdoutTruncated) sb.append("… stdout was truncated; redirect to a file and read it for the full output.\n")
         if (r.stderr.isNotEmpty()) sb.append("--- stderr ---\n").append(r.stderr.trimEnd()).append('\n')
         if (r.stdout.isEmpty() && r.stderr.isEmpty()) sb.append("(no output)\n")
+        if (finished.note.isNotBlank()) sb.append("[checkpoint] ").append(finished.note).append('\n')
+        if (finished.undoId != null) sb.append("[checkpoint id: ").append(finished.undoId).append(" — the user can undo this, or you can restore it with the checkpoint tool]\n")
         return ToolResult(
             output = sb.toString().trimEnd(),
             isError = code != 0,
-            summary = (if (code == 0) "✓ " else "Exit ${code ?: "?"} · ") + command.lineSequence().first().take(50),
+            summary = (if (code == 0) "✓ " else "Exit ${code ?: "?"} · ") + command.lineSequence().first().take(50) + if (finished.undoId != null) " · undoable" else "",
+            undoId = finished.undoId,
         )
     }
 

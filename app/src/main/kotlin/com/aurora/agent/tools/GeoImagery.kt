@@ -71,10 +71,16 @@ class GeoImagery(private val dir: File) {
                         Layer.SATELLITE -> "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/$z/$ty/$x"
                         Layer.MAP -> "https://${"abcd"[Math.floorMod(x + ty, 4)]}.basemaps.cartocdn.com/rastertiles/voyager/$z/$x/$ty@2x.png"
                     }
-                    runCatching {
-                        val r = Net.request("GET", url, mapOf("Accept" to "image/*"), timeoutMs = 20_000, maxBytes = 2_000_000)
-                        if (r.code in 200..299) BitmapFactory.decodeByteArray(r.body, 0, r.body.size) else null
-                    }.getOrNull()
+                    val tries = listOfNotNull(if (layer == Layer.MAP) com.aurora.agent.service.MapTiles.keyed(url) else null, url)
+                    var bmp: Bitmap? = null
+                    for (u in tries) {
+                        bmp = runCatching {
+                            val r = Net.request("GET", u, mapOf("Accept" to "image/*"), timeoutMs = 20_000, maxBytes = 2_000_000)
+                            if (r.code in 200..299) BitmapFactory.decodeByteArray(r.body, 0, r.body.size) else null
+                        }.getOrNull()
+                        if (bmp != null) break
+                    }
+                    bmp
                 }
             }.awaitAll()
         }

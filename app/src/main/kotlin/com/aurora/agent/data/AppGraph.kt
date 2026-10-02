@@ -62,6 +62,15 @@ object AppGraph {
                         "cline" to BuildConfig.SEED_CLINE,
                     ),
                 )
+                // A CARTO key saved in the Google field by older versions moves to its own slot.
+                val g = it.apiKey(com.aurora.agent.session.GOOGLE_MAPS_KEY_ID)
+                if (g != null && !com.aurora.agent.session.isGoogleMapsKey(g) && com.aurora.agent.service.MapTiles.looksLikeCartoKey(g)) {
+                    if (it.apiKey(com.aurora.agent.service.MapTiles.CARTO_KEY_ID).isNullOrBlank()) {
+                        it.setApiKey(com.aurora.agent.service.MapTiles.CARTO_KEY_ID, g)
+                    }
+                    it.setApiKey(com.aurora.agent.session.GOOGLE_MAPS_KEY_ID, null)
+                }
+                com.aurora.agent.service.MapTiles.cartoKey = it.apiKey(com.aurora.agent.service.MapTiles.CARTO_KEY_ID)
                 storeRef = it
             }
         }

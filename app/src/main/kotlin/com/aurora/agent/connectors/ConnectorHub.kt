@@ -1,10 +1,19 @@
 package com.aurora.agent.connectors
 
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.util.Base64
 import com.aurora.agent.model.formatBytes
 import com.aurora.agent.provider.DebugLog
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.job
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -52,22 +61,57 @@ class ConnectorHub(private val app: Context, val store: ConnectorStore) {
     private val _busy = MutableStateFlow<Set<String>>(emptySet())
     /** Connectors with a test or sign-in in progress. */
     val busy: StateFlow<Set<String>> = _busy.asStateFlow()
+    private val setupJobs = ConcurrentHashMap<String, Job>()
+    private val _signInLinks = MutableStateFlow<Map<String, String>>(emptyMap())
+    val signInLinks: StateFlow<Map<String, String>> = _signInLinks.asStateFlow()
+
+    /**
+     * Approval pages an app still waits on after it was connected through a hub, by the app's
+     * instance id. Unlike [signInLinks] these outlive the setup job: the user may approve minutes later.
+     */
+    private val _appLinks = MutableStateFlow<Map<String, String>>(emptyMap())
+    val appLinks: StateFlow<Map<String, String>> = _appLinks.asStateFlow()
 
     /** Runs setup work for one connector in the background, marking it busy meanwhile. */
-    fun launch(instanceId: String, block: suspend () -> Unit) {
-        if (instanceId in _busy.value) return
-        _busy.update { it + instanceId }
-        scope.launch {
+    fun launch(instanceId: String, timeoutMs: Long = 180_000, block: suspend () -> Unit) {
+        val job = scope.launch(start = CoroutineStart.LAZY) {
             try {
-                block()
+                withTimeout(timeoutMs) { block() }
+            } catch (e: TimeoutCancellationException) {
+                store.update(instanceId) { it.copy(status = "Connection timed out. Retry or reset now.", statusOk = false) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 store.update(instanceId) { it.copy(status = "Failed: " + (e.message ?: e.javaClass.simpleName).take(160), statusOk = false) }
             } finally {
-                _busy.update { it - instanceId }
+                if (setupJobs.remove(instanceId, currentCoroutineContext().job)) {
+                    _busy.update { it - instanceId }
+                    _signInLinks.update { it - instanceId }
+                }
             }
         }
+        if (setupJobs.putIfAbsent(instanceId, job) != null) { job.cancel(); return }
+        _busy.update { it + instanceId }
+        job.start()
+    }
+
+    /** Clear the busy state immediately; cleanup must not disable Retry/Reset. */
+    fun cancelSetup(id: String) {
+        setupJobs.remove(id)?.cancel()
+        _busy.update { it - id }
+        _signInLinks.update { it - id }
+        _appLinks.update { it - id }
+        forget(id)
+        store.update(id) { it.copy(status = "Connection cancelled. Ready to retry.", statusOk = false) }
+    }
+    fun resetConnection(id: String) {
+        cancelSetup(id)
+        store.clearTokens(id)
+        val inst = store.get(id) ?: return
+        if (store.auth(inst).oauth?.discover == true) {
+            listOf("client_id", "client_secret", "token_url", "resource", "client_registration_url").forEach { store.setSecret(id, it, null) }
+        }
+        store.update(id) { it.copy(tools = emptyList(), toolsAt = 0, status = "Connection reset. Sign in again.", statusOk = null) }
     }
 
     // ---------------------------------------------------------------- what a connector offers
@@ -362,6 +406,7 @@ class ConnectorHub(private val app: Context, val store: ConnectorStore) {
         val (inst, values) = freshValues(instanceId)
         if (!refresh && inst.tools.isNotEmpty()) return inst.tools
         val tools = withAuthRetry(inst) { client(inst, values).listTools() }
+        currentCoroutineContext().ensureActive()
         store.update(inst.id) { it.copy(tools = tools, toolsAt = System.currentTimeMillis(), status = "Connected · ${tools.size} tools", statusOk = true) }
         return tools
     }
@@ -389,7 +434,15 @@ class ConnectorHub(private val app: Context, val store: ConnectorStore) {
     // ---------------------------------------------------------------- setup
 
     /** Checks the connection and stores the outcome on the connector. */
-    suspend fun test(instanceId: String): CallResult {
+    suspend fun test(instanceId: String): CallResult = try {
+        withTimeout(30_000) { testConnection(instanceId) }
+    } catch (e: TimeoutCancellationException) {
+        val msg = "Connection test timed out after 30 seconds. Retry or reset now."
+        store.update(instanceId) { it.copy(status = msg, statusOk = false) }
+        CallResult(msg, true, "Connection test timed out")
+    }
+
+    private suspend fun testConnection(instanceId: String): CallResult {
         val inst = store.get(instanceId) ?: return CallResult("Removed.", true, "Removed")
         val missing = store.missing(inst)
         if (missing.isNotEmpty()) {
@@ -421,27 +474,154 @@ class ConnectorHub(private val app: Context, val store: ConnectorStore) {
         } catch (e: Exception) {
             CallResult(e.message ?: e.javaClass.simpleName, true, "Failed: " + (e.message ?: e.javaClass.simpleName).take(120))
         }
+        currentCoroutineContext().ensureActive()
         store.update(inst.id) { it.copy(status = result.summary, statusOk = !result.isError) }
         if (result.isError) DebugLog.warn("connector", "Test failed: ${inst.label}", listOf("connector" to inst.id), redact(inst, result.output).take(4000))
         return result
     }
 
-    /** OAuth sign-in in the browser, then a connection test. */
-    suspend fun signIn(instanceId: String): CallResult {
+    /**
+     * OAuth sign-in in the browser, then a connection test. [mirrorTo] is a second connector (the
+     * app being connected through this hub) that shows the same progress and sign-in link.
+     */
+    suspend fun signIn(instanceId: String, mirrorTo: String? = null): CallResult {
         val inst = store.get(instanceId) ?: return CallResult("Removed.", true, "Removed")
+        val targets = listOfNotNull(inst.id, mirrorTo?.takeIf { it != inst.id }).toSet()
         return try {
             val url = if (store.def(inst)?.isMcp == true) baseUrl(inst) else null
-            OAuthFlow.signIn(app, store, inst.id, url)
+            OAuthFlow.signIn(app, store, inst.id, url,
+                onStage = { stage -> targets.forEach { t -> store.update(t) { it.copy(status = stage, statusOk = null) } } },
+                onBrowserReady = { link -> _signInLinks.update { m -> m + targets.associateWith { link } } })
+            currentCoroutineContext().ensureActive()
             forget(inst.id)
             test(inst.id)
+        } catch (e: TimeoutCancellationException) {
+            val msg = "Sign-in timed out. Retry or reset now."
+            store.update(inst.id) { it.copy(status = msg, statusOk = false) }
+            CallResult(msg, true, "Sign-in timed out")
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             val msg = e.message ?: e.javaClass.simpleName
             store.update(inst.id) { it.copy(status = "Sign-in failed: ${msg.take(160)}", statusOk = false) }
             CallResult(msg, true, "Sign-in failed")
+        } finally {
+            _signInLinks.update { it - targets }
         }
     }
+
+    // ---------------------------------------------------------------- apps reached through a hub
+
+    /**
+     * Connects an app that would need its own developer registration (Google Drive, Gmail, Outlook…)
+     * through a hub that is already registered with it (Rube, Zapier), all from the app's page:
+     * 1. signs in to the hub when it isn't yet (the one browser sign-in the hub itself needs),
+     * 2. asks the hub to connect the app and opens the app's approval page (Rube), or opens the hub's
+     *    action setup when the app's actions aren't there yet (Zapier).
+     * Progress and the outcome are written to the app's status, so its page shows every step.
+     */
+    suspend fun connectThroughHub(appId: String, hubDefId: String) {
+        val appInst = store.get(appId) ?: return
+        val appDef = store.def(appInst) ?: return
+        val hubInst = store.install(hubDefId, by = "you")
+        val hubDef = store.def(hubInst) ?: return
+        val hubName = hubDef.name
+
+        fun report(status: String, ok: Boolean?, via: Boolean = false) =
+            store.update(appId) { it.copy(status = status, statusOk = ok, via = if (via) hubInst.id else it.via) }
+
+        _appLinks.update { it - appId }
+
+        // 1. The hub's own sign-in, once.
+        if (!store.isReady(store.get(hubInst.id) ?: hubInst)) {
+            report("Step 1 of 2: signing in to $hubName…", null)
+            val r = signIn(hubInst.id, mirrorTo = appId)
+            if (r.isError) {
+                report("$hubName sign-in failed: " + r.output.lineSequence().firstOrNull().orEmpty().take(160), false)
+                return
+            }
+        }
+        currentCoroutineContext().ensureActive()
+
+        // 2. The app itself.
+        report("Step 2 of 2: asking $hubName to connect ${appDef.name}…", null)
+        val tools = try {
+            mcpTools(hubInst.id, refresh = false)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // A stored sign-in that expired or was revoked: sign in again once, then retry.
+            report("Step 1 of 2: signing in to $hubName again…", null)
+            val r = signIn(hubInst.id, mirrorTo = appId)
+            if (r.isError) {
+                report("$hubName sign-in failed: " + r.output.lineSequence().firstOrNull().orEmpty().take(160), false)
+                return
+            }
+            report("Step 2 of 2: asking $hubName to connect ${appDef.name}…", null)
+            mcpTools(hubInst.id, refresh = false)
+        }
+        currentCoroutineContext().ensureActive()
+
+        if (hubDefId == "rube-mcp") {
+            val tool = tools.firstOrNull { it.name.endsWith("MANAGE_CONNECTIONS", ignoreCase = true) }
+            if (tool == null) {
+                report("Signed in to $hubName. Ask the AI to use ${appDef.name}; $hubName will show its approval link.", true, via = true)
+                return
+            }
+            val args = JSONObject().put("toolkits", JSONArray().put(toolkitSlug(appDef)))
+            val res = mcpCall(hubInst.id, tool.name, args, 20_000)
+            val failed = res.isError || Regex("\"successful\"\\s*:\\s*false").containsMatchIn(res.output)
+            if (failed) {
+                report("$hubName couldn't connect ${appDef.name}: " + res.output.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty().take(200), false)
+                return
+            }
+            val link = approvalLink(res.output)
+            when {
+                link != null -> {
+                    _appLinks.update { it + (appId to link) }
+                    val host = Net.hostOf(link).orEmpty()
+                    if (host.endsWith("composio.dev") || host.endsWith("composio.io")) {
+                        openExternal(link)
+                        report("Approve ${appDef.name} in your browser, then ask the AI to use it. No browser? Tap \"Open approval page\".", null, via = true)
+                    } else {
+                        report("$hubName sent an approval page on $host. Tap \"Open approval page\" if you trust it.", null, via = true)
+                    }
+                }
+                res.output.contains("active", ignoreCase = true) ->
+                    report("${appDef.name} is connected through $hubName. Ask the AI to use it.", true, via = true)
+                else ->
+                    report("$hubName answered without an approval link: " + res.output.replace(Regex("\\s+"), " ").take(200), false)
+            }
+        } else {
+            val key = alnum(appDef.name)
+            val have = tools.count { alnum(it.name).contains(key) }
+            if (have > 0) {
+                report("${appDef.name} actions are ready in $hubName ($have tools). Ask the AI to use them.", true, via = true)
+            } else {
+                _appLinks.update { it + (appId to ZAPIER_SERVERS) }
+                openExternal(ZAPIER_SERVERS)
+                report("Add ${appDef.name} actions to your Zapier MCP server (opened in your browser). Then open $hubName here and tap Reload tools.", null)
+            }
+        }
+    }
+
+    private fun openExternal(url: String) {
+        if (!url.startsWith("https://")) return
+        runCatching { app.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+    }
+
+    /** The approval page in a hub's answer: JSON, markdown or plain text, with escaped slashes. */
+    private fun approvalLink(text: String): String? {
+        val clean = text.replace("\\/", "/").replace("\\u0026", "&").replace("&amp;", "&")
+        val urls = Regex("""https://[^\s"'<>\\)\]}]+""").findAll(clean).map { it.value.trimEnd('.', ',', ';') }.toList()
+        return urls.firstOrNull { Net.hostOf(it)?.contains("composio") == true }
+            ?: urls.firstOrNull { Net.hostOf(it)?.startsWith("docs.") == false }
+    }
+
+    private fun alnum(s: String) = s.lowercase().filter { it.isLetterOrDigit() }
+
+    /** The hub's name for the app (Composio toolkit slug); falls back to the app's name without spaces. */
+    private fun toolkitSlug(def: ConnectorDef): String = TOOLKIT_SLUGS[def.id] ?: alnum(def.name)
 
     // ---------------------------------------------------------------- helpers
 
@@ -486,6 +666,24 @@ class ConnectorHub(private val app: Context, val store: ConnectorStore) {
 
     companion object {
         private val MUTATION = Regex("(^|\\})\\s*mutation\\b", RegexOption.IGNORE_CASE)
+
+        /** Where a Zapier user adds the actions (apps) their MCP server offers. */
+        private const val ZAPIER_SERVERS = "https://mcp.zapier.com/mcp/servers"
+
+        /** Catalog connector id -> Composio toolkit slug, where the slug isn't just the name without spaces. */
+        private val TOOLKIT_SLUGS = mapOf(
+            "google-drive" to "googledrive",
+            "google-calendar" to "googlecalendar",
+            "google-sheets" to "googlesheets",
+            "google-docs" to "googledocs",
+            "google-slides" to "googleslides",
+            "google-tasks" to "googletasks",
+            "outlook-mail" to "outlook",
+            "outlook-calendar" to "outlook",
+            "onedrive" to "one_drive",
+            "teams" to "microsoft_teams",
+            "x" to "twitter",
+        )
 
         fun humanize(name: String): String =
             name.replace('_', ' ').replace('-', ' ').replace(Regex("([a-z])([A-Z])"), "$1 $2")

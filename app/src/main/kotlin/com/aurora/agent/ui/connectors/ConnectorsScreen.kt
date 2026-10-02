@@ -211,9 +211,12 @@ private fun InstalledRow(hub: ConnectorHub, inst: Installed, onClick: () -> Unit
     val busy by hub.busy.collectAsStateWithLifecycle()
     val ready = hub.store.isReady(inst)
     val count = hub.actions(inst).size
+    val viaName = inst.via.takeIf { it.isNotBlank() }?.let { hub.store.get(it)?.label }
     val sub = when {
         inst.id in busy -> "Connecting…"
         !inst.enabled -> "Off"
+        viaName != null && !ready -> "Through $viaName"
+        !ready && inst.statusOk == false && inst.status.isNotBlank() -> inst.status
         !ready -> "Needs setup"
         inst.statusOk == false -> inst.status.ifBlank { "Problem" }
         def?.isMcp == true && inst.tools.isEmpty() -> "Tap to load tools"
@@ -234,7 +237,7 @@ private fun InstalledRow(hub: ConnectorHub, inst: Installed, onClick: () -> Unit
             if (sub != null) {
                 Text(
                     sub, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    color = if (!ready || inst.statusOk == false) Aurora.Amber else Aurora.InkFaint,
+                    color = if (viaName != null && !ready) Aurora.Mint else if (!ready || inst.statusOk == false) Aurora.Amber else Aurora.InkFaint,
                 )
             }
         }
@@ -522,9 +525,14 @@ private fun DetailPage(hub: ConnectorHub, id: String, onBack: () -> Unit) {
                 if (def.description.isNotBlank()) Text(def.description, style = MaterialTheme.typography.bodyMedium, color = Aurora.InkDim)
                 InfoLine("Sends data to", hub.hostLabel(inst))
                 val ready = hub.store.isReady(inst)
+                // An app reached through a hub (Rube, Zapier) has no token of its own: show the hub's status instead.
+                val viaActive = inst.via.isNotBlank() && !ready && inst.status.isNotBlank()
+                val failedSetup = !ready && inst.statusOk == false && inst.status.isNotBlank()
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     val color = when {
                         working -> Aurora.Cyan
+                        failedSetup -> Aurora.Danger
+                        viaActive -> Aurora.Mint
                         !ready -> Aurora.Amber
                         inst.statusOk == false -> Aurora.Danger
                         inst.statusOk == true -> Aurora.Mint
@@ -534,7 +542,8 @@ private fun DetailPage(hub: ConnectorHub, id: String, onBack: () -> Unit) {
                     Spacer(Modifier.width(8.dp))
                     Text(
                         when {
-                            working -> "Working…"
+                            working -> inst.status.ifBlank { "Working…" }
+                            failedSetup || viaActive -> inst.status
                             !ready -> "Needs setup: " + hub.store.missing(inst).joinToString()
                             inst.status.isNotBlank() -> inst.status
                             else -> "Ready"
@@ -568,6 +577,7 @@ private fun DetailPage(hub: ConnectorHub, id: String, onBack: () -> Unit) {
             confirmButton = {
                 TextButton(onClick = {
                     confirmRemove = false
+                    hub.cancelSetup(inst.id)
                     hub.forget(inst.id)
                     hub.store.uninstall(inst.id)
                     onBack()
@@ -608,6 +618,8 @@ private fun SetupCard(hub: ConnectorHub, inst: Installed, def: ConnectorDef, wor
     var advanced by remember { mutableStateOf(inst.urlOverride.isNotBlank()) }
     var manual by remember(inst.id, inst.authIndex) { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
+    val signInLinks by hub.signInLinks.collectAsStateWithLifecycle()
+    val appLinks by hub.appLinks.collectAsStateWithLifecycle()
 
     fun save(thenTest: Boolean) {
         val cfg = inst.config.toMutableMap()
@@ -674,11 +686,27 @@ private fun SetupCard(hub: ConnectorHub, inst: Installed, def: ConnectorDef, wor
 
     Column(Modifier.fillMaxWidth().glass(RoundedCornerShape(20.dp), tint = 0.5f).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("Connect", style = MaterialTheme.typography.titleMedium, color = Aurora.Ink)
+        if (working) {
+            Text(inst.status.ifBlank { "Connecting…" } + "\nCancel is always available. Each browser step waits up to 2 minutes; connection tests stop after 30 seconds.",
+                style = MaterialTheme.typography.bodySmall, color = Aurora.InkDim)
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (working) PillButton("Cancel", { hub.cancelSetup(inst.id); awaitingPaste = null }, filled = false)
+            PillButton("Reset connection", {
+                hub.resetConnection(inst.id)
+                awaitingPaste = null
+                message = "Reset. You can sign in again now."
+            }, filled = false)
+        }
+        signInLinks[inst.id]?.let { link ->
+            PillButton("Open sign-in page", { openUrl(context, link) }, filled = false)
+        }
         if (def.auths.size > 1) {
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 def.auths.forEachIndexed { i, a ->
                     Chip(a.label, i == inst.authIndex) {
                         if (i != inst.authIndex) {
+                            hub.cancelSetup(inst.id)
                             hub.forget(inst.id)
                             store.update(inst.id) { it.copy(authIndex = i, status = "", statusOk = null) }
                         }
@@ -750,28 +778,39 @@ private fun SetupCard(hub: ConnectorHub, inst: Installed, def: ConnectorDef, wor
             }
             "needs_app" -> {
                 val easier = def.auths.withIndex().firstOrNull { (_, a) -> a.oauth?.discover == true || (a.oauth == null && a.fields.any { it.secret }) }
+                val viaName = inst.via.takeIf { it.isNotBlank() }?.let { store.get(it)?.label }
                 Text(
                     "${def.name} only lets apps sign in after a one-time app registration (that's ${def.name}'s rule, not Aurora's). " +
-                        (if (easier != null) "Faster: use \"${easier.value.label}\"." else "Faster: connect it in one tap through Rube or Zapier, which are already registered."),
+                        (if (easier != null) "Faster: use \"${easier.value.label}\"."
+                        else "Faster: pick Rube or Zapier, which are already registered. Aurora signs you in to it once, then opens the ${def.name} approval page, all from here."),
                     style = MaterialTheme.typography.bodySmall, color = Aurora.InkDim,
                 )
-                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)) {
+                if (viaName != null) {
+                    Text(
+                        "Reached through $viaName. Ask the AI to use ${def.name}; it works with $viaName's tools.",
+                        style = MaterialTheme.typography.bodySmall, color = Aurora.Mint,
+                    )
+                }
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End), verticalAlignment = Alignment.CenterVertically) {
+                    if (working) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = Aurora.Cyan)
                     if (easier != null) {
                         PillButton("Use ${easier.value.label}", {
                             hub.forget(inst.id)
                             store.update(inst.id) { it.copy(authIndex = easier.index, status = "", statusOk = null) }
                         })
                     } else {
-                        PillButton("Rube (one tap)", {
-                            val r = store.install("rube-mcp", by = "you")
-                            ConnectorNav.open.value = r.id
-                        })
-                        PillButton("Zapier (one tap)", {
-                            val z = store.install("zapier-oauth", by = "you")
-                            ConnectorNav.open.value = z.id
-                        }, filled = false)
+                        // The whole path runs here: hub sign-in, then the app's own approval page.
+                        PillButton("Connect via Rube", {
+                            hub.launch(inst.id, timeoutMs = 360_000) { hub.connectThroughHub(inst.id, "rube-mcp") }
+                        }, enabled = !working)
+                        PillButton("Connect via Zapier", {
+                            hub.launch(inst.id, timeoutMs = 360_000) { hub.connectThroughHub(inst.id, "zapier-oauth") }
+                        }, filled = false, enabled = !working)
                     }
                     PillButton(if (manual) "Hide app setup" else "Register app", { manual = !manual }, filled = false)
+                }
+                appLinks[inst.id]?.let { link ->
+                    PillButton("Open approval page", { openUrl(context, link) }, filled = false)
                 }
             }
             else -> {

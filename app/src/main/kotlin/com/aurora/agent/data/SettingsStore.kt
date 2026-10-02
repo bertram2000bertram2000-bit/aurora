@@ -40,7 +40,7 @@ data class Settings(
     val maxParallelSubagents: Int,
     /** Use the model's own web search when its provider has one (OpenRouter, Claude) instead of Aurora's. */
     val nativeWebSearch: Boolean = true,
-    /** Aurora's search asks this SearXNG first, then DuckDuckGo. */
+    /** Aurora's search asks this SearXNG first, then DuckDuckGo, Bing and Mojeek. */
     val searxngUrl: String = com.aurora.agent.service.Searxng.DEFAULT_URL,
 ) {
     val activePrompt: PromptProfile get() = prompts.firstOrNull { it.id == activePromptId } ?: prompts.first()
