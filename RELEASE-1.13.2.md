@@ -1,4 +1,4 @@
-# Aurora 1.13.1 — faster files, faster commands, more tools
+# Aurora 1.13.2 — faster files, faster commands, more tools
 
 Goal of this release: much faster file reading and writing and command start-up, more things the agent can reach, and no extra load on the phone. Speed now comes from removing repeated work and overlapping waits, and the pacing is decided from the phone's state instead of a fixed brake.
 
@@ -6,13 +6,13 @@ Goal of this release: much faster file reading and writing and command start-up,
 
 ## Install
 
-Download `aurora-v1.13.1.zip` to Downloads, then paste this into Termux:
+Download `aurora-v1.13.2.zip` to Downloads, then paste this into Termux:
 
 ```bash
-( Z=$(ls -t ~/storage/downloads/aurora-v1.13.1*.zip | head -1) && T=$(mktemp -d ~/aurora-build.XXXXXX) && trap 'rm -rf "$T"' EXIT && unzip -q "$Z" 'aurora/build-in-termux.sh' -d "$T" && bash "$T/aurora/build-in-termux.sh" "$Z" )
+( Z=$(ls -t ~/storage/downloads/aurora-v1.13.2*.zip | head -1) && T=$(mktemp -d ~/aurora-build.XXXXXX) && trap 'rm -rf "$T"' EXIT && unzip -q "$Z" 'aurora/build-in-termux.sh' -d "$T" && bash "$T/aurora/build-in-termux.sh" "$Z" )
 ```
 
-It installs Node.js if Termux has none, saves your previous source in Downloads, pushes this one, watches the GitHub build and downloads the APK to `Downloads/aurora-apk/app-release.apk`. Install it over your current Aurora (same application ID, version code 33).
+It installs Node.js if Termux has none, saves your previous source in Downloads, pushes this one, watches the GitHub build and downloads the APK to `Downloads/aurora-apk/app-release.apk`. Install it over your current Aurora (same application ID, version code 34).
 
 **You do not need to paste the Termux setup command again.** The first time Aurora talks to your old bridge (v3) it replaces it with v4 by itself, when no command is running, keeping the old one as `~/.aurora/bridge.py.prev` and putting it back if the new one does not start.
 
@@ -23,6 +23,28 @@ Your audit showed Node.js and npm missing. They are now handled three ways, so i
 - The build command above installs `nodejs-lts` when `node` is missing (it never blocks the build if that fails).
 - The Termux setup command (Settings → Tools & terminal) now installs it too.
 - The new `ensure_tools` tool installs it when you ask Aurora (“install node” or “install the toolbox”). By hand: `pkg install -y nodejs-lts`.
+
+## New in 1.13.2
+
+### Copy the answers of AI messages
+
+Until now only code blocks had a Copy button; an AI answer itself could not be copied. Every text piece of an AI reply now has two ways to copy:
+
+- **Tap the answer** to open options under it, the same way tapping one of your own messages does: **Copy** (the answer exactly as the model wrote it, Markdown included), **Copy plain text** (the same words without `#`, `**`, backticks or code fences; links become `text (address)`, list dashes become bullets, code is kept exactly) and, when the reply is split around tool calls into several text pieces, **Copy whole reply** (all of its text pieces, one blank line apart; tool calls and thinking are left out). The tapped option shows “Copied”. Tap the answer again to close the options.
+- **Long-press the text** to select any part of it and use the system Copy bar (partial copy, “Select all”).
+
+The text conversions are plain Kotlin and are tested (`backend-tests/reply/ReplyTextTest.kt`, 50 checks: marks, escapes, links with bold inside, nested lists, code that contains `**` and `#`, quotes, rules, tables, a 4,000-item reply, umlauts and emoji). The chat screen code that shows the options and the selection is Android UI code that could not be compiled or run here (no Android SDK): it only uses building blocks that the same screen already uses, but the first real compile is GitHub's, and the first real look is yours (see “Not verified”).
+
+### Recursive search: guidance, and a hint when it is slow
+
+Your latest audit (rounds 2 and 3) found that `rg -j7` and `fd` stay flat while the phone is busy (4.9 s and 1.1 s, unchanged as the load nearly doubled) and that single-threaded `grep -r` and `find` slow down with the load (75 s for a search that `rg` does in 4.9 s). Two small changes, advice only:
+
+- The built-in instructions now tell the agent to use `rg` instead of `grep -r` and `fd` instead of `find` for big folders, to keep `grep`/`find` for one file or a small folder, and to say so when `rg` skipping hidden and `.gitignore`d files could change the answer (`--hidden --no-ignore` includes them).
+- When a `grep -r`/`grep -R` or a `find` that only lists files runs 10 seconds or longer, the command result ends with one line saying how long it took and that `rg`/`fd` do the same search in parallel (`pkg install -y ripgrep fd`). It is not shown for fast runs, for `find` that runs or deletes something (`-exec`, `-delete`), or for anything else. About 40 command shapes are tested (recursive grep written in 12 ways, find as a listing, and the commands that must stay quiet).
+
+I deliberately did **not** rewrite the agent's commands into `rg`/`fd` behind its back: `rg` skips hidden and ignored files and `grep -r` does not, so a silent swap could return a different answer from the one asked for. The pacing already works: `rg` follows `AURORA_JOBS`, which the governor sets from the phone's state, so on a busy phone Auto mode uses fewer search threads and Max speed overrides that. The load average on Android counts processes waiting on shared storage too, so a high number does not always mean the CPU is full.
+
+Also from the audit: bugs 1, 2 and 4 were fixed in 1.12.5; the long wait before write commands (143 s of backup preparation) was addressed in 1.13 for writes; Termux's `$TMPDIR` guidance and output-truncation notices already exist; `ensure_tools` installs `ffmpeg`, `termux-api`, ImageMagick, `tesseract` and `yt-dlp`, which the audit still listed as missing. Unreadable folders still make a checkpoint refuse by design (it will not claim a safe restore it cannot give). A Debian environment (`proot-distro`) is not set up by Aurora.
 
 ## Fixed since 1.13.0
 
@@ -68,6 +90,7 @@ File reading and writing stays as safe as before: names are checked, symlinks ar
 
 ## Not verified
 
+- The chat screen's new copy options (tap options, long-press selection) are Compose code that was not compiled or run here. If GitHub's build reports a compile error in `ChatScreen.kt`, send `Downloads/aurora-build-errors.txt`. One thing to look at on the phone: whether a tap on an answer opens the options without fighting the long-press selection.
 - No Android device or emulator was available. Nothing here was run on a phone: not the direct file layer, the governor's real sensors, the screen reading against real `uiautomator` output, Termux:API, or the bridge update on Termux. `screen_ui` is tested against hand-built XML in uiautomator's format, with the on-device filter (`sed`) executed for real.
 - The Termux package names in `ensure_tools` come from your audit's own install list and my knowledge of the Termux repository; there was no network access to Termux's mirrors to check them. If one is wrong, that tool reports the failure with apt's message instead of stopping.
 - The release build (`gradle :app:assembleRelease`) was not run here (the SDK and Maven hosts were not reachable). The new Android-facing files were compiled against stand-ins of the app's real model and tool-framework files; the one file that touches Shizuku and Termux directly (`AndroidPhoneBackend`) only had to compile.
@@ -77,7 +100,7 @@ File reading and writing stays as safe as before: names are checked, symlinks ar
 
 All of these run in the GitHub build before the APK is compiled (a failing test stops the build and prints which one):
 
-- `backend-tests/run-kotlin.sh`: 1,034 checks in 20 groups, including the guard and checkpoint suites, search, governor and shell prelude, jobs, direct file layer and file tools (both modes compared on the same trees, symlink escapes, FIFOs, case renames, undo), Termux bridge (including the update of a real v3 bridge to v4 and both rollback cases, the setup command, Node.js in it), and the three new tools against a scripted phone.
+- `backend-tests/run-kotlin.sh`: 1,132 checks in 22 groups, including the guard and checkpoint suites, the slow-search hint and the copy-text conversions, search, governor and shell prelude, jobs, direct file layer and file tools (both modes compared on the same trees, symlink escapes, FIFOs, case renames, undo), Termux bridge (including the update of a real v3 bridge to v4 and both rollback cases, the setup command, Node.js in it), and the three new tools against a scripted phone.
 - `backend-tests/pysession_test.py`: 36 tests of `aurora-py` with real processes (state persistence, capture of child processes, timeouts that `except Exception` cannot swallow, concurrency, idle exit, socket permissions).
 - `backend-tests/bridge_memory_test.py`, `search_setup_test.py`, `search_launcher_test.py` and the Java process tests as before.
 
@@ -89,4 +112,5 @@ Logs of this run are in `validation/`. They were produced as an ordinary (non-ro
 2. Settings → Performance: leave Auto, run a `grep -r` over a big folder with the screen on, then again with Max speed.
 3. In a workspace, ask Aurora to edit one line of a file; the result line should end with `· fast`.
 4. Ask “install node” and approve; then “what is on my screen?” (needs Shizuku).
-5. If anything misbehaves: Settings → Debug log, and the old bridge is at `~/.aurora/bridge.py.prev`.
+5. Tap an AI answer: Copy, Copy plain text (and Copy whole reply when the reply had tool calls between its text) should appear under it. Paste somewhere to compare. Long-press a few words in an answer to select and copy part of it.
+6. If anything misbehaves: Settings → Debug log, and the old bridge is at `~/.aurora/bridge.py.prev`.

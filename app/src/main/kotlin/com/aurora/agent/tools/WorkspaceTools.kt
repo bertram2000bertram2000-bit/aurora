@@ -674,6 +674,8 @@ class WorkspaceTools(
         if (finished.undoId != null) sb.append("[checkpoint id: ").append(finished.undoId).append(" — the user can undo this, or you can restore it with the checkpoint tool]\n")
         // Say where the time went when the safety net, not the command, was the slow part.
         ExecSafety.timeHint(tPrepared - t0, tRan - tPrepared, tDone - tRan, prepared.readOnly || safety.opts(a).readOnly)?.let { sb.append(it).append('\n') }
+        // A slow recursive grep or find on shared storage: say that rg and fd do the same in parallel (advice only).
+        ExecSafety.searchHint(command, tRan - tPrepared)?.let { sb.append(it).append('\n') }
         val firstLine = command.lineSequence().first().take(50)
         return ToolResult(
             output = sb.toString().trimEnd(),

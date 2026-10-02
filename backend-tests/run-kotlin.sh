@@ -19,7 +19,7 @@ fetch annotations.jar org/jetbrains/annotations/13.0/annotations-13.0.jar
 compile() { java -cp "$test_dir/*" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler -no-stdlib -no-reflect -classpath "$test_dir/stdlib.jar:$test_dir/coroutines.jar:$test_dir/annotations.jar" "$@"; }
 src=app/src/main/kotlin/com/aurora/agent
 compile "$src"/safety/*.kt backend-tests/common/*.kt backend-tests/stubs/*.kt backend-tests/safety/*.kt -d "$test_dir/safety.jar"
-for suite in CommandGuardTest ReadOnlyGuardTest CheckpointTest ExecSafetyTest CheckpointEfficiencyTest CheckpointWideTest CheckpointSpeedTest; do
+for suite in CommandGuardTest ReadOnlyGuardTest CheckpointTest ExecSafetyTest SearchHintTest CheckpointEfficiencyTest CheckpointWideTest CheckpointSpeedTest; do
   java -cp "$test_dir/safety.jar:$test_dir/*" "${suite}Kt"
 done
 compile "$src/tools/FastSearch.kt" "$src/service/GovernorPolicy.kt" backend-tests/common/*.kt backend-tests/search/StubWorkspaceFs.kt backend-tests/termux/StubOs.kt backend-tests/search/FastSearchTest.kt backend-tests/search/SearchQualityTest.kt backend-tests/search/ParallelWalkTest.kt -d "$test_dir/search.jar"
@@ -40,3 +40,6 @@ LC_ALL=C.UTF-8 java -cp "$test_dir/workspace.jar:$test_dir/*" WorkspaceFsTestKt
 # (PhoneToolsTest). The real model, tool framework and tool files are compiled; AndroidPhoneBackend only has to compile here.
 compile "$src/model/Model.kt" "$src/model/Providers.kt" "$src/provider/UsageMath.kt" "$src/tools/Tools.kt" "$src/tools/ScreenUi.kt" "$src/tools/PhoneActions.kt" "$src/tools/PhoneTools.kt" "$src/tools/AndroidPhoneBackend.kt" backend-tests/phone/*.kt -d "$test_dir/phone.jar"
 for suite in ScreenUiTest PhoneToolsTest; do java -cp "$test_dir/phone.jar:$test_dir/*" "${suite}Kt"; done
+# What the copy buttons under an AI reply put on the clipboard (Markdown as written, plain text, whole reply), on the real message classes.
+compile "$src/model/ReplyText.kt" "$src/model/InlineMarkdown.kt" "$src/model/Model.kt" "$src/model/Providers.kt" "$src/provider/UsageMath.kt" backend-tests/reply/ReplyTextTest.kt -d "$test_dir/reply.jar"
+java -cp "$test_dir/reply.jar:$test_dir/*" ReplyTextTestKt

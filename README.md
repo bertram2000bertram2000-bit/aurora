@@ -4,11 +4,11 @@ An Android AI agent: chat with any model through your own API keys, and let it w
 
 ## Features
 
-**Faster files and commands, more tools (1.13.1)**
+**Faster files and commands, more tools (1.13.2)**
 - **Speed from less waiting, not from a fixed brake:** an adaptive governor (Settings → Performance: Auto, Max speed, Gentle) picks worker count and priority from screen state, heat, battery and memory; checkpoints walk the tree once and in parallel; searches walk in parallel; when All files access is on, file read/write/edit/list/find talk to storage directly instead of through the folder picker (results end with `· fast`); marking an undo as applied no longer rewrites the backup.
 - **Bridge v4** replaces the per-command login shell with a cached login environment and updates itself from v3 (with rollback), so you don't paste the setup command again. `aurora-py` keeps a Python interpreter alive between calls.
 - **New tools:** `screen_ui` (read the screen as text and tap, type, scroll, open apps in one call, through Shizuku), `phone` (Termux:API: notifications, torch, speech, sensors, clipboard, camera, contacts, messages; personal data and SMS always ask) and `ensure_tools` (installs Node.js, ffmpeg, ImageMagick, tesseract, PDF tools and more with the right Termux package names). Node.js is also installed by the build script and the setup command.
-- See [RELEASE-1.13.1.md](RELEASE-1.13.1.md) for install, numbers (emulated vs measured), limits and what was not verified on a phone. 1.13.1 also fixes two bugs that stopped the 1.13.0 build (checkpoint fingerprints without a Termux tmp folder; `aurora-py` output order).
+- See [RELEASE-1.13.2.md](RELEASE-1.13.2.md) for install, numbers (emulated vs measured), limits and what was not verified on a phone. 1.13.1 also fixes two bugs that stopped the 1.13.0 build (checkpoint fingerprints without a Termux tmp folder; `aurora-py` output order). 1.13.2 adds copy options for AI answers (tap for Copy / Copy plain text / Copy whole reply, long-press to select) and steers big searches to `rg`/`fd` with a hint when `grep -r`/`find` runs slow.
 
 **Read-only work without checkpoint overhead; bounded background work (1.12.5)**
 - `read_only=true` skips size estimates, snapshots and post-command workspace scans. Visible writes still get Undo; every command is assessed independently.

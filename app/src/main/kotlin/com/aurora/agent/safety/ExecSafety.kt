@@ -392,6 +392,60 @@ class ExecSafety(
             "Codes (AUR-A…) from a NOTICE that refused this action as risky. Pass them, with reason, only if you really need it; the user is then asked to approve.",
         )
 
+        /** A recursive grep or a find that ran at least this long (ms) on shared storage is worth a hint. */
+        const val SLOW_SEARCH_MS = 10_000L
+
+        private val SPLIT_COMMANDS = Regex("""[;&|\n(){}]+""")
+        private val WORDS = Regex("""\s+""")
+        /** Words that only change how the next program runs (the program is what counts). */
+        private val PASS_THROUGH = setOf("time", "command", "exec", "stdbuf", "env")
+        private val FIND_ACTIONS = setOf("-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf", "-fls")
+
+        /** The program of one command of a list or pipeline, with its words, after VAR=value, time, nice, timeout and the like. */
+        private fun programWords(segment: String): List<String> {
+            var w = segment.trim().split(WORDS).filter { it.isNotEmpty() }
+            while (w.isNotEmpty()) {
+                val first = w.first()
+                w = when {
+                    first.contains('=') && !first.startsWith("-") -> w.drop(1)
+                    first in PASS_THROUGH -> w.drop(1)
+                    first == "nice" -> w.drop(1).dropWhile { it.startsWith("-") || it.all(Char::isDigit) }
+                    first == "timeout" -> w.drop(1).dropWhile { it.startsWith("-") }.drop(1)
+                    else -> return w
+                }
+            }
+            return w
+        }
+
+        private fun isRecursiveGrep(w: List<String>): Boolean {
+            if (w.firstOrNull() !in setOf("grep", "egrep", "fgrep")) return false
+            return w.drop(1).any { a ->
+                a == "--recursive" || a == "--dereference-recursive" ||
+                    (a.length > 1 && a[0] == '-' && a[1] != '-' && a.drop(1).all(Char::isLetter) && ('r' in a || 'R' in a))
+            }
+        }
+
+        private fun isFileListing(w: List<String>): Boolean = w.firstOrNull() == "find" && w.none { it in FIND_ACTIONS }
+
+        /**
+         * After a slow recursive grep or a find (not a find that runs something or deletes): the same search with rg or fd runs in
+         * parallel and follows the pacing Aurora chose. Advice only: the command is never rewritten, because rg skips hidden and
+         * .gitignore'd files and grep does not, so a silent swap could change the answer. Null for anything else, or a fast run.
+         */
+        fun searchHint(command: String, ranMs: Long): String? {
+            if (ranMs < SLOW_SEARCH_MS) return null
+            val programs = command.split(SPLIT_COMMANDS).map(::programWords)
+            val grep = programs.any(::isRecursiveGrep)
+            val find = programs.any(::isFileListing)
+            if (!grep && !find) return null
+            val what = when { grep && find -> "grep -r and find"; grep -> "grep -r"; else -> "find" }
+            val secs = String.format(java.util.Locale.US, "%.0f s", ranMs / 1000.0)
+            return "[tip: that took $secs. $what read one file or entry at a time, which is slow on shared storage. rg (ripgrep) and fd do the same " +
+                "search in parallel and follow AURORA_JOBS; on a 19,000-file folder on this phone rg took about 4-5 s where grep -r took 27 s, and " +
+                "grep slows down when the phone is busy while rg barely does. rg skips hidden and .gitignore'd files unless you add --hidden --no-ignore. " +
+                "Install once: pkg install -y ripgrep fd]"
+        }
+
         /** Where the time went, when saving or checking the folder (not the command) was the slow part. Null when it was not. */
         fun timeHint(preparedMs: Long, ranMs: Long, sealedMs: Long, readOnly: Boolean): String? {
             val overhead = preparedMs + sealedMs

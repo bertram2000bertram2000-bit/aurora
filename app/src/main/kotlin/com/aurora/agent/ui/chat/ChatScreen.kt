@@ -74,6 +74,7 @@ import com.aurora.agent.model.ErrorBlock
 import com.aurora.agent.model.ModelInfo
 import com.aurora.agent.model.PermissionMode
 import com.aurora.agent.model.Providers
+import com.aurora.agent.model.ReplyText
 import com.aurora.agent.model.Role
 import com.aurora.agent.model.TextBlock
 import com.aurora.agent.model.ThinkingBlock
@@ -107,6 +108,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.text.selection.SelectionContainer
 
 // ------------------------------------------------------------------ list rows
 
@@ -122,7 +124,7 @@ private data class ThinkingRow(val block: ThinkingBlock) : ListRow {
     override val key: String get() = "t-${block.id}"
 }
 
-private data class TextRow(val block: TextBlock) : ListRow {
+private data class TextRow(val block: TextBlock, val msg: ChatMessage) : ListRow {
     override val key: String get() = "x-${block.id}"
 }
 
@@ -169,7 +171,7 @@ private fun buildRows(messages: List<ChatMessage>): List<ListRow> {
                     i++
                 }
                 is TextBlock -> {
-                    rows += TextRow(b)
+                    rows += TextRow(b, m)
                     i++
                 }
                 is ErrorBlock -> {
@@ -312,6 +314,7 @@ fun ChatScreen(
                     onRetry = vm::retryLast,
                     onOpenDebug = onOpenDebug,
                     onSend = { vm.send(it) },
+                    onCopyText = { clipboard.setText(AnnotatedString(it)) },
                     onMessageAction = { m, a ->
                         when (a) {
                             MessageAction.COPY -> clipboard.setText(AnnotatedString(m.text))
@@ -816,6 +819,7 @@ private fun MessageList(
     onRetry: () -> Unit,
     onOpenDebug: () -> Unit,
     onMessageAction: (ChatMessage, MessageAction) -> Unit,
+    onCopyText: (String) -> Unit,
     onSend: (String) -> Unit,
 ) {
     val rows = remember(state.messages) { buildRows(state.messages) }
@@ -868,12 +872,25 @@ private fun MessageList(
                             },
                         )
                         is ThinkingRow -> ThinkingBlockView(row.block)
-                        is TextRow -> Box(
-                            Modifier
-                                .fillMaxWidth()
-                                .glass(RoundedCornerShape(20.dp), tint = 0.6f)
-                                .padding(horizontal = 16.dp, vertical = 14.dp),
-                        ) { RichText(row.block.text) }
+                        is TextRow -> {
+                            val active = actionsFor == row.block.id
+                            AnswerCard(
+                                row.block.text,
+                                showActions = active,
+                                // Only worked out for the one card whose options are open.
+                                canCopyWhole = active && ReplyText.textBlocks(row.msg.blocks) > 1,
+                                onToggle = { actionsFor = if (actionsFor == row.block.id) null else row.block.id },
+                                onCopy = { which ->
+                                    onCopyText(
+                                        when (which) {
+                                            AnswerCopy.MARKDOWN -> ReplyText.markdown(row.block.text)
+                                            AnswerCopy.PLAIN -> ReplyText.plain(row.block.text)
+                                            AnswerCopy.WHOLE -> ReplyText.whole(row.msg.blocks)
+                                        },
+                                    )
+                                },
+                            )
+                        }
                         is ToolsRow -> ToolGroup(row.blocks, actions)
                         is ErrorRow -> ErrorCard(row.block.message, onRetry = if (row.block.id == retryableId) onRetry else null, onDebug = onOpenDebug)
                         is UsageRow -> UsageLine(row.usage)
@@ -899,6 +916,53 @@ private fun MessageList(
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(Icons.Default.KeyboardArrowDown, "Jump to latest", tint = Aurora.Ink)
+                }
+            }
+        }
+    }
+}
+
+/** What the options under an AI answer copy: this card as written, this card without Markdown marks, or every text card of the reply. */
+private enum class AnswerCopy { MARKDOWN, PLAIN, WHOLE }
+
+/**
+ * One piece of an AI reply. Long-press selects any part of the text (the system Copy bar appears); a tap opens the same kind of
+ * options a sent message has: Copy, Copy plain text, and, when the reply has several text pieces around its tool calls, Copy whole reply.
+ */
+@Composable
+private fun AnswerCard(
+    text: String,
+    showActions: Boolean,
+    canCopyWhole: Boolean,
+    onToggle: () -> Unit,
+    onCopy: (AnswerCopy) -> Unit,
+) {
+    Column(Modifier.fillMaxWidth()) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .glass(RoundedCornerShape(20.dp), tint = 0.6f)
+                .clickable(onClick = onToggle)
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+        ) {
+            SelectionContainer { RichText(text) }
+        }
+        AnimatedVisibility(visible = showActions) {
+            var copied by remember { mutableStateOf<AnswerCopy?>(null) }
+            Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                BubbleAction(if (copied == AnswerCopy.MARKDOWN) "Copied" else "Copy", if (copied == AnswerCopy.MARKDOWN) Aurora.Mint else Aurora.Ink) {
+                    copied = AnswerCopy.MARKDOWN
+                    onCopy(AnswerCopy.MARKDOWN)
+                }
+                BubbleAction(if (copied == AnswerCopy.PLAIN) "Copied" else "Copy plain text", if (copied == AnswerCopy.PLAIN) Aurora.Mint else Aurora.Ink) {
+                    copied = AnswerCopy.PLAIN
+                    onCopy(AnswerCopy.PLAIN)
+                }
+                if (canCopyWhole) {
+                    BubbleAction(if (copied == AnswerCopy.WHOLE) "Copied" else "Copy whole reply", if (copied == AnswerCopy.WHOLE) Aurora.Mint else Aurora.Ink) {
+                        copied = AnswerCopy.WHOLE
+                        onCopy(AnswerCopy.WHOLE)
+                    }
                 }
             }
         }
