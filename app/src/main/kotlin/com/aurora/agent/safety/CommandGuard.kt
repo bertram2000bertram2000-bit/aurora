@@ -31,6 +31,14 @@ data class Assessment(
     val mutating: Boolean = true,
     /** Script files named on the command line (absolute), for the harness to read and re-check. */
     val scripts: List<String> = emptyList(),
+    /** Places the command (or the AI's backup_paths) names as changed; without the working folder, which is only a guess. */
+    val explicitRoots: List<String> = emptyList(),
+    /**
+     * The command, as written, changes files: it redirects into a file, or runs rm, mv, cp, tee, sed -i, tar x and the like.
+     * When the AI says a command only reads and this is true, the AI is wrong, and no program has to run to see it.
+     * False does not mean the command only reads: a program or script can still write ([mutating] and [opaque] say that).
+     */
+    val writer: Boolean = false,
 ) {
     val blocked: Boolean get() = verdict == Verdict.BLOCK
     fun reasonText(): String = reasons.indices.joinToString("; ") { codes.getOrElse(it) { "" } + " " + reasons[it] }.trim()
@@ -97,6 +105,10 @@ object CommandGuard {
         val scripts = LinkedHashSet<String>()
         var opaque = false
         var anyNonReadOnly = false
+        /** Something in the command is seen to change files (see [Assessment.writer]). Always implies [anyNonReadOnly]. */
+        var writes = false
+        /** How many commands deep this is inside a find -exec that is being read to see what it does. */
+        var execDepth = 0
         /** Where relative paths resolve right now; changes with cd. */
         var cwd: String? = env.cwd
         val workDirs = LinkedHashSet<String>()
@@ -191,6 +203,7 @@ object CommandGuard {
                         val op = if (c == '>' && command.startsWith(">>", i)) ">>" else c.toString()
                         words.add(op)
                         i += op.length
+                        if (c == '>' && i < command.length && command[i] == '|') i++ // >| is a redirect, not a pipe
                         if (i < command.length && command[i] == '&') { // >&2, >&-
                             i++
                             while (i < command.length && (command[i].isDigit() || command[i] == '-')) i++
@@ -209,6 +222,35 @@ object CommandGuard {
     // ------------------------------------------------------------------ structural analysis
 
     private val PREFIX_WORDS = setOf("command", "exec", "time", "nice", "ionice", "stdbuf", "builtin", "then", "do", "else", "elif", "if", "while", "until", "!", "xargs")
+    /** Prefix programs that take options, and which of those options take a separate value. */
+    private val OPTION_VALUES = mapOf(
+        "xargs" to setOf("-n", "-I", "-P", "-d", "-s", "-L", "-E", "-a", "-l"),
+        "nice" to setOf("-n", "--adjustment"),
+        "ionice" to setOf("-c", "-n", "-p", "--class", "--classdata"),
+        "stdbuf" to emptySet(),
+        "time" to emptySet(),
+        "timeout" to setOf("-k", "-s", "--kill-after", "--signal"),
+        "env" to setOf("-u", "-C", "-S", "--unset", "--chdir", "--split-string"),
+        "sudo" to setOf("-u", "-g", "-h", "-p", "-C", "-D", "-R", "-r", "-t", "-U", "--user", "--group", "--host", "--prompt", "--chdir", "--chroot"),
+        "doas" to setOf("-u", "-C"),
+        "nohup" to emptySet(),
+        "setsid" to emptySet(),
+        "command" to emptySet(),
+        "builtin" to emptySet(),
+        "exec" to setOf("-a"),
+    )
+
+    /**
+     * Index of the first word after the options of the wrapper [name] that starts at [from]: "nice -n 10 rm" gives the
+     * index of rm. Without this an option such as -k in "timeout -k 2 5 rm -rf ~" would be taken for the command and
+     * the real one never looked at.
+     */
+    private fun afterOptions(w: List<String>, from: Int, name: String): Int {
+        val withValue = OPTION_VALUES[name]
+        var i = from
+        while (i < w.size && w[i].length > 1 && w[i].startsWith("-")) i += if (withValue != null && w[i] in withValue) 2 else 1
+        return i
+    }
     private val SHELLS = setOf("bash", "sh", "zsh", "dash", "ash", "ksh", "fish")
     private val INTERPRETERS = setOf("python", "python3", "python2", "node", "nodejs", "deno", "bun", "ruby", "perl", "php", "lua", "luajit", "Rscript", "julia", "tclsh")
     private val READ_ONLY = setOf(
@@ -218,6 +260,12 @@ object CommandGuard {
         "hexdump", "xxd", "od", "strings", "lsof", "ping", "nslookup", "dig", "traceroute", "getprop", "dumpsys", "logcat", "cd", "export", "set", "unset", "alias",
         "pushd", "popd", "read", "wait", "history", "man", "help", "info", "yes", "bc", "expr", "cal", "hostname", "nproc", "termux-info", "termux-battery-status",
         "termux-wifi-connectioninfo", "termux-location", "termux-clipboard-get", "termux-tts-speak", "termux-toast", "termux-vibrate", "termux-notification",
+        // Programs that only print (any output file they could take is handled in [verb]):
+        "zcat", "gzcat", "bzcat", "xzcat", "zgrep", "zless", "zipinfo", "readelf", "objdump", "nm", "ldd", "sha512sum", "b2sum", "sum", "base64", "comm", "join",
+        "paste", "expand", "unexpand", "fmt", "pr", "shuf", "tsort", "numfmt", "dir", "vdir", "lsattr", "getconf", "locale", "tty", "who", "w", "last", "groups",
+        "arch", "factor", "pgrep", "pidof", "pstree", "ss", "netstat",
+        // Shell control words and builtins that change no file by themselves (what a loop body runs is read as its own command):
+        "for", "done", "fi", "esac", "case", "select", "local", "declare", "typeset", "return", "break", "continue", "shift", "let", "getopts", "exit", ":",
     )
 
     private fun base(word: String): String = word.substringAfterLast('/')
@@ -243,9 +291,12 @@ object CommandGuard {
             val x = w[k]
             if ((x == ">" || x == ">>") && k + 1 < w.size) {
                 val target = w[k + 1]
-                if (!isSink(target)) markMutated(target, ctx)
-                ctx.anyNonReadOnly = true
+                // 2>/dev/null and > /dev/null write no file: they must not turn a read into a write.
+                if (!isSink(target)) { markMutated(target, ctx); markWrite(ctx) }
                 k += 2
+            } else if (x == "<" && k + 2 < w.size && w[k + 1] == ">") { // <> file: opened for reading and writing, created if missing
+                if (!isSink(w[k + 2])) { markMutated(w[k + 2], ctx); markWrite(ctx) }
+                k += 3
             } else if (x == "<" && k + 1 < w.size) { k += 2 } else { kept.add(x); k++ }
         }
         w = kept
@@ -253,12 +304,17 @@ object CommandGuard {
         while (i < w.size) {
             val x = w[i]
             when {
-                Regex("^[A-Za-z_][A-Za-z0-9_]*=.*").matches(x) -> i++
-                x == "sudo" || x == "doas" -> { ctx.asks.add("runs with elevated rights (sudo)"); i++ }
-                x == "nohup" || x == "setsid" || x == "disown" -> { ctx.asks.add("starts a detached process that Stop cannot end"); i++ }
-                x == "timeout" -> i += if (i + 1 < w.size && !w[i + 1].startsWith("-")) 2 else 1
-                x == "env" -> i++
-                base(x) in PREFIX_WORDS -> i++
+                ENV_ASSIGN.matches(x) -> i++
+                x == "sudo" || x == "doas" -> { ctx.asks.add("runs with elevated rights (sudo)"); i = afterOptions(w, i + 1, x) }
+                x == "nohup" || x == "setsid" || x == "disown" -> { ctx.asks.add("starts a detached process that Stop cannot end"); i = afterOptions(w, i + 1, x) }
+                x == "timeout" -> { i = afterOptions(w, i + 1, "timeout"); if (i < w.size) i++ } // the duration
+                x == "env" -> i = afterOptions(w, i + 1, "env")
+                // "command -v foo" only looks a program up.
+                x == "command" && i + 1 < w.size && (w[i + 1] == "-v" || w[i + 1] == "-V") -> return
+                base(x) in PREFIX_WORDS -> {
+                    // The options of xargs, nice and the like come before the command they start: "xargs -0 grep -l x".
+                    i = afterOptions(w, i + 1, base(x))
+                }
                 else -> break
             }
         }
@@ -281,17 +337,21 @@ object CommandGuard {
             }
             cmd in SHELLS -> {
                 val c = args.indexOfFirst { it.startsWith("-") && !it.startsWith("--") && 'c' in it }
-                if (c >= 0 && c + 1 < args.size) analyse(args[c + 1], ctx, depth + 1)
-                else {
+                if (c >= 0 && c + 1 < args.size) {
+                    // The text after -c is the whole command: reading it tells what the shell does.
+                    analyse(args[c + 1], ctx, depth + 1)
+                } else {
                     val file = args.firstOrNull { !it.startsWith("-") }
                     if (file != null) { ctx.opaque = true; addScript(file, ctx) }
                     else if (piped) ctx.asks.add("runs code piped into a shell")
+                    ctx.anyNonReadOnly = true
                 }
-                ctx.anyNonReadOnly = true
             }
             cmd == "eval" -> { analyse(args.joinToString(" "), ctx, depth + 1); ctx.anyNonReadOnly = true }
             cmd in INTERPRETERS || cmd.startsWith("python3.") -> {
                 ctx.opaque = true; ctx.anyNonReadOnly = true
+                // perl -pi and ruby -i edit the files they are given in place.
+                if ((cmd == "perl" || cmd == "ruby") && args.any { it.length > 1 && it[0] == '-' && it[1] != '-' && it.drop(1).takeWhile { c -> c.isLetter() }.contains('i') }) ctx.writes = true
                 val inline = args.indexOfFirst { it == "-c" || it == "-e" || it == "-E" || it == "--eval" }
                 if (inline >= 0 && inline + 1 < args.size) {
                     scanText(args[inline + 1], ctx)
@@ -328,11 +388,11 @@ object CommandGuard {
             while (i < w.size) {
                 val x = w[i]
                 when {
-                    Regex("^[A-Za-z_][A-Za-z0-9_]*=.*").matches(x) -> i++
-                    x == "sudo" || x == "doas" -> { elevated.add("with elevated rights"); i++ }
-                    x == "nohup" || x == "setsid" -> { elevated.add("detached, so Stop cannot end it"); i++ }
-                    x == "timeout" -> i += if (i + 1 < w.size && !w[i + 1].startsWith("-")) 2 else 1
-                    x == "env" || base(x) in PREFIX_WORDS -> i++
+                    ENV_ASSIGN.matches(x) -> i++
+                    x == "sudo" || x == "doas" -> { elevated.add("with elevated rights"); i = afterOptions(w, i + 1, x) }
+                    x == "nohup" || x == "setsid" -> { elevated.add("detached, so Stop cannot end it"); i = afterOptions(w, i + 1, x) }
+                    x == "timeout" -> { i = afterOptions(w, i + 1, "timeout"); if (i < w.size) i++ }
+                    x == "env" || base(x) in PREFIX_WORDS -> i = afterOptions(w, i + 1, base(x))
                     else -> break
                 }
             }
@@ -443,82 +503,319 @@ object CommandGuard {
         }
     }
 
+    /** The command changes files: it is not read-only, and it is a writer ([Assessment.writer]). */
+    private fun markWrite(ctx: Ctx) { ctx.anyNonReadOnly = true; ctx.writes = true }
+
+    /** The output file of a program that takes one: "-o FILE", "-oFILE", "--output FILE" or "--output=FILE". */
+    private fun flagValue(args: List<String>, short: Char?, long: String?): String? {
+        for ((i, x) in args.withIndex()) {
+            if (x == "--") break
+            if (long != null && x == "--$long") return args.getOrNull(i + 1)
+            if (long != null && x.startsWith("--$long=")) return x.substringAfter('=')
+            if (short != null && x == "-$short") return args.getOrNull(i + 1)
+            if (short != null && x.length > 2 && x[0] == '-' && x[1] == short) return x.substring(2)
+        }
+        return null
+    }
+
+    /** A program was told to write its result to [path]. "-" and /dev/null write no file. */
+    private fun writesTo(path: String?, ctx: Ctx) {
+        if (path == null || path == "-" || isSink(path)) return
+        markWrite(ctx)
+        markMutated(path, ctx)
+    }
+
+    /**
+     * awk only prints unless its program redirects (print > file), pipes (print | "cmd", "cmd" | getline), calls system(),
+     * or loads a program file or an extension (-f, -i inplace, -l). Anything that might is not treated as a read.
+     * A comparison such as $3 > 5 is not a redirect, because only the print statement redirects.
+     */
+    private val AWK_DANGER = Regex("\\bprintf?\\b[^;}\\n]*(>|\\|)|\\|\\s*&?\\s*getline|\\bsystem\\s*\\(|@load|@include")
+    private val AWK_SINK = Regex(">\\s*\"/dev/(stderr|stdout|null)\"")
+
+    private fun awkOnlyPrints(args: List<String>): Boolean {
+        var skip = false
+        for (x in args) {
+            if (skip) { skip = false; continue }
+            when {
+                x == "--" -> {}
+                x == "-F" || x == "-v" -> skip = true
+                x.startsWith("-F") || (x.startsWith("-v") && !x.startsWith("--")) -> {}
+                x == "-f" || x == "-i" || x == "-l" || x == "-E" -> return false
+                !x.startsWith("--") && (x.startsWith("-f") || x.startsWith("-i") || x.startsWith("-l") || x.startsWith("-E")) -> return false
+                x.startsWith("--file") || x.startsWith("--include") || x.startsWith("--load") || x.startsWith("--exec") -> return false
+                // gawk's profiler, pretty-printer and variable dump write a file (awkprof.out, awkvars.out, or the one named).
+                !x.startsWith("--") && (x.startsWith("-p") || x.startsWith("-o") || x.startsWith("-d") || x.startsWith("-D")) -> return false
+                x.startsWith("--profile") || x.startsWith("--pretty-print") || x.startsWith("--dump-variables") || x.startsWith("--debug") -> return false
+                AWK_DANGER.containsMatchIn(x.replace(AWK_SINK, "")) -> return false
+            }
+        }
+        return true
+    }
+
+    /** sed -n 'w out' and s/x/y/w out write a file; the e command and flag run a command. -f runs a script file. */
+    private val SED_RISKY = Regex("(^|[;{}\\n!/\$0-9,])\\s*[wWe](\\s|/|$)|/[gpiImM0-9]*[we][gpiImM0-9]*(\\s|$)")
+
+    private fun sedOnlyPrints(args: List<String>): Boolean {
+        if ("--sandbox" in args) return true // the w, r and e commands are refused
+        var i = 0
+        var script: String? = null
+        val scripts = ArrayList<String>()
+        while (i < args.size) {
+            val x = args[i]
+            when {
+                x == "-e" || x == "--expression" -> { args.getOrNull(i + 1)?.let { scripts.add(it) }; i++ }
+                x.startsWith("--expression=") -> scripts.add(x.substringAfter('='))
+                x == "-f" || x == "--file" || x.startsWith("--file=") || (x.startsWith("-f") && !x.startsWith("--")) -> return false
+                x.startsWith("-") -> {}
+                script == null && scripts.isEmpty() -> script = x
+            }
+            i++
+        }
+        script?.let { scripts.add(it) }
+        return scripts.none { SED_RISKY.containsMatchIn(it) }
+    }
+
+    /** The command words after -exec / -execdir (and -ok / -okdir) of a find, up to the closing ; or +. */
+    private fun findExecs(args: List<String>): List<List<String>> {
+        val out = ArrayList<List<String>>()
+        var i = 0
+        while (i < args.size) {
+            if (args[i] == "-exec" || args[i] == "-execdir" || args[i] == "-ok" || args[i] == "-okdir") {
+                var j = i + 1
+                val words = ArrayList<String>()
+                while (j < args.size && args[j] != ";" && args[j] != "+") { words.add(args[j]); j++ }
+                out.add(words)
+                i = j
+            }
+            i++
+        }
+        return out
+    }
+
+    /** Reads what a command run by find does, as a command of its own, without adding anything to [ctx] but its risks. */
+    private fun execProbe(words: List<String>, ctx: Ctx): Ctx {
+        val sub = Ctx(ctx.env)
+        sub.cwd = ctx.cwd
+        sub.execDepth = ctx.execDepth + 1
+        if (words.isEmpty() || sub.execDepth > 3) { sub.anyNonReadOnly = true; return sub }
+        segment(Segment(words, ';'), sub, 1)
+        return sub
+    }
+
+    /** "git -C dir -c k=v status -s" → ("status", ["-s"]). */
+    private fun gitSub(args: List<String>): Pair<String, List<String>> {
+        var i = 0
+        while (i < args.size) {
+            val x = args[i]
+            when {
+                x == "-C" || x == "-c" || x == "--git-dir" || x == "--work-tree" || x == "--namespace" -> i += 2
+                x.startsWith("-") -> i++
+                else -> return x to args.subList(i + 1, args.size)
+            }
+        }
+        return "" to emptyList()
+    }
+
+    private val GIT_READ = setOf("status", "log", "diff", "show", "blame", "rev-parse", "describe", "ls-files", "grep", "ls-tree", "cat-file", "shortlog",
+        "rev-list", "name-rev", "for-each-ref", "show-ref", "merge-base", "diff-tree", "check-ignore", "ls-remote", "whatchanged", "count-objects", "var", "version", "help")
+
+    private fun gitOnlyReads(sub: String, rest: List<String>): Boolean {
+        val a = parseArgs(rest)
+        return when (sub) {
+            "" -> true // git --version, git --help
+            in GIT_READ -> true
+            "branch" -> a.operands.isEmpty() && a.short.none { it in "dDmMcCuf" } &&
+                a.long.none { it in setOf("delete", "move", "copy", "set-upstream-to", "unset-upstream", "edit-description", "force") }
+            "tag" -> a.operands.isEmpty() || 'l' in a.short || "list" in a.long
+            "config" -> a.long.any { it in setOf("get", "get-all", "get-regexp", "list", "get-urlmatch", "show-origin") } || 'l' in a.short ||
+                (a.operands.size == 1 && a.long.none { it in setOf("add", "unset", "unset-all", "replace-all", "edit", "remove-section", "rename-section") } && 'e' !in a.short)
+            "remote" -> a.operands.isEmpty() || a.operands.first() in setOf("show", "get-url")
+            "stash" -> a.operands.firstOrNull() in setOf("list", "show")
+            "worktree" -> a.operands.firstOrNull() == "list"
+            "submodule" -> a.operands.firstOrNull() == "status"
+            "reflog" -> a.operands.isEmpty() || a.operands.first() == "show"
+            else -> false
+        }
+    }
+
+    /** Archive tools: true when the invocation only lists, tests or prints, and does not unpack or pack anything. */
+    private fun archiveOnlyReads(cmd: String, args: List<String>, a: Args): Boolean = when (cmd) {
+        "unzip" -> a.short.any { it in "lZtpvc" } && args.none { it == "-d" || (it.startsWith("-d") && it.length > 2) }
+        "tar", "bsdtar" -> {
+            // "tar tf x.tar" has no dash: its first word is the flags.
+            val first = args.firstOrNull()
+            val old = if (first != null && !first.startsWith("-") && first.all { it.isLetter() }) first.toSet() else emptySet()
+            val flags = a.short + old
+            ('t' in flags || "list" in a.long) &&
+                flags.none { it in "xcruAIF" } &&
+                a.long.none { it in setOf("extract", "get", "create", "append", "update", "delete", "concatenate", "remove-files", "use-compress-program", "checkpoint-action", "to-command", "info-script", "new-volume-script", "rsh-command") }
+        }
+        "7z", "7za" -> a.operands.firstOrNull() in setOf("l", "t")
+        "gunzip", "gzip", "bzip2", "xz" -> a.short.any { it in "ctl" } || a.long.any { it in setOf("stdout", "to-stdout", "test", "list") }
+        else -> false
+    }
+
+    private val WRITE_VERBS = setOf("install", "i", "ci", "uninstall", "remove", "rm", "add", "update", "upgrade", "up", "link", "unlink", "publish", "pack",
+        "prune", "dedupe", "init", "create", "new", "get", "clean", "fix", "format", "fmt", "tidy")
+    private val PKG_READ = mapOf(
+        "pip" to setOf("list", "show", "freeze", "check", "--version", "-V", "help", "debug", "index", "inspect"),
+        "npm" to setOf("ls", "list", "view", "info", "show", "outdated", "why", "explain", "--version", "-v", "help", "ping", "root", "prefix", "bin", "search"),
+        // cargo tree and cargo metadata can write Cargo.lock; go env -w writes a file: not counted as reads
+        "cargo" to setOf("--version", "-V", "search", "help", "locate-project"),
+        "gem" to setOf("list", "info", "search", "which", "environment", "--version", "help", "contents", "dependency", "query"),
+        "go" to setOf("version", "list", "help", "doc"),
+    )
+    private fun pkgFamily(cmd: String) = when (cmd) { "pip", "pip3" -> "pip"; "npm", "pnpm", "yarn" -> "npm"; else -> cmd }
+
+    private val SQLITE_RISKY = Regex("(?i)\\b(writefile|load_extension|attach|edit)\\b|(^|\\n)\\s*\\.")
+    private val WGET_STDOUT = Regex("^-[A-Za-z]*O-$")
+
     private fun verb(cmd: String, args: List<String>, ctx: Ctx, piped: Boolean) {
         val a = parseArgs(args)
         val recursive = 'r' in a.short || 'R' in a.short || "recursive" in a.long
         when (cmd) {
             "rm", "unlink", "shred" -> {
-                ctx.anyNonReadOnly = true
+                markWrite(ctx)
                 a.operands.forEach { markMutated(it, ctx, destructive = true, recursive = recursive || cmd == "shred") }
             }
             "rmdir", "truncate", "touch", "mkdir", "mkfifo", "mknod" -> {
-                ctx.anyNonReadOnly = true
+                markWrite(ctx)
                 a.operands.filter { !(cmd == "truncate" && it.all { c -> c.isDigit() }) }.forEach { markMutated(it, ctx, destructive = cmd == "rmdir") }
             }
             "mv" -> {
-                ctx.anyNonReadOnly = true
+                markWrite(ctx)
                 a.operands.forEach { markMutated(it, ctx, destructive = true, recursive = true) }
             }
             "cp", "install", "ln", "rsync", "scp" -> {
-                ctx.anyNonReadOnly = true
+                markWrite(ctx)
                 a.operands.forEach { if (!it.contains(':') || it.startsWith("/") || it.startsWith("~") || it.startsWith(".")) markMutated(it, ctx) }
                 if (cmd == "rsync" || cmd == "scp") {
-                    if (a.operands.any { Regex("^[\\w.@-]+:[^/]").containsMatchIn(it) || it.contains("://") }) ctx.asks.add("copies data to or from another computer")
+                    if (a.operands.any { REMOTE_OPERAND.containsMatchIn(it) || it.contains("://") }) ctx.asks.add("copies data to or from another computer")
                 }
             }
             "chmod", "chown", "chgrp" -> {
-                ctx.anyNonReadOnly = true
+                markWrite(ctx)
                 a.operands.drop(1).forEach { markMutated(it, ctx, destructive = true, recursive = recursive) }
             }
-            "tee" -> { ctx.anyNonReadOnly = true; a.operands.forEach { markMutated(it, ctx) } }
+            "tee" -> {
+                ctx.anyNonReadOnly = true
+                a.operands.forEach { if (!isSink(it)) { ctx.writes = true; markMutated(it, ctx) } }
+            }
             "dd" -> {
                 ctx.anyNonReadOnly = true
                 args.filter { it.startsWith("of=") }.forEach { arg ->
                     val t = arg.removePrefix("of=")
-                    if (!isSink(t)) markMutated(t, ctx)
+                    if (!isSink(t)) { ctx.writes = true; markMutated(t, ctx) }
                 }
             }
-            "sed", "perl" -> {
-                if (a.short.contains('i') || args.any { it.startsWith("-i") }) {
-                    ctx.anyNonReadOnly = true
+            "sed" -> {
+                if (a.short.contains('i') || args.any { it.startsWith("-i") } || "in-place" in a.long) {
+                    markWrite(ctx)
                     a.operands.drop(1).forEach { markMutated(it, ctx) }
-                } else if (cmd == "perl") { ctx.opaque = true; ctx.anyNonReadOnly = true }
+                } else if (!sedOnlyPrints(args)) ctx.anyNonReadOnly = true
             }
-            "find" -> {
-                val delete = "-delete" in args || args.any { it == "-exec" || it == "-execdir" || it == "-ok" }
-                if (delete) {
+            "perl" -> {
+                if (a.short.contains('i') || args.any { it.startsWith("-i") }) {
+                    markWrite(ctx)
+                    a.operands.drop(1).forEach { markMutated(it, ctx) }
+                } else { ctx.opaque = true; ctx.anyNonReadOnly = true }
+            }
+            "awk", "gawk", "mawk", "nawk" -> {
+                if (!awkOnlyPrints(args)) {
                     ctx.anyNonReadOnly = true
+                    a.operands.filter { looksLikePath(it) }.forEach { norm(it, ctx.env, ctx.cwd)?.let { p -> ctx.mentioned.add(p) } }
+                }
+            }
+            "sort", "shuf" -> writesTo(flagValue(args, 'o', "output"), ctx)
+            "less", "more" -> { writesTo(flagValue(args, 'o', "log-file"), ctx); writesTo(flagValue(args, 'O', "LOG-FILE"), ctx) }
+            "rg", "ag" -> if (args.any { it.startsWith("--pre") || it.startsWith("--hostname-bin") || it.startsWith("--pager") }) ctx.anyNonReadOnly = true // runs a program per file
+            "file" -> if ('C' in a.short || "compile" in a.long) markWrite(ctx) // file -C writes a compiled magic file
+            "history" -> if (args.isNotEmpty()) ctx.anyNonReadOnly = true // history -w and -a write the history file
+            "tree" -> writesTo(flagValue(args, 'o', null), ctx)
+            "logcat" -> writesTo(flagValue(args, 'f', "file"), ctx)
+            "uniq" -> if (a.operands.size >= 2) writesTo(a.operands[1], ctx)
+            "xxd" -> if ('r' in a.short && a.operands.size >= 2) writesTo(a.operands[1], ctx)
+            "find" -> {
+                val fileWriters = args.indices.filter { args[it] == "-fprint" || args[it] == "-fprintf" || args[it] == "-fls" || args[it] == "-fprint0" }
+                fileWriters.forEach { writesTo(args.getOrNull(it + 1), ctx) }
+                val del = "-delete" in args
+                val prompts = args.any { it == "-ok" || it == "-okdir" }
+                // What a find runs on every match is a command of its own: reading it tells whether the find only reads.
+                var execWrites = false
+                var execUnknown = false
+                val findRoot = args.takeWhile { !it.startsWith("-") && it != "(" && it != "!" }.firstOrNull() ?: "."
+                if (!prompts) for (words in findExecs(args)) {
+                    // {} stands for what find found, which lies under the folder it searches.
+                    val sub = execProbe(words.map { if (it == "{}") findRoot else it }, ctx)
+                    ctx.asks.addAll(sub.asks); ctx.blocks.addAll(sub.blocks)
+                    if (sub.writes) { execWrites = true; ctx.mutated.addAll(sub.mutated) } else if (sub.anyNonReadOnly || sub.opaque) execUnknown = true
+                }
+                if (del || prompts || execWrites || execUnknown) {
+                    ctx.anyNonReadOnly = true
+                    if (del || prompts || execWrites) ctx.writes = true
                     a.operands.takeWhile { !it.startsWith("-") && it != "(" && it != "!" }.ifEmpty { listOf(".") }
-                        .forEach { markMutated(it, ctx, destructive = "-delete" in args || args.any { x -> x == "rm" }, recursive = true) }
+                        .forEach { markMutated(it, ctx, destructive = del || args.any { x -> x == "rm" }, recursive = true) }
                 }
             }
             "unzip", "7z", "7za", "tar", "bsdtar", "cpio", "gunzip", "gzip", "bzip2", "xz", "zip" -> {
-                ctx.anyNonReadOnly = true
-                val dirFlag = args.indexOfFirst { it == "-d" || it == "-C" || it == "--directory" }
-                if (dirFlag >= 0 && dirFlag + 1 < args.size) markMutated(args[dirFlag + 1], ctx)
-                else args.filter { it.startsWith("--directory=") }.forEach { markMutated(it.substringAfter('='), ctx) }
-                a.operands.forEach { if (looksLikePath(it)) norm(it, ctx.env, ctx.cwd)?.let { p -> ctx.mentioned.add(p) } }
+                if (cmd == "cpio") ctx.anyNonReadOnly = true // reads or writes depending on a flag that is easy to miss
+                else if (!archiveOnlyReads(cmd, args, a)) markWrite(ctx)
+                if (ctx.anyNonReadOnly) {
+                    val dirFlag = args.indexOfFirst { it == "-d" || it == "-C" || it == "--directory" }
+                    if (dirFlag >= 0 && dirFlag + 1 < args.size) markMutated(args[dirFlag + 1], ctx)
+                    else args.filter { it.startsWith("--directory=") }.forEach { markMutated(it.substringAfter('='), ctx) }
+                    a.operands.forEach { if (looksLikePath(it)) norm(it, ctx.env, ctx.cwd)?.let { p -> ctx.mentioned.add(p) } }
+                }
             }
             "curl", "wget", "aria2c" -> {
-                val out = args.indexOfFirst { it == "-o" || it == "-O" || it == "--output" || it == "-P" || it == "--directory-prefix" || it == "-d" && cmd == "aria2c" }
-                if (out >= 0 && out + 1 < args.size && !args[out + 1].startsWith("-")) { ctx.anyNonReadOnly = true; markMutated(args[out + 1], ctx) }
-                else if (args.any { it == "-O" || it == "-J" || it == "--remote-name" } || cmd != "curl") ctx.anyNonReadOnly = true
+                fun takesOutput(x: String): Boolean = x == "-o" || x == "--output" || x == "-P" || x == "--directory-prefix" ||
+                    (cmd != "curl" && x == "-O") || (cmd == "aria2c" && x == "-d") ||
+                    (x.length > 2 && x[0] == '-' && x[1] != '-' && (x.endsWith("o") || (cmd == "wget" && x.endsWith("O"))))
+                val outIdx = args.indexOfFirst { takesOutput(it) }
+                val target = if (outIdx >= 0 && outIdx + 1 < args.size && (!args[outIdx + 1].startsWith("-") || args[outIdx + 1] == "-")) args[outIdx + 1] else null
+                val stdoutOnly = args.any { it == "--spider" || WGET_STDOUT.matches(it) || it == "--output-document=-" }
+                when {
+                    target != null -> writesTo(target, ctx)
+                    stdoutOnly -> {}
+                    args.any { it == "-O" || it == "-J" || it == "--remote-name" || it == "--remote-name-all" || (cmd == "curl" && it.length > 2 && it[0] == '-' && it[1] != '-' && it.endsWith("O")) } || cmd != "curl" -> markWrite(ctx)
+                }
+                if (cmd == "curl") {
+                    writesTo(flagValue(args, 'c', "cookie-jar"), ctx)
+                    writesTo(flagValue(args, 'D', "dump-header"), ctx)
+                    for (l in listOf("trace", "trace-ascii", "stderr", "libcurl", "etag-save")) writesTo(flagValue(args, null, l), ctx)
+                    if (args.any { it == "-K" || it == "--config" }) ctx.anyNonReadOnly = true
+                }
                 netWrite(cmd, args, ctx)
             }
             "git" -> {
-                val sub = a.operands.firstOrNull() ?: ""
-                if (sub !in setOf("status", "log", "diff", "show", "blame", "rev-parse", "describe", "ls-files", "grep", "remote", "branch", "config")) ctx.anyNonReadOnly = true
+                val (sub, rest) = gitSub(args)
+                val ra = parseArgs(rest)
+                if (!gitOnlyReads(sub, rest)) markWrite(ctx)
+                // git diff --output=FILE and git log --output=FILE write the file they are given.
+                else flagValue(rest, null, "output")?.let { writesTo(it, ctx) }
                 if (sub == "push") ctx.asks.add("uploads commits to a remote (git push)")
-                if (sub == "clean" && ('f' in a.short || "force" in a.long)) ctx.mutated.add(ctx.env.cwd ?: ".")
+                if (sub == "clean" && ('f' in ra.short || "force" in ra.long)) ctx.mutated.add(ctx.env.cwd ?: ".")
             }
             "pkg", "apt", "apt-get", "dpkg" -> {
-                ctx.anyNonReadOnly = true
+                val first = args.firstOrNull { !it.startsWith("-") || cmd == "dpkg" }
+                val reads = when (cmd) {
+                    "pkg" -> first in setOf("list-installed", "list-all", "search", "show", "files")
+                    "dpkg" -> first in setOf("-l", "-L", "-s", "-S", "-p", "--list", "--listfiles", "--status", "--search", "--print-architecture", "--get-selections")
+                    else -> first in setOf("list", "search", "show", "policy", "depends", "rdepends", "showpkg", "madison") || args.any { it == "-s" || it == "--simulate" || it == "--dry-run" }
+                }
+                if (!reads) markWrite(ctx)
                 if (a.operands.firstOrNull() in setOf("uninstall", "remove", "purge", "autoremove", "autoclean", "-r", "--remove", "--purge")) ctx.asks.add("removes Termux packages")
             }
-            "pip", "pip3", "npm", "pnpm", "yarn", "cargo", "gem", "go", "make", "cmake", "gradle", "gradlew", "mvn" -> {
-                ctx.anyNonReadOnly = true
+            "pip", "pip3", "npm", "pnpm", "yarn", "cargo", "gem", "go" -> {
+                val first = args.firstOrNull { !it.startsWith("-") || it in setOf("--version", "-V", "-v") }.orEmpty()
+                val family = pkgFamily(cmd)
+                if (first !in (PKG_READ[family] ?: emptySet())) {
+                    if (first in WRITE_VERBS) markWrite(ctx) else ctx.anyNonReadOnly = true
+                }
                 if (cmd.startsWith("pip") && a.operands.firstOrNull() == "uninstall") ctx.asks.add("removes Python packages")
             }
+            "make", "cmake", "gradle", "gradlew", "mvn" -> ctx.anyNonReadOnly = true
             "reboot", "poweroff", "halt", "shutdown" -> { ctx.anyNonReadOnly = true; ctx.asks.add("restarts or powers off the phone") }
             "kill", "killall", "pkill" -> { ctx.anyNonReadOnly = true; ctx.asks.add("ends running processes") }
             "crontab", "at", "atd", "termux-job-scheduler", "termux-sms-send", "termux-telephony-call", "termux-camera-photo", "termux-microphone-record",
@@ -548,12 +845,18 @@ object CommandGuard {
                 ctx.anyNonReadOnly = true
                 val sub = a.operands.firstOrNull()
                 if (sub in setOf("force-stop", "kill", "kill-all", "crash", "broadcast", "startservice", "start-service", "stopservice", "instrument")) ctx.asks.add("controls other apps (am $sub)")
-                if (sub == "start" && args.any { Regex("SENDTO|CALL|DIAL|SEND|SMS|PAY|DELETE", RegexOption.IGNORE_CASE).containsMatchIn(it) }) ctx.asks.add("opens a screen that sends, calls or pays")
+                if (sub == "start" && args.any { SENSITIVE_START.containsMatchIn(it) }) ctx.asks.add("opens a screen that sends, calls or pays")
             }
             "input" -> { ctx.anyNonReadOnly = true; ctx.asks.add("taps or types on the phone screen (it can act in any app)") }
             "content" -> { ctx.anyNonReadOnly = true; if (a.operands.firstOrNull() in setOf("insert", "update", "delete", "call")) ctx.asks.add("changes data of another app (content ${a.operands.first()})") }
             "service" -> { ctx.anyNonReadOnly = true; ctx.asks.add("calls an Android system service directly") }
-            "sqlite3" -> { ctx.anyNonReadOnly = true; a.operands.drop(1).forEach { if (Regex("\\b(DELETE|DROP|UPDATE|INSERT|ALTER)\\b", RegexOption.IGNORE_CASE).containsMatchIn(it)) ctx.asks.add("edits a database") } }
+            "sqlite3" -> {
+                val sql = a.operands.drop(1)
+                // -readonly opens the database so that nothing can be written to it; the rest rules out files the shell itself writes.
+                val onlyReads = "-readonly" in args && a.operands.isNotEmpty() && sql.none { SQLITE_RISKY.containsMatchIn(it) || SQL_WRITE.containsMatchIn(it) }
+                if (!onlyReads) ctx.anyNonReadOnly = true
+                sql.forEach { if (SQL_WRITE.containsMatchIn(it)) ctx.asks.add("edits a database") }
+            }
             "mkfs", "mke2fs", "mkfs.ext4", "mkfs.f2fs", "mkfs.vfat", "wipefs", "blkdiscard", "fdisk", "sfdisk", "sgdisk", "parted", "fastboot", "flash_image", "dd_rescue" ->
                 ctx.blocks.add("formats or rewrites storage partitions ($cmd)")
             else -> {
@@ -576,54 +879,74 @@ object CommandGuard {
     private fun looksLikePath(s: String): Boolean {
         if (s.isEmpty() || s.startsWith("-") || s.contains("://") || s.contains('=') && !s.startsWith("/") && !s.startsWith("~")) return false
         if (s.startsWith("/") || s.startsWith("~") || s.startsWith("./") || s.startsWith("../") || s.startsWith("\$HOME") || s.startsWith("\${HOME")) return true
-        return Regex("^[\\w@+-][\\w@+. -]*(/[\\w@+. -]+)*\\.[A-Za-z0-9]{1,8}$").matches(s) || (s.contains('/') && Regex("^[\\w@+. /-]+$").matches(s))
+        return PATH_LIKE_FILE.matches(s) || (s.contains('/') && PATH_LIKE_SLASH.matches(s))
     }
 
     // ------------------------------------------------------------------ text patterns (whole command, scripts, inline code)
 
-    private class Rule(val re: Regex, val why: String)
-    private fun r(pattern: String, why: String, ci: Boolean = false) = Rule(if (ci) Regex(pattern, RegexOption.IGNORE_CASE) else Regex(pattern), why)
+    /**
+     * [hints] are literal words of which at least one must appear in any text the pattern can match. Checking them
+     * first (a plain substring search) lets almost every text skip the regex: a 15 KB script ran 23 patterns over
+     * its whole text, several times per command, on the UI thread, and that was most of the time Aurora spent
+     * reading a command. A hint list must never be stricter than the pattern: the rule tests compare both.
+     */
+    private class Rule(val re: Regex, val why: String, val hints: List<String>) {
+        fun matches(text: String): Boolean = hints.any { text.contains(it) } && re.containsMatchIn(text)
+    }
+    private fun r(pattern: String, why: String, vararg hints: String) = Rule(Regex(pattern), why, hints.toList())
 
     private val BLOCK_RULES = listOf(
-        r("--no-preserve-root", "removes everything from the root of the file system"),
-        r("""\b(mkfs(\.\w+)?|mke2fs|wipefs|blkdiscard|sgdisk|sfdisk|fastboot|flash_image)\b""", "formats or rewrites storage partitions"),
-        r("""\bdd\b[^\n;|&]*\bof=/dev/(block|mmcblk|sd[a-z]|nvme|mapper|disk)""", "writes raw bytes onto a storage device"),
-        r(""">\s*/dev/(block|mmcblk|sd[a-z]|nvme|mapper)""", "writes raw bytes onto a storage device"),
-        r("""\breboot\s+(-p\s+)?(bootloader|recovery|fastboot|sideload|download|edl|userspace)""", "reboots into recovery or the bootloader"),
-        r("""FACTORY_RESET|MASTER_CLEAR|masterclear|\bwipe[-_ ]?data\b|\brecovery\b[^\n]*--wipe|--wipe_data|\bcmd\s+recovery\b""", "factory-resets the phone"),
-        r("""\b(pm|cmd\s+package)\s+(uninstall|clear|disable|disable-user|disable-until-used|suspend|hide|revoke)\b[^\n;|&]*\b(com\.aurora\.agent|com\.termux(\.\w+)?|moe\.shizuku\.privileged\.api)\b""", "removes or disables Aurora, Termux or Shizuku"),
-        r("""\bam\s+(force-stop|kill|kill-all)\b[^\n;|&]*\b(com\.aurora\.agent|moe\.shizuku\.privileged\.api)\b""", "stops Aurora or Shizuku"),
-        r("""\b(com\.aurora\.agent|moe\.shizuku\.privileged\.api)\b[^\n;|&]*\b(uninstall|disable|suspend)""", "removes or disables Aurora or Shizuku"),
-        r("""/data/(data|user/\d+|user_de/\d+)/com\.aurora\.agent""", "touches Aurora's private data (API keys, undo backups)"),
-        r(""":\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:""", "is a fork bomb"),
-        r("""\bsettings\s+put\s+global\s+(adb_enabled|adb_wifi_enabled)\s+0""", "turns off ADB, which Shizuku depends on"),
-        r("""\bsvc\s+power\s+shutdown""", "powers off the phone"),
-        r("""\bsetenforce\s+0|\bresetprop\b|\bmagisk\s+--remove|\bmagisk\s+--uninstall""", "disables SELinux or removes root"),
+        r("--no-preserve-root", "removes everything from the root of the file system", "--no-preserve-root"),
+        r("""\b(mkfs(\.\w+)?|mke2fs|wipefs|blkdiscard|sgdisk|sfdisk|fastboot|flash_image)\b""", "formats or rewrites storage partitions", "mkfs", "mke2fs", "wipefs", "blkdiscard", "sgdisk", "sfdisk", "fastboot", "flash_image"),
+        r("""\bdd\b[^\n;|&]*\bof=/dev/(block|mmcblk|sd[a-z]|nvme|mapper|disk)""", "writes raw bytes onto a storage device", "of=/dev/"),
+        r(""">\s*/dev/(block|mmcblk|sd[a-z]|nvme|mapper)""", "writes raw bytes onto a storage device", "/dev/"),
+        r("""\breboot\s+(-p\s+)?(bootloader|recovery|fastboot|sideload|download|edl|userspace)""", "reboots into recovery or the bootloader", "reboot"),
+        r("""FACTORY_RESET|MASTER_CLEAR|masterclear|\bwipe[-_ ]?data\b|\brecovery\b[^\n]*--wipe|--wipe_data|\bcmd\s+recovery\b""", "factory-resets the phone", "FACTORY_RESET", "MASTER_CLEAR", "masterclear", "wipe", "recovery"),
+        r("""\b(pm|cmd\s+package)\s+(uninstall|clear|disable|disable-user|disable-until-used|suspend|hide|revoke)\b[^\n;|&]*\b(com\.aurora\.agent|com\.termux(\.\w+)?|moe\.shizuku\.privileged\.api)\b""", "removes or disables Aurora, Termux or Shizuku", "com.aurora.agent", "com.termux", "moe.shizuku.privileged.api"),
+        r("""\bam\s+(force-stop|kill|kill-all)\b[^\n;|&]*\b(com\.aurora\.agent|moe\.shizuku\.privileged\.api)\b""", "stops Aurora or Shizuku", "com.aurora.agent", "moe.shizuku.privileged.api"),
+        r("""\b(com\.aurora\.agent|moe\.shizuku\.privileged\.api)\b[^\n;|&]*\b(uninstall|disable|suspend)""", "removes or disables Aurora or Shizuku", "com.aurora.agent", "moe.shizuku.privileged.api"),
+        r("""/data/(data|user/\d+|user_de/\d+)/com\.aurora\.agent""", "touches Aurora's private data (API keys, undo backups)", "com.aurora.agent"),
+        r(""":\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:""", "is a fork bomb", ":()"),
+        r("""\bsettings\s+put\s+global\s+(adb_enabled|adb_wifi_enabled)\s+0""", "turns off ADB, which Shizuku depends on", "adb_"),
+        r("""\bsvc\s+power\s+shutdown""", "powers off the phone", "svc"),
+        r("""\bsetenforce\s+0|\bresetprop\b|\bmagisk\s+--remove|\bmagisk\s+--uninstall""", "disables SELinux or removes root", "setenforce", "resetprop", "magisk"),
     )
 
     private val ASK_RULES = listOf(
-        r("""\b(curl|wget)\b[^\n|;]*\|\s*(sudo\s+)?(ba|z|da|k)?sh\b""", "runs a downloaded script without reading it"),
-        r("""\b(requests\.(post|put|patch|delete)|urllib\.request\.(urlopen|Request)|httpx\.(post|put|patch|delete)|http\.client|smtplib|ftplib|paramiko|socket\.socket|aiohttp\.ClientSession|fetch\s*\([^)]*method\s*:\s*['"](POST|PUT|PATCH|DELETE)|XMLHttpRequest)""", "contains code that sends data to the network"),
-        r("""\b(boto3|google\.cloud|azure\.storage|dropbox\.Dropbox|telegram|discord\.|slack_sdk|tweepy)\b""", "contains code for an online account or cloud service"),
-        r("""\bsendTextMessage\b|\btermux-sms-send\b|\btermux-telephony-call\b|android\.intent\.action\.(SENDTO|CALL|DIAL)\b""", "sends a message or places a call"),
-        r("""\b(shutil\.rmtree|os\.removedirs|rimraf|fs\.rmSync|fs\.rmdirSync|FileUtils\.rm_rf|rm_rf)\b[^\n]*(Path\.home\(\)|expanduser|os\.environ\[['"]HOME|getenv\(['"]HOME|\bHOME\b|process\.env\.HOME|getcwd|os\.getcwd|Path\.cwd)""", "deletes a folder tree that may be the home or current folder"),
-        r("""\b(git\s+push|git\s+remote\s+add|gh\s+(pr|issue|release|repo|gist)\s+(create|delete|merge|close|edit)|gh\s+api\s+-X\s*(POST|PUT|PATCH|DELETE))\b""", "changes something online (GitHub or a git remote)"),
-        r("""\b(aws\s+s3\s+(cp|mv|rm|sync)|gsutil\s+(cp|mv|rm|rsync)|az\s+storage\s+blob\s+(upload|delete)|gcloud\s+\S+\s+delete|rclone\s+(copy|sync|move|delete|purge))\b""", "uploads or deletes files in a cloud account"),
-        r("""\b(npm|yarn|pnpm)\s+publish\b|\bpip\s+upload\b|\btwine\s+upload\b|\bcargo\s+publish\b""", "publishes a package online"),
+        r("""\b(curl|wget)\b[^\n|;]*\|\s*(sudo\s+)?(ba|z|da|k)?sh\b""", "runs a downloaded script without reading it", "curl", "wget"),
+        r("""\b(requests\.(post|put|patch|delete)|urllib\.request\.(urlopen|Request)|httpx\.(post|put|patch|delete)|http\.client|smtplib|ftplib|paramiko|socket\.socket|aiohttp\.ClientSession|fetch\s*\([^)]*method\s*:\s*['"](POST|PUT|PATCH|DELETE)|XMLHttpRequest)""", "contains code that sends data to the network", "requests.", "urllib.request", "httpx.", "http.client", "smtplib", "ftplib", "paramiko", "socket.socket", "aiohttp.ClientSession", "fetch", "XMLHttpRequest"),
+        r("""\b(boto3|google\.cloud|azure\.storage|dropbox\.Dropbox|telegram|discord\.|slack_sdk|tweepy)\b""", "contains code for an online account or cloud service", "boto3", "google.cloud", "azure.storage", "dropbox.Dropbox", "telegram", "discord.", "slack_sdk", "tweepy"),
+        r("""\bsendTextMessage\b|\btermux-sms-send\b|\btermux-telephony-call\b|android\.intent\.action\.(SENDTO|CALL|DIAL)\b""", "sends a message or places a call", "sendTextMessage", "termux-sms-send", "termux-telephony-call", "android.intent.action."),
+        r("""\b(shutil\.rmtree|os\.removedirs|rimraf|fs\.rmSync|fs\.rmdirSync|FileUtils\.rm_rf|rm_rf)\b[^\n]*(Path\.home\(\)|expanduser|os\.environ\[['"]HOME|getenv\(['"]HOME|\bHOME\b|process\.env\.HOME|getcwd|os\.getcwd|Path\.cwd)""", "deletes a folder tree that may be the home or current folder", "rmtree", "removedirs", "rimraf", "rmSync", "rmdirSync", "rm_rf"),
+        r("""\b(git\s+push|git\s+remote\s+add|gh\s+(pr|issue|release|repo|gist)\s+(create|delete|merge|close|edit)|gh\s+api\s+-X\s*(POST|PUT|PATCH|DELETE))\b""", "changes something online (GitHub or a git remote)", "git", "gh"),
+        r("""\b(aws\s+s3\s+(cp|mv|rm|sync)|gsutil\s+(cp|mv|rm|rsync)|az\s+storage\s+blob\s+(upload|delete)|gcloud\s+\S+\s+delete|rclone\s+(copy|sync|move|delete|purge))\b""", "uploads or deletes files in a cloud account", "aws", "gsutil", "az", "gcloud", "rclone"),
+        r("""\b(npm|yarn|pnpm)\s+publish\b|\bpip\s+upload\b|\btwine\s+upload\b|\bcargo\s+publish\b""", "publishes a package online", "publish", "upload"),
     )
 
     private val MUTATE_WORDS = Regex("""\b(rm|rmdir|mv|shred|truncate|unlink|chmod|chown|tee|dd|install)\b|>>?""")
+    private val MUTATING_CALLS = Regex("\\b(open|write|remove|rename|unlink|rmtree|copy|move|mkdir|makedirs|writeFile|appendFile|save|dump|to_csv|to_json)\\w*\\s*\\(")
+    private val OWN_APP_PATH = Regex("com\\.aurora\\.agent")
+    private val ENV_ASSIGN = Regex("^[A-Za-z_][A-Za-z0-9_]*=.*")
+    private val REMOTE_OPERAND = Regex("^[\\w.@-]+:[^/]")
+    private val SENSITIVE_START = Regex("SENDTO|CALL|DIAL|SEND|SMS|PAY|DELETE", RegexOption.IGNORE_CASE)
+    private val SQL_WRITE = Regex("\\b(DELETE|DROP|UPDATE|INSERT|ALTER)\\b", RegexOption.IGNORE_CASE)
+    private val PATH_LIKE_FILE = Regex("^[\\w@+-][\\w@+. -]*(/[\\w@+. -]+)*\\.[A-Za-z0-9]{1,8}$")
+    private val PATH_LIKE_SLASH = Regex("^[\\w@+. /-]+$")
+    private val OWN_DATA_DIR = Regex("^/data/(data|user/\\d+|user_de/\\d+)/com\\.aurora\\.agent(/|$)")
+    private val VAR_PATH = Regex("^\\$(\\{)?(HOME|PREFIX|TMPDIR|PWD)(\\})?(/.*)?$")
+    private val SD_CARD_ROOT = Regex("^/storage/[^/]+$")
+    private val SD_CARD_PATH = Regex("^/storage/[^/]+/.+")
 
     private fun scanText(text: String, ctx: Ctx) {
-        BLOCK_RULES.forEach { if (it.re.containsMatchIn(text)) ctx.blocks.add(it.why) }
-        ASK_RULES.forEach { if (it.re.containsMatchIn(text)) ctx.asks.add(it.why) }
-        // Paths named anywhere in the text, including inside quotes and code.
-        val mutatingText = ctx.opaque || MUTATE_WORDS.containsMatchIn(text) || Regex("\\b(open|write|remove|rename|unlink|rmtree|copy|move|mkdir|makedirs|writeFile|appendFile|save|dump|to_csv|to_json)\\w*\\s*\\(").containsMatchIn(text)
+        BLOCK_RULES.forEach { if (it.matches(text)) ctx.blocks.add(it.why) }
+        ASK_RULES.forEach { if (it.matches(text)) ctx.asks.add(it.why) }
+        // Paths named anywhere in the text, including inside quotes and code. Computed only if a path is found.
+        val mutatingText by lazy(LazyThreadSafetyMode.NONE) { ctx.opaque || MUTATE_WORDS.containsMatchIn(text) || MUTATING_CALLS.containsMatchIn(text) }
         for (m in PATH_RE.findAll(text)) {
             val p = norm(m.value.trimEnd('.', ',', ':', ')', ']'), ctx.env, ctx.cwd) ?: continue
             ctx.mentioned.add(p)
             if (isOwnState(p, ctx.env) && mutatingText) ctx.blocks.add(ownStateWhy(p, ctx.env))
-            if (isOwnState(p, ctx.env) && Regex("com\\.aurora\\.agent").containsMatchIn(p)) ctx.blocks.add("touches Aurora's private data (API keys, undo backups)")
+            if (isOwnState(p, ctx.env) && OWN_APP_PATH.containsMatchIn(p)) ctx.blocks.add("touches Aurora's private data (API keys, undo backups)")
         }
     }
 
@@ -632,7 +955,7 @@ object CommandGuard {
     )
 
     private fun isOwnState(p: String, env: GuardEnv): Boolean =
-        p == env.checkpointDir || p.startsWith(env.checkpointDir + "/") || Regex("^/data/(data|user/\\d+|user_de/\\d+)/com\\.aurora\\.agent(/|$)").containsMatchIn(p)
+        p == env.checkpointDir || p.startsWith(env.checkpointDir + "/") || OWN_DATA_DIR.containsMatchIn(p)
 
     private fun ownStateWhy(p: String, env: GuardEnv) =
         if (p.startsWith(env.checkpointDir)) "would change Aurora's checkpoints, which are what make changes revertible" else "touches Aurora's private data (API keys, undo backups)"
@@ -707,7 +1030,7 @@ object CommandGuard {
 
     /** $HOME, $PREFIX, $TMPDIR and $PWD at the start of a path; any other variable cannot be resolved. */
     private fun expandVar(s: String, env: GuardEnv, cwd: String?): String {
-        val m = Regex("^\\$(\\{)?(HOME|PREFIX|TMPDIR|PWD)(\\})?(/.*)?$").find(s) ?: return s
+        val m = VAR_PATH.find(s) ?: return s
         val rest = m.groupValues[4]
         val v = when (m.groupValues[2]) {
             "HOME" -> env.home
@@ -731,7 +1054,7 @@ object CommandGuard {
 
     private fun isBroad(p: String, env: GuardEnv): Boolean {
         if (p in BROAD_ABS || p == env.home || p == env.sharedStorage || p == env.termuxFiles || p == env.termuxFiles.substringBeforeLast('/') || p == env.prefix) return true
-        if (Regex("^/storage/[^/]+$").matches(p)) return true // an SD card's root
+        if (SD_CARD_ROOT.matches(p)) return true // an SD card's root
         if (p.startsWith(env.prefix + "/")) {
             val first = p.removePrefix(env.prefix + "/").substringBefore('/')
             if (first in setOf("bin", "lib", "etc", "var", "libexec") && p == env.prefix + "/" + first) return true
@@ -746,7 +1069,7 @@ object CommandGuard {
         if (p == env.home + "/.aurora" || p.startsWith(env.home + "/.aurora/")) return if (isOwnState(p, env)) Zone.OUTSIDE else Zone.OK
         if (p.startsWith(env.home + "/")) return Zone.OK
         if (p.startsWith(env.sharedStorage + "/")) return Zone.OK
-        if (Regex("^/storage/[^/]+/.+").matches(p) && !p.startsWith("/storage/emulated")) return Zone.OK
+        if (SD_CARD_PATH.matches(p) && !p.startsWith("/storage/emulated")) return Zone.OK
         if (p == "/tmp" || p.startsWith("/tmp/") || p.startsWith("/data/local/tmp/") || p.startsWith(env.prefix + "/tmp/")) return Zone.OK
         return Zone.OUTSIDE
     }
@@ -761,10 +1084,11 @@ object CommandGuard {
         for (p in ctx.mutated) if (isOwnState(p, env)) blocks.add(ownStateWhy(p, env))
 
         val candidates = LinkedHashSet<String>()
+        val explicit = LinkedHashSet<String>()
         val mutating = ctx.anyNonReadOnly || ctx.mutated.isNotEmpty() || ctx.opaque
         for (p in ctx.mutated) {
             when (zoneOf(p, env)) {
-                Zone.OK -> candidates.add(p)
+                Zone.OK -> { candidates.add(p); explicit.add(p) }
                 Zone.BROAD -> uncovered.add(show(p, env))
                 Zone.OUTSIDE -> if (!p.startsWith("/dev/") && !p.startsWith("/proc/")) uncovered.add(p)
             }
@@ -774,7 +1098,7 @@ object CommandGuard {
         if (mutating) for (p in ctx.mentioned) if (zoneOf(p, env) == Zone.OK) candidates.add(p)
         for (x in extra) norm(x, env)?.let { p ->
             when (zoneOf(p, env)) {
-                Zone.OK -> candidates.add(p)
+                Zone.OK -> { candidates.add(p); explicit.add(p) }
                 Zone.BROAD -> uncovered.add(show(p, env))
                 Zone.OUTSIDE -> uncovered.add(p)
             }
@@ -804,6 +1128,8 @@ object CommandGuard {
             opaque = ctx.opaque,
             mutating = mutating,
             scripts = ctx.scripts.toList(),
+            explicitRoots = collapse(explicit.filter { !isOwnState(it, env) }).take(MAX_ROOTS),
+            writer = ctx.writes,
         )
     }
 

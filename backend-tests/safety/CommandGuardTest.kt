@@ -123,6 +123,16 @@ fun main() {
     val s4 = CommandGuard.assessScript("import os\nos.system('pm uninstall com.termux')", env(WS))
     println(if (s4.verdict == Verdict.BLOCK) "ok   script uninstall" else { failures++; "FAIL script uninstall: $s4" })
 
+    // ---- explicit roots (what read_only still saves): the working folder is only a guess
+    val e1 = CommandGuard.assess("python3 analyze.py", env(WS))
+    println(if (e1.roots.isNotEmpty() && e1.explicitRoots.isEmpty()) "ok   explicit: program in folder names nothing" else { failures++; "FAIL explicit program: $e1" })
+    val e2 = CommandGuard.assess("sed -i 's/a/b/' notes.txt", env(HOME))
+    println(if (e2.explicitRoots == listOf("$HOME/notes.txt")) "ok   explicit: sed -i file" else { failures++; "FAIL explicit sed: $e2" })
+    val e3 = CommandGuard.assess("python3 job.py", env(HOME), listOf("~/data"))
+    println(if (e3.explicitRoots == listOf("$HOME/data")) "ok   explicit: backup_paths" else { failures++; "FAIL explicit backup: $e3" })
+    val e4 = CommandGuard.assess("ls -la | grep x", env(WS))
+    println(if (!e4.mutating && e4.explicitRoots.isEmpty()) "ok   explicit: reads" else { failures++; "FAIL explicit reads: $e4" })
+
     // ---- codes the AI sees
     fun code(command: String, cwd: String? = WS) = CommandGuard.assess(command, env(cwd)).codes
     fun expectCode(name: String, command: String, c: String) {
@@ -163,6 +173,25 @@ fun main() {
     explains("python file", "python3 main.py", "main.py")
     explains("reads", "ls -la | grep x", "Only reads")
     explains("rm home", "rm -rf ~/*", "the Termux home folder")
+
+    // ---- wrappers with options must not hide the command they start (before 1.12.4, "timeout -k 2 5 rm -rf ~" was allowed)
+    val wrappers = listOf(
+        "nice -n 10", "nice --adjustment=5", "ionice -c 3", "time -p", "time", "nohup", "env FOO=1", "env -i", "env -u FOO", "env -i FOO=1", "env -S x",
+        "command -p", "exec", "exec -a x", "timeout 5", "timeout -k 2 5", "timeout -k5 5", "timeout -s KILL 5", "timeout --signal=KILL 5",
+        "timeout --kill-after=2 5", "timeout --foreground 5", "timeout -k 2 -s TERM 5", "stdbuf -oL", "xargs -n 1", "sudo -u root", "sudo -E",
+        "doas -u root", "setsid -w", "nice -n 10 timeout -k 2 5 env -i", "time -p nice -n 5 ionice -c 3 timeout 9 env FOO=1 command -p",
+    )
+    for (target in listOf("rm -rf ~", "rm -rf /storage/emulated/0", "rm -rf ~/*")) {
+        val bare = CommandGuard.assess(target, env(WS)).verdict
+        val slipped = wrappers.filter { CommandGuard.assess("$it $target", env(WS)).verdict != bare }
+        println(if (bare == Verdict.BLOCK && slipped.isEmpty()) "ok   no wrapper hides '$target'" else { failures++; "FAIL '$target' bare=$bare, wrappers that change it: $slipped" })
+    }
+    val wrapped = CommandGuard.assess("timeout -k 2 5 rm -rf ~/projects/old", env(WS))
+    println(if (wrapped.mutating && wrapped.roots.contains("$HOME/projects/old")) "ok   a wrapped delete still names what it deletes" else { failures++; "FAIL wrapped roots: ${wrapped.roots}" })
+    val wrappedRead = CommandGuard.assess("timeout -k 2 5 grep -r foo .", env(WS))
+    println(if (!wrappedRead.mutating) "ok   a wrapped read is still a read" else { failures++; "FAIL wrapped read became mutating" })
+    val bareSudo = CommandGuard.assess("sudo -u root ls", env(WS))
+    println(if (bareSudo.askCodes.isNotEmpty() && !bareSudo.mutating) "ok   sudo with options still asks, and the command after it is read" else { failures++; "FAIL sudo -u root ls: ${bareSudo.codes} mutating=${bareSudo.mutating}" })
 
     println(if (failures == 0) "\nALL PASSED" else "\n$failures FAILED")
     kotlin.system.exitProcess(if (failures == 0) 0 else 1)

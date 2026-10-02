@@ -133,8 +133,107 @@ fun main() {
     val kept = File(base, "cp").list()!!.count { it.startsWith("cp-") }
     ok("pruned to the newest 3", kept == 3, "kept=$kept")
 
+    // 7b. several script heads in one call
+    val sa = File(home, "a.py").apply { writeText("print('a')\nopen('x','w')\n") }
+    val sb = File(home, "b with 'quote.sh").apply { writeText("rm -rf build\n") }
+    val heads = CheckpointScripts.parseHeads(sh(CheckpointScripts.readHeads(listOf(sa.path, File(home, "missing.py").path, sb.path))), 3)
+    ok("heads: first script", heads[0] == "print('a')\nopen('x','w')\n", heads[0])
+    ok("heads: missing file is empty", heads[1].isEmpty(), heads[1])
+    ok("heads: odd file name", heads[2] == "rm -rf build\n", heads[2])
+
     // 8. invalid ids never reach bash
     ok("bad id rejected", runCatching { CheckpointScripts.revert("../../etc", true) }.isFailure)
+
+    // 9. a command that only claims to read: a small folder is saved, a big one is watched, and a wrong claim is noticed
+    val rw = File(home, "readonly proj").apply { mkdirs() }
+    File(rw, "keep.txt").writeText("keep\n")
+    File(rw, "data").mkdirs(); File(rw, "data/x.csv").writeText("1,2\n")
+    val none = CheckpointScripts.Limits(smallKb = 0)       // everything counts as big
+    val auto = CheckpointScripts.Mode.AUTO
+    fun watch(roots: List<String>, mode: CheckpointScripts.Mode = CheckpointScripts.Mode.WATCH, lim: CheckpointScripts.Limits = none): Pair<String, CheckpointScripts.Reply> {
+        val i = CheckpointScripts.newId(); Thread.sleep(3)
+        return i to CheckpointScripts.parse(sh(CheckpointScripts.snapshot(i, roots, rw.path, "python3 job.py", lim, mode)))
+    }
+
+    // 9a. small folder + AUTO: a real snapshot, so a wrong claim can be undone
+    val (aid, asn) = watch(listOf(rw.path), auto, CheckpointScripts.Limits())
+    ok("small folder is saved in AUTO mode", asn.ok && !asn.watching && File(base, "cp/$aid/r1.tar").exists(), asn.lines.toString())
+    sh("echo oops-this-is-longer > '${rw.path}/keep.txt'")
+    val aseal = CheckpointScripts.parse(sh(CheckpointScripts.seal(aid)))
+    ok("saved checkpoint sees the change", !aseal.unchanged && aseal.changedRoots.isNotEmpty(), aseal.lines.toString())
+    ok("and restores it", CheckpointScripts.parse(sh(CheckpointScripts.revert(aid, false))).ok && File(rw, "keep.txt").readText() == "keep\n")
+
+    // 9b. big folder + AUTO: watched, nothing copied
+    val (wid, wsn) = watch(listOf(rw.path), auto)
+    ok("big folder is watched in AUTO mode", wsn.watching && !wsn.ok, wsn.lines.toString())
+    ok("nothing was copied", File(base, "cp/$wid").list()!!.none { it.endsWith(".tar") })
+    val wq = CheckpointScripts.parse(sh(CheckpointScripts.seal(wid)))
+    ok("watch: a command that changes nothing is clean", wq.unchanged && wq.touched.isEmpty() && !wq.unverified, wq.lines.toString())
+    ok("watch: the checkpoint is gone afterwards", !File(base, "cp/$wid").exists())
+
+    // 9c. every kind of change is noticed
+    fun changed(name: String, mutate: String, expect: (CheckpointScripts.Reply) -> Boolean) {
+        val (i, sn) = watch(listOf(rw.path))
+        sh("cd '${rw.path}' && $mutate")
+        val sl = CheckpointScripts.parse(sh(CheckpointScripts.seal(i)))
+        ok("watch notices: $name", sn.watching && sl.touchedCount > 0 && !sl.unchanged && expect(sl), sl.lines.toString())
+        sh("cd '${rw.path}' && rm -rf new.txt moved.txt renamed.txt 2>/dev/null; echo keep > keep.txt; mkdir -p data; echo '1,2' > data/x.csv; chmod 644 keep.txt; touch -d '2001-01-01' keep.txt")
+    }
+    changed("a new file", "echo n > new.txt") { r -> r.touched.any { it.endsWith("new.txt") } }
+    changed("an edited file", "echo more >> keep.txt") { r -> r.touched.any { it.endsWith("keep.txt") } }
+    changed("a deleted file", "rm data/x.csv") { r -> r.touched.any { it.endsWith("/data") } }
+    changed("a renamed file", "mv keep.txt renamed.txt") { r -> r.touched.any { it.endsWith("renamed.txt") } }
+    changed("a permission change", "chmod 600 keep.txt") { r -> r.touched.any { it.endsWith("keep.txt") } }
+    changed("a rewrite that keeps the old time stamp", "cp -p keep.txt k2 && echo zzz > keep.txt && touch -r k2 keep.txt && rm k2") { r -> r.touched.any { it.endsWith("keep.txt") } }
+    changed("a new folder", "mkdir fresh && rmdir fresh && mkdir fresh2 && rmdir fresh2 && echo a > fresh.txt") { r -> r.touched.any { it.endsWith("fresh.txt") } }
+
+    // 9d. dependency, cache and build folders, and git's own index refresh, are not findings
+    val g = File(rw, ".git").apply { mkdirs() }; File(g, "index").writeText("i0"); File(g, "refs").mkdirs()
+    val (qid, _) = watch(listOf(rw.path))
+    sh("cd '${rw.path}' && mkdir -p __pycache__ node_modules/p build && echo x > __pycache__/a.pyc && echo y > node_modules/p/i.js && echo z > build/o && echo i1 > .git/index && echo lock > .git/index.lock && rm .git/index.lock")
+    val qs = CheckpointScripts.parse(sh(CheckpointScripts.seal(qid)))
+    ok("caches, build folders and git's index refresh are not findings", qs.unchanged && qs.touched.isEmpty(), qs.lines.toString())
+    val (gid, _) = watch(listOf(rw.path))
+    sh("cd '${rw.path}' && echo c > .git/refs/head1")
+    val gs = CheckpointScripts.parse(sh(CheckpointScripts.seal(gid)))
+    ok("a real change inside .git is a finding", gs.touched.any { it.endsWith(".git/refs/head1") }, gs.lines.toString())
+
+    // 9e. roots that do not exist yet, or that are deleted, or are single files
+    val ghost = File(home, "ghost dir/new.txt")
+    val (xid, xs) = watch(listOf(ghost.path, lone.path))
+    sh("mkdir -p '${ghost.parent}' && echo g > '${ghost.path}'")
+    val xq = CheckpointScripts.parse(sh(CheckpointScripts.seal(xid)))
+    ok("a root that appears is a finding", xs.watching && xq.touched.contains(ghost.path), xq.lines.toString())
+    val (yid, _) = watch(listOf(lone.path))
+    sh("rm '${lone.path}'")
+    val yq = CheckpointScripts.parse(sh(CheckpointScripts.seal(yid)))
+    ok("a root that disappears is a finding", yq.touched.contains(lone.path), yq.lines.toString())
+    lone.writeText("keep me")
+    val (zid, _) = watch(listOf(lone.path))
+    val zq = CheckpointScripts.parse(sh(CheckpointScripts.seal(zid)))
+    ok("an untouched single file is clean", zq.unchanged, zq.lines.toString())
+
+    // 9f. the reply of a command that changed a lot is capped, and still says how many
+    val (bid, _) = watch(listOf(rw.path))
+    sh("cd '${rw.path}' && for i in \$(seq 1 60); do echo \$i > many\$i.txt; done")
+    val bq = CheckpointScripts.parse(sh(CheckpointScripts.seal(bid)))
+    ok("many changes: capped list, true count", bq.touched.size == 20 && bq.touchedCount >= 60, "listed ${bq.touched.size}, counted ${bq.touchedCount}")
+    sh("rm -f '${rw.path}'/many*.txt")
+
+    // 9g. a watched checkpoint is not a checkpoint: it is not listed and cannot be restored
+    val (lid, _) = watch(listOf(rw.path))
+    ok("watched checkpoints are not listed", CheckpointScripts.parseList(sh(CheckpointScripts.list())).none { it.id == lid })
+    val lr = CheckpointScripts.parse(sh(CheckpointScripts.revert(lid, true)))
+    ok("a watched checkpoint cannot be reverted", lr.missing, lr.lines.toString())
+    CheckpointScripts.parse(sh(CheckpointScripts.seal(lid)))
+
+    // 9h. bad input is refused the same way in every mode
+    val (_, relative) = watch(listOf("relative/path"))
+    ok("watch refuses a relative path", relative.error?.contains("absolute") == true && !relative.watching, relative.lines.toString())
+
+    // 9i. the normal mode is unchanged: FULL never watches
+    val (fid, fsn) = watch(listOf(rw.path), CheckpointScripts.Mode.FULL)
+    ok("FULL mode always saves", fsn.ok && !fsn.watching && File(base, "cp/$fid/r1.tar").exists(), fsn.lines.toString())
 
     base.deleteRecursively()
     println(if (failures == 0) "\nALL PASSED" else "\n$failures FAILED")

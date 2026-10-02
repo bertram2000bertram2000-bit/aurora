@@ -12,6 +12,8 @@ import com.aurora.agent.model.formatBytes
 import com.aurora.agent.provider.DebugLog
 import com.aurora.agent.service.Searxng
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLDecoder
@@ -83,10 +85,14 @@ class WebTools(
     override suspend fun execute(call: ModelEvent.ToolCall): ToolResult {
         val a = runCatching { JSONObject(call.args.ifBlank { "{}" }) }.getOrDefault(JSONObject())
         return try {
-            when (call.name) {
-                "web_search" -> search(a)
-                "web_fetch" -> fetch(a)
-                else -> throw ToolError("Unknown tool \"${call.name}\".")
+            // Tools start on the screen's thread; reading a result page (regular expressions over up to 3 MB of
+            // HTML or JSON) must not happen there, or scrolling stutters while a search is being read.
+            withContext(Dispatchers.Default) {
+                when (call.name) {
+                    "web_search" -> search(a)
+                    "web_fetch" -> fetch(a)
+                    else -> throw ToolError("Unknown tool \"${call.name}\".")
+                }
             }
         } catch (e: CancellationException) {
             throw e
@@ -102,9 +108,12 @@ class WebTools(
     private class Hit(val title: String, val url: String, val snippet: String)
 
     /**
-     * SearXNG on the phone first (many engines at once, no quota). When it isn't running or finds
-     * nothing, the free engines in turn: DuckDuckGo, DuckDuckGo Lite, Bing (RSS) and Mojeek. What
-     * each one answered is kept, so an empty result says why instead of just "no results".
+     * SearXNG on the phone first (many engines at once, no quota), then the free engines: DuckDuckGo,
+     * DuckDuckGo Lite, Bing (RSS) and Mojeek. They are tried in that order, but an engine that hasn't
+     * answered after [HEDGE_MS] no longer holds the rest up: the next one starts alongside it and the first
+     * real answer wins (see [Hedge]). A SearXNG that is asleep is started in the background for the next
+     * search and never waited for. What each engine answered is kept, so an empty result says why instead of
+     * just "no results".
      */
     private suspend fun search(a: JSONObject): ToolResult {
         val query = a.optString("query").trim()
@@ -113,47 +122,20 @@ class WebTools(
         val freshness = a.optString("freshness").lowercase().takeIf { it in setOf("day", "week", "month", "year") }
 
         val tried = ArrayList<String>()
-        var source = ""
-        var hits: List<Hit> = emptyList()
-
         val base = settings().searxngUrl
-        val sx = Searxng.ensureRunning(appContext, base, waitMs = 20_000)
-        if (sx.ok) {
-            try {
-                hits = searxng(base, query, n, freshness)
-                source = "SearXNG"
-                if (hits.isEmpty()) tried += "SearXNG: no results"
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                tried += "SearXNG: " + (e.message ?: e.javaClass.simpleName)
-            }
-        } else {
-            tried += "SearXNG: " + sx.message
-        }
+        val sx = Searxng.available(appContext, base)
 
-        for (engine in ENGINES) {
-            if (hits.isNotEmpty()) break
-            val found: List<Hit> = try {
-                when (engine) {
-                    "DuckDuckGo" -> duckDuckGo(query, freshness)
-                    "DuckDuckGo Lite" -> duckDuckGoLite(query, freshness)
-                    "Bing" -> bing(query, n, freshness)
-                    else -> mojeek(query)
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                tried += "$engine: " + (e.message ?: e.javaClass.simpleName)
-                continue
-            }
-            if (found.isNotEmpty()) {
-                hits = found
-                source = engine
-            } else {
-                tried += "$engine: no results"
-            }
-        }
+        val attempts = ArrayList<Attempt<Hit>>()
+        if (sx.ok) attempts += Attempt("SearXNG") { searxng(base, query, n, freshness) } else tried += "SearXNG: " + sx.message
+        attempts += Attempt("DuckDuckGo") { duckDuckGo(query, freshness) }
+        attempts += Attempt("DuckDuckGo Lite") { duckDuckGoLite(query, freshness) }
+        attempts += Attempt("Bing") { bing(query, n, freshness) }
+        attempts += Attempt("Mojeek") { mojeek(query) }
+
+        val found = Hedge.firstNonEmpty(attempts, HEDGE_MS)
+        tried += found.notes
+        val hits: List<Hit> = found.items
+        val source = found.winner.orEmpty()
 
         val list = hits.take(n)
         val sb = StringBuilder()
@@ -345,7 +327,8 @@ class WebTools(
     }
 
     private companion object {
-        val ENGINES = listOf("DuckDuckGo", "DuckDuckGo Lite", "Bing", "Mojeek")
+        /** An engine that hasn't answered after this long is joined by the next one (see Hedge). */
+        const val HEDGE_MS = 3_000L
         val ANCHOR = Regex("(?is)<a\\s([^>]*)>(.*?)</a>")
         const val BROWSER_UA = "Mozilla/5.0 (Linux; Android 16; SM-N960F) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Mobile Safari/537.36"
     }

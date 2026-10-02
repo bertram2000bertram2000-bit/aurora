@@ -28,6 +28,8 @@ data class TermuxResult(
     /** Termux-side failure (e.g. command not found, not allowed), separate from the command's own exit code. */
     val error: String?,
     val stdoutTruncated: Boolean,
+    /** The bridge refused the connection before anything was sent, so the command did not run and another route may be tried. */
+    val bridgeGone: Boolean = false,
 )
 
 /**
@@ -73,8 +75,12 @@ object TermuxRunner {
      * limit) kills the command and everything it started.
      */
     suspend fun run(context: Context, command: String, workdir: String?, timeoutSec: Int): TermuxResult {
-        val health = TermuxBridge.health(context)
-        if (health != null) return TermuxBridge.run(context, command, workdir, timeoutSec)
+        if (TermuxBridge.reachable(context)) {
+            val r = TermuxBridge.run(context, command, workdir, timeoutSec)
+            // Connection refused means the bridge stopped since the last check and nothing was sent, so the
+            // command has not run: go on to the other routes instead of reporting a failure.
+            if (!r.bridgeGone) return r
+        }
         if (isInstalled(context) && hasPermission(context)) return runViaIntent(context, command, workdir, timeoutSec)
         val why = when {
             !isInstalled(context) -> "Termux isn't installed. Install it from F-Droid or GitHub (not the Play Store build)."
@@ -252,8 +258,33 @@ object TermuxBridge {
         }.start()
     }
 
-    /** Null when the bridge isn't running or rejects the token. */
+    /** When (System.nanoTime) the last successful health check stops being trusted; 0 = not trusted. */
+    @Volatile private var upUntil = 0L
+    private const val UP_TRUST_NS = 30_000_000_000L
+
+    private fun trustFor30s() { upUntil = System.nanoTime() + UP_TRUST_NS }
+    private fun forgetUp() { upUntil = 0L }
+
+    /**
+     * Whether the bridge answers. A yes is trusted for 30 seconds, so a run of commands pays for one
+     * health request instead of one per command (each is a new connection plus a thread in the bridge).
+     * A command that finds the connection refused drops the trust at once, so a stopped bridge is
+     * noticed on the very next command.
+     */
+    suspend fun reachable(context: Context): Boolean {
+        val until = upUntil
+        if (until != 0L && System.nanoTime() - until < 0) return true
+        return health(context) != null
+    }
+
+    /** Null when the bridge isn't running or rejects the token. Always asks the bridge; also refreshes what [reachable] trusts. */
     suspend fun health(context: Context): BridgeHealth? = withContext(Dispatchers.IO) {
+        val h = healthRequest(context)
+        if (h != null) trustFor30s() else forgetUp()
+        h
+    }
+
+    private fun healthRequest(context: Context): BridgeHealth? =
         runCatching {
             val conn = (URL("$BASE/health").openConnection() as HttpURLConnection).apply {
                 connectTimeout = 800
@@ -270,7 +301,6 @@ object TermuxBridge {
                 conn.disconnect()
             }
         }.getOrNull()
-    }
 
     suspend fun run(context: Context, command: String, workdir: String?, timeoutSec: Int): TermuxResult {
         val id = newId()
@@ -278,7 +308,13 @@ object TermuxBridge {
         workdir?.let { body.put("cwd", it) }
         val (code, text) = try {
             post(context, "/run", body.toString(), (timeoutSec + 30) * 1000) { kill(context, id) }
+        } catch (e: java.net.ConnectException) {
+            // Nothing reached the bridge, so the command has not run.
+            forgetUp()
+            DebugLog.warn("termux", "Bridge refused the connection", listOf("error" to (e.message ?: "refused")))
+            return TermuxResult(null, "", "", "The Aurora bridge in Termux isn't running. Open the Termux app once (it starts the bridge), then try again.", false, bridgeGone = true)
         } catch (e: java.io.IOException) {
+            forgetUp()
             DebugLog.error("termux", "Bridge request failed", listOf("error" to (e.message ?: e.javaClass.simpleName)))
             return TermuxResult(null, "", "", "Lost the connection to the Termux bridge (${e.message}). Is Termux still open?", false)
         }

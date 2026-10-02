@@ -9,6 +9,7 @@ import com.aurora.agent.model.formatBytes
 import com.aurora.agent.model.newId
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -82,12 +83,14 @@ class DeviceTools(
         ToolSpec(
             "device_search",
             "Search file names and text contents anywhere on the phone for a string (case-insensitive) or a regular " +
-                "expression. Results: matching names, then 'path:line: text'. Skips binary files and files over 1 MB. " +
-                "Narrow path for speed. Always allowed.",
+                "expression. Results: matching names, then 'path:line: text'. Skips binary files and files over 1 MB unless binary " +
+                "is true: then it searches INSIDE binary files too (programs, .so libraries, databases), up to 100 MB each, and " +
+                "reports 'path @0xOFFSET: text around the hit'. Narrow path for speed. Always allowed.",
             schema(
                 "query" to prop("string", "Text to find, or a regular expression if regex is true."),
                 "path" to pathProp("Folder to search in. Default \"~\""),
                 "regex" to prop("boolean", "Treat query as a regular expression. Default false."),
+                "binary" to prop("boolean", "Search inside binary files (strings and bytes), with hex offsets. Default false."),
                 "run_in_background" to prop("boolean", "Run as a background job and return immediately with a job id."),
                 "timeout_seconds" to prop("integer", "Time limit in seconds."),
                 required = listOf("query"),
@@ -184,7 +187,7 @@ class DeviceTools(
     override suspend fun execute(call: ModelEvent.ToolCall): ToolResult {
         val a = args(call)
         return try {
-            withContext(Dispatchers.IO) {
+            val work = {
                 when (call.name) {
                     "device_list" -> list(a)
                     "device_read" -> read(a)
@@ -196,6 +199,9 @@ class DeviceTools(
                     else -> throw ToolError("Unknown tool \"${call.name}\".")
                 }
             }
+            // Stop (or the time limit) interrupts a read or search at once, so its background threads quit instead of
+            // grinding on. Writes are never interrupted: a half-written file is worse than a late one.
+            if (call.name in READ_ONLY_TOOLS) runInterruptible(Dispatchers.IO, work) else withContext(Dispatchers.IO) { work() }
         } catch (e: CancellationException) {
             throw e
         } catch (e: ToolError) {
@@ -334,7 +340,11 @@ class DeviceTools(
         val prefix = display(dir).let { if (it.endsWith("/")) it else "$it/" }
         val started = System.currentTimeMillis()
         val files = DirectFiles.walk(dir, MAX_SCAN_FILES)
-        val r = ParallelSearch.run(files, query, regex, MAX_SEARCH_BYTES, MAX_HITS, prefix)
+        val r = if (a.optBoolean("binary", false)) {
+            ParallelSearch.runBinary(files, query, regex, MAX_BINARY_BYTES, MAX_HITS, prefix)
+        } else {
+            ParallelSearch.run(files, query, regex, MAX_SEARCH_BYTES, MAX_HITS, prefix)
+        }
         val sb = StringBuilder()
         if (r.nameHits.isNotEmpty()) sb.append("File names:\n").append(r.nameHits.take(MAX_HITS).joinToString("\n")).append("\n\n")
         if (r.lineHits.isNotEmpty()) sb.append("Contents:\n").append(r.lineHits.joinToString("\n"))
@@ -511,6 +521,8 @@ class DeviceTools(
     }
 
     companion object {
+        /** Tools that only read: safe to interrupt when the user presses Stop. */
+        private val READ_ONLY_TOOLS = setOf("device_list", "device_read", "device_find", "device_search")
         const val UNDO_PREFIX = "dev-"
         const val UNDO_SCOPE = "device"
         const val TRASH = ".aurora-trash"
@@ -537,6 +549,7 @@ class DeviceTools(
         private const val MAX_EDIT_BYTES = 2_000_000
         private const val MAX_BACKUP_BYTES = 25L * 1024 * 1024
         private const val MAX_SEARCH_BYTES = 1_000_000L
+        private const val MAX_BINARY_BYTES = 100_000_000L
         private const val MAX_SCAN_FILES = 20_000
         private const val MAX_HITS = 200
     }

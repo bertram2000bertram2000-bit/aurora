@@ -4,7 +4,12 @@ import android.content.Context
 import com.aurora.agent.connectors.Net
 import com.aurora.agent.provider.DebugLog
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * SearXNG, the self-hosted metasearch engine, running directly in Termux on
@@ -64,8 +69,8 @@ object Searxng {
     private fun isLocal(base: String) = base.contains("127.0.0.1") || base.contains("localhost")
 
     /** Null when SearXNG answers /healthz; otherwise why it doesn't, in plain words. */
-    suspend fun probe(base: String): String? = try {
-        val r = Net.request("GET", base.trimEnd('/') + "/healthz", timeoutMs = 6_000, maxBytes = 4096)
+    suspend fun probe(base: String, timeoutMs: Int = if (isLocal(base)) 2_000 else 6_000): String? = try {
+        val r = Net.request("GET", base.trimEnd('/') + "/healthz", timeoutMs = timeoutMs, maxBytes = 4096)
         if (r.code in 200..299) null else "SearXNG answered HTTP ${r.code} at $base"
     } catch (e: CancellationException) {
         throw e
@@ -75,6 +80,51 @@ object Searxng {
         "SearXNG at $base didn't answer in time (still starting, or stuck)"
     } catch (e: Exception) {
         "Couldn't reach $base: ${e.message ?: e.javaClass.simpleName}"
+    }
+
+    /** Forgets what earlier checks found. For tests only. */
+    internal fun resetState() {
+        lastLaunch = 0; crashedAt = 0; crashStatus = null; notInstalledAt = 0; lastTouch = 0
+    }
+
+    private val warmScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val warming = AtomicBoolean(false)
+
+    /**
+     * What a search can use right now, without waiting for anything to start. A running SearXNG answers yes
+     * after one quick probe. One that isn't running is started in the background for a LATER search (a cold
+     * start takes 10 to 30 s on a phone, and the free engines answer this search in about a second), and
+     * the answer says so. A crash or a missing install within the last minutes is reported as it was found,
+     * without trying again.
+     */
+    suspend fun available(context: Context, base: String): Status {
+        val why = probe(base, timeoutMs = if (isLocal(base)) 1_000 else 3_000)
+        if (why == null) {
+            if (isLocal(base)) markUsed(context)
+            return Status(true, "SearXNG is running")
+        }
+        if (!isLocal(base)) return Status(false, why)
+        val now = System.currentTimeMillis()
+        if (now - crashedAt < 10 * 60_000) crashStatus?.let { return it }
+        if (now - notInstalledAt < 2 * 60_000) return NOT_INSTALLED
+        warmUp(context, base)
+        return Status(false, "SearXNG was asleep and is starting now; it will be ready for a later search")
+    }
+
+    /** Starts a local SearXNG in the background, once at a time. Never waits and never throws. */
+    fun warmUp(context: Context, base: String) {
+        if (!isLocal(base) || !warming.compareAndSet(false, true)) return
+        warmScope.launch {
+            try {
+                ensureRunning(context, base, waitMs = 60_000)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                DebugLog.warn("searxng", "Background start failed", listOf("error" to (e.message ?: e.javaClass.simpleName)))
+            } finally {
+                warming.set(false)
+            }
+        }
     }
 
     /**

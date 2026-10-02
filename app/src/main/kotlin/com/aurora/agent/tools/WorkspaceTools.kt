@@ -18,6 +18,7 @@ import com.aurora.agent.service.TermuxJobs
 import com.aurora.agent.service.TermuxRunner
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -45,7 +46,7 @@ class WorkspaceTools(
 ) : ToolRuntime {
 
     private val appContext = context.applicationContext
-    private val safety by lazy { ExecSafety(appContext) }
+    private val safety by lazy { ExecSafety(appContext, chatId) }
     private val durable by lazy { DurableCommand(appContext, safety) }
 
     override suspend fun resumeJob(callId: String): ToolResult? = durable.resume(TermuxJobs.name(chatId, callId))
@@ -105,11 +106,13 @@ class WorkspaceTools(
                 "Search file names and the text of every file for a string (case-insensitive) or a regular expression. " +
                     "Results list matching names first, then content hits as 'path:line: text'. Skips binary files, " +
                     "files over 1 MB, and .git, node_modules, build, .gradle, .idea, .trash. Stops after 200 hits or 4000 " +
-                    "files. Prefer this over opening many files to find something.",
+                    "files. Prefer this over opening many files to find something. With binary true it searches INSIDE binary files " +
+                    "too (programs, .so libraries, databases), up to 100 MB each, and reports 'path @0xOFFSET: text around the hit'.",
                 schema(
                     "query" to prop("string", "Text to find, or a regular expression if regex is true."),
                     "path" to prop("string", "Folder to search in. Default \".\"."),
                     "regex" to prop("boolean", "Treat query as a regular expression. Default false."),
+                    "binary" to prop("boolean", "Search inside binary files (strings and bytes), with hex offsets. Default false."),
                     "run_in_background" to bgProp(),
                     "timeout_seconds" to timeoutProp(),
                     required = listOf("query"),
@@ -347,19 +350,24 @@ class WorkspaceTools(
                     l.runSubagent(chatId, call.id, a.need("task"), a.str("model"))
                 }
                 "web_fetch" -> withContext(Dispatchers.IO) { webFetch(a) }
-                else -> withContext(Dispatchers.IO) {
-                    val fs = WorkspaceFs(appContext, workspace)
-                    when (call.name) {
-                        "list_dir" -> listDir(fs, a)
-                        "read_file" -> readFile(fs, a)
-                        "find_files" -> findFiles(fs, a)
-                        "search_files" -> search(fs, a)
-                        "write_file" -> writeFile(fs, a)
-                        "edit_file" -> editFile(fs, a)
-                        "move_file" -> moveFile(fs, a)
-                        "delete_file" -> deleteFile(fs, a)
-                        else -> throw ToolError("Unknown tool \"${call.name}\".")
+                else -> {
+                    val work = {
+                        val fs = WorkspaceFs(appContext, workspace)
+                        when (call.name) {
+                            "list_dir" -> listDir(fs, a)
+                            "read_file" -> readFile(fs, a)
+                            "find_files" -> findFiles(fs, a)
+                            "search_files" -> search(fs, a)
+                            "write_file" -> writeFile(fs, a)
+                            "edit_file" -> editFile(fs, a)
+                            "move_file" -> moveFile(fs, a)
+                            "delete_file" -> deleteFile(fs, a)
+                            else -> throw ToolError("Unknown tool \"${call.name}\".")
+                        }
                     }
+                    // Stop (or the time limit) interrupts a read or search at once, so its background threads quit
+                    // instead of grinding on. Writes are never interrupted: a half-written file is worse than a late one.
+                    if (call.name in READ_ONLY_TOOLS) runInterruptible(Dispatchers.IO, work) else withContext(Dispatchers.IO) { work() }
                 }
             }
         } catch (e: CancellationException) {
@@ -477,7 +485,11 @@ class WorkspaceTools(
         val prefix = if (segs.isEmpty()) "" else fs.display(segs) + "/"
         val started = System.currentTimeMillis()
         val (files, direct) = filesUnder(fs, segs)
-        val r = ParallelSearch.run(files, query, regex, MAX_SEARCH_BYTES, MAX_HITS, prefix)
+        val r = if (a.optBoolean("binary", false)) {
+            ParallelSearch.runBinary(files, query, regex, MAX_BINARY_BYTES, MAX_HITS, prefix)
+        } else {
+            ParallelSearch.run(files, query, regex, MAX_SEARCH_BYTES, MAX_HITS, prefix)
+        }
         val sb = StringBuilder()
         if (r.nameHits.isNotEmpty()) sb.append("File names:\n").append(r.nameHits.take(MAX_HITS).joinToString("\n")).append("\n\n")
         if (r.lineHits.isNotEmpty()) sb.append("Contents:\n").append(r.lineHits.joinToString("\n"))
@@ -624,7 +636,9 @@ class WorkspaceTools(
         val background = a.optBoolean("run_in_background", false)
         val timeout = timeoutFor("run_command", call.args, settings(), background)
         val dir = WorkspaceFs.realPathOf(workspace.treeUri)
+        val t0 = System.currentTimeMillis()
         val prepared = safety.prepare(command, dir, safety.opts(a))
+        val tPrepared = System.currentTimeMillis()
         // Background commands run detached in Termux, so they keep going when Aurora is closed.
         if (background) return durable.run(TermuxJobs.name(chatId, call.id), command, dir, timeout, prepared, inHome = dir == null)
         val r = try {
@@ -633,7 +647,9 @@ class WorkspaceTools(
             safety.finish(prepared) // keep the checkpoint honest even if the run was cancelled or crashed
             throw t
         }
+        val tRan = System.currentTimeMillis()
         val finished = safety.finish(prepared)
+        val tDone = System.currentTimeMillis()
         r.error?.let {
             if (finished.undoId == null) throw ToolError(it)
         }
@@ -649,11 +665,14 @@ class WorkspaceTools(
         if (r.stdout.isEmpty() && r.stderr.isEmpty()) sb.append("(no output)\n")
         if (finished.note.isNotBlank()) sb.append("[checkpoint] ").append(finished.note).append('\n')
         if (finished.undoId != null) sb.append("[checkpoint id: ").append(finished.undoId).append(" — the user can undo this, or you can restore it with the checkpoint tool]\n")
+        // Say where the time went when the safety net, not the command, was the slow part.
+        ExecSafety.timeHint(tPrepared - t0, tRan - tPrepared, tDone - tRan, prepared.readOnly || safety.opts(a).readOnly)?.let { sb.append(it).append('\n') }
         val firstLine = command.lineSequence().first().take(50)
         return ToolResult(
             output = sb.toString().trimEnd(),
             isError = code != 0,
-            summary = (if (code == 0) "✓ " else "Exit ${code ?: "?"} · ") + firstLine + if (finished.undoId != null) " · undoable" else "",
+            summary = (if (code == 0) "✓ " else "Exit ${code ?: "?"} · ") + firstLine +
+                (if (finished.undoId != null) " · undoable" else "") + (if (finished.violation) " · ⚠ changed files" else ""),
             undoId = finished.undoId,
         )
     }
@@ -814,10 +833,13 @@ class WorkspaceTools(
     }
 
     companion object {
+        /** Tools that only read: safe to interrupt when the user presses Stop. */
+        private val READ_ONLY_TOOLS = setOf("list_dir", "read_file", "find_files", "search_files")
         private const val MAX_LIST = 800
         private const val MAX_FIND = 500
         private const val MAX_READ_BYTES = 2_000_000
         private const val MAX_SEARCH_BYTES = 1_000_000L
+        private const val MAX_BINARY_BYTES = 100_000_000L
         private const val MAX_SCAN_FILES = 20_000
         private const val MAX_HITS = 200
         private const val MAX_FETCH_BYTES = 3_000_000

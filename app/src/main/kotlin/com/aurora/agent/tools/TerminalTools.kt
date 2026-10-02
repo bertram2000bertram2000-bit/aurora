@@ -25,7 +25,7 @@ class TerminalTools(
     private val settings: () -> Settings,
 ) : ToolRuntime {
 
-    private val safety by lazy { ExecSafety(appContext) }
+    private val safety by lazy { ExecSafety(appContext, chatId) }
     private val durable by lazy { DurableCommand(appContext, safety) }
 
     override suspend fun resumeJob(callId: String): ToolResult? = durable.resume(TermuxJobs.name(chatId, callId))
@@ -134,7 +134,9 @@ class TerminalTools(
         val background = a.optBoolean("run_in_background", false)
         val timeout = timeoutFor("run_command", call.args, settings(), background)
         val dir = workdir(a)
+        val t0 = System.currentTimeMillis()
         val prepared = safety.prepare(command, dir, safety.opts(a))
+        val tPrepared = System.currentTimeMillis()
         // Background commands run detached in Termux, so they keep going when Aurora is closed.
         if (background) return durable.run(TermuxJobs.name(chatId, call.id), command, dir, timeout, prepared, inHome = false)
         val r = try {
@@ -143,7 +145,9 @@ class TerminalTools(
             safety.finish(prepared) // keep the checkpoint honest even if the run was cancelled or crashed
             throw t
         }
+        val tRan = System.currentTimeMillis()
         val finished = safety.finish(prepared)
+        val tDone = System.currentTimeMillis()
         r.error?.let {
             if (finished.undoId == null) throw ToolError(it)
         }
@@ -158,10 +162,13 @@ class TerminalTools(
         if (r.stdout.isEmpty() && r.stderr.isEmpty()) sb.append("(no output)\n")
         if (finished.note.isNotBlank()) sb.append("[checkpoint] ").append(finished.note).append('\n')
         if (finished.undoId != null) sb.append("[checkpoint id: ").append(finished.undoId).append(" — the user can undo this, or you can restore it with the checkpoint tool]\n")
+        // Say where the time went when the safety net, not the command, was the slow part.
+        ExecSafety.timeHint(tPrepared - t0, tRan - tPrepared, tDone - tRan, prepared.readOnly || safety.opts(a).readOnly)?.let { sb.append(it).append('\n') }
         return ToolResult(
             output = sb.toString().trimEnd(),
             isError = code != 0,
-            summary = (if (code == 0) "✓ " else "Exit ${code ?: "?"} · ") + command.lineSequence().first().take(50) + if (finished.undoId != null) " · undoable" else "",
+            summary = (if (code == 0) "✓ " else "Exit ${code ?: "?"} · ") + command.lineSequence().first().take(50) +
+                (if (finished.undoId != null) " · undoable" else "") + (if (finished.violation) " · ⚠ changed files" else ""),
             undoId = finished.undoId,
         )
     }

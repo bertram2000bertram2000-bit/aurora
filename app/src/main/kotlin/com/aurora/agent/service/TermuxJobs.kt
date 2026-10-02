@@ -76,6 +76,7 @@ object TermuxJobs {
         CHECK,
         "NAME" to checked(name),
         "SECS" to seconds.coerceIn(0, 600).toString(),
+        "LIVENESS" to LIVENESS,
     )
 
     /**
@@ -85,7 +86,7 @@ object TermuxJobs {
     fun read(name: String): String = fill(READ, "NAME" to checked(name), "LIMIT" to OUTPUT_LIMIT.toString())
 
     /** Asks the job to stop, then forces it after a few seconds. Prints "AURORA_JOB stopped". */
-    fun stop(name: String): String = fill(STOP, "NAME" to checked(name))
+    fun stop(name: String): String = fill(STOP, "NAME" to checked(name), "LIVENESS" to LIVENESS)
 
     /** The meta.json written at launch, or nothing. */
     fun meta(name: String): String = "cat \"\$HOME/.aurora/jobs/${checked(name)}/meta.json\" 2>/dev/null"
@@ -144,20 +145,40 @@ for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do [ -s "${'$'}J/pi
 if [ -s "${'$'}J/pid" ]; then echo "AURORA_JOB started"; else echo "AURORA_JOB failed"; fi
 """.trim()
 
+    /**
+     * The shared helpers. They use only bash built-ins (read, kill -0, case), so asking "is it still
+     * running?" starts no process at all. The older version started about five per second while it
+     * waited (a sub-shell, cat, grep), which woke the CPU for nothing on a long wait.
+     */
+    private val LIVENESS = """
+zombie() {
+  local k v _
+  while IFS=${'$'}' \t' read -r k v _; do
+    if [ "${'$'}k" = "State:" ]; then case "${'$'}v" in Z*) return 0;; esac; return 1; fi
+  done 2>/dev/null < "/proc/${'$'}1/status"
+  return 1
+}
+alive() { [ -n "${'$'}1" ] && kill -0 "${'$'}1" 2>/dev/null && ! zombie "${'$'}1"; }
+""".trim()
+
     private val CHECK = """
 J="${'$'}HOME/.aurora/jobs/@@NAME@@"
-alive() { [ -n "${'$'}1" ] && kill -0 "${'$'}1" 2>/dev/null && ! grep -q '^State:[[:space:]]*Z' "/proc/${'$'}1/status" 2>/dev/null; }
+@@LIVENESS@@
+ST=missing
 st() {
-  if [ -f "${'$'}J/exit" ]; then echo done; return; fi
-  if [ -s "${'$'}J/pid" ] && alive "${'$'}(cat "${'$'}J/pid")"; then echo running; return; fi
-  if [ -d "${'$'}J" ]; then echo gone; else echo missing; fi
+  if [ -f "${'$'}J/exit" ]; then ST=done; return; fi
+  local p=""
+  [ -s "${'$'}J/pid" ] && read -r p 2>/dev/null < "${'$'}J/pid"
+  if [ -n "${'$'}p" ] && alive "${'$'}p"; then ST=running; return; fi
+  if [ -d "${'$'}J" ]; then ST=gone; else ST=missing; fi
 }
 i=0
 while [ "${'$'}i" -lt @@SECS@@ ]; do
-  s="${'$'}(st)"; [ "${'$'}s" != running ] && break
+  st; [ "${'$'}ST" != running ] && break
   sleep 1; i=${'$'}((i+1))
 done
-echo "AURORA_JOB ${'$'}(st)"
+st
+echo "AURORA_JOB ${'$'}ST"
 """.trim()
 
     private val READ = """
@@ -171,14 +192,14 @@ exit "${'$'}rc"
 
     private val STOP = """
 J="${'$'}HOME/.aurora/jobs/@@NAME@@"
-alive() { [ -n "${'$'}1" ] && kill -0 "${'$'}1" 2>/dev/null && ! grep -q '^State:[[:space:]]*Z' "/proc/${'$'}1/status" 2>/dev/null; }
-p="${'$'}(cat "${'$'}J/pid" 2>/dev/null)"
+@@LIVENESS@@
+p=""; [ -s "${'$'}J/pid" ] && read -r p 2>/dev/null < "${'$'}J/pid"
 if alive "${'$'}p"; then
   : > "${'$'}J/stopped"
   kill -TERM "${'$'}p" 2>/dev/null
   i=0; while [ "${'$'}i" -lt 16 ] && [ ! -f "${'$'}J/exit" ]; do sleep 0.5; i=${'$'}((i+1)); done
   if [ ! -f "${'$'}J/exit" ]; then
-    c="${'$'}(cat "${'$'}J/cpid" 2>/dev/null)"
+    c=""; [ -s "${'$'}J/cpid" ] && read -r c 2>/dev/null < "${'$'}J/cpid"
     [ -n "${'$'}c" ] && kill -KILL -- "-${'$'}c" 2>/dev/null
     kill -KILL "${'$'}p" 2>/dev/null
     echo 137 > "${'$'}J/exit"

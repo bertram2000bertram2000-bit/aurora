@@ -26,9 +26,11 @@ class DurableCommand(private val app: Context, private val safety: ExecSafety) {
         val checkpoint: String?,
         val note: String,
         val inHome: Boolean,
+        /** The command was run on a read_only claim, so what changed while it ran is checked when it ends. */
+        val readOnly: Boolean = false,
     ) {
         fun toJson(): String = JSONObject().put("command", command).put("timeout", timeout)
-            .put("checkpoint", checkpoint ?: JSONObject.NULL).put("note", note).put("home", inHome).toString()
+            .put("checkpoint", checkpoint ?: JSONObject.NULL).put("note", note).put("home", inHome).put("ro", readOnly).toString()
 
         companion object {
             fun parse(text: String): Meta {
@@ -39,6 +41,7 @@ class DurableCommand(private val app: Context, private val safety: ExecSafety) {
                     checkpoint = if (o.isNull("checkpoint")) null else o.optString("checkpoint").ifBlank { null },
                     note = o.optString("note", ""),
                     inHome = o.optBoolean("home", false),
+                    readOnly = o.optBoolean("ro", false),
                 )
             }
         }
@@ -56,7 +59,7 @@ class DurableCommand(private val app: Context, private val safety: ExecSafety) {
         prepared: ExecSafety.Prepared,
         inHome: Boolean,
     ): ToolResult {
-        val meta = Meta(command, timeoutSec, prepared.checkpointId, prepared.note, inHome)
+        val meta = Meta(command, timeoutSec, prepared.checkpointId, prepared.note, inHome, prepared.readOnly)
         val started = try {
             TermuxRunner.run(app, TermuxJobs.launch(name, command, dir ?: TermuxRunner.HOME, timeoutSec, meta.toJson()), null, 30)
         } catch (t: Throwable) {
@@ -108,7 +111,7 @@ class DurableCommand(private val app: Context, private val safety: ExecSafety) {
             // Stop (or deleting the chat): end the command too, and seal what it changed so Undo still works.
             withContext(NonCancellable) {
                 runCatching { TermuxRunner.run(app, TermuxJobs.stop(name), null, 40) }
-                runCatching { safety.finishId(meta.checkpoint, meta.note) }
+                runCatching { safety.finishId(meta.checkpoint, meta.note, meta.readOnly) }
                 runCatching { TermuxRunner.run(app, TermuxJobs.cleanup(name), null, 20) }
             }
             throw e
@@ -119,7 +122,7 @@ class DurableCommand(private val app: Context, private val safety: ExecSafety) {
         val r: TermuxResult = withContext(NonCancellable) { TermuxRunner.run(app, TermuxJobs.read(name), null, 60) }
         val stopped = ended && (r.exitCode ?: -1) in STOP_CODES &&
             TermuxJobs.parseStatus(withContext(NonCancellable) { TermuxRunner.run(app, TermuxJobs.wasStopped(name), null, 20) }.stdout) == TermuxJobs.Status.STOPPED
-        val finished = withContext(NonCancellable) { safety.finishId(meta.checkpoint, meta.note) }
+        val finished = withContext(NonCancellable) { safety.finishId(meta.checkpoint, meta.note, meta.readOnly) }
         withContext(NonCancellable) { runCatching { TermuxRunner.run(app, TermuxJobs.cleanup(name), null, 20) } }
 
         val code = if (ended) r.exitCode else null
@@ -140,7 +143,8 @@ class DurableCommand(private val app: Context, private val safety: ExecSafety) {
         return ToolResult(
             output = sb.toString().trimEnd(),
             isError = !ok,
-            summary = (if (ok) "✓ " else if (stopped) "Stopped · " else "Exit ${code ?: "?"} · ") + first + if (finished.undoId != null) " · undoable" else "",
+            summary = (if (ok) "✓ " else if (stopped) "Stopped · " else "Exit ${code ?: "?"} · ") + first +
+                (if (finished.undoId != null) " · undoable" else "") + (if (finished.violation) " · ⚠ changed files" else ""),
             undoId = finished.undoId,
         )
     }

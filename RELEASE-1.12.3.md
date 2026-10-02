@@ -1,6 +1,6 @@
-# Aurora 1.12.2
+# Aurora 1.12.3
 
-Five things: background commands died when you closed Aurora, the phone ran hot and short of memory, and place search used a fixed word list and had no way to look at reviews or facilities. Then two bugs found in use: place search could run for 90 s and time out, and a stopped background job kept showing as running. This supersedes the earlier 1.12.0 and 1.12.1 files. Everything from 1.11.0 to 1.11.3 is included (terminal safety net, Auto-edit, usage fixes, wrapped card text).
+Seven things: background commands died when you closed Aurora, the phone ran hot and short of memory, and place search used a fixed word list and had no way to look at reviews or facilities. Then two bugs found in use: place search could run for 90 s and time out, and a stopped background job kept showing as running. This supersedes the earlier 1.12.x files. Everything from 1.11.0 to 1.11.3 is included (terminal safety net, Auto-edit, usage fixes, wrapped card text).
 
 ## 1. Background commands keep running when you close Aurora
 
@@ -45,24 +45,37 @@ Looks closer at one place. The AI chooses what it wants:
 
 It does not use your position, so it runs without asking, like `look_at_place`.
 
-## 5. Fix: place search timed out after 90 s
+## 5. Fix: place search failed or timed out (broken in 1.12.0 to 1.12.2)
 
-`find_places` for "public toilet, park, parking lot, forest" ran into the 90 s limit and returned nothing. Causes, all fixed:
-- **A slow map query.** Searching for a word in place *names* made the map server test every name in the world before narrowing to your area (tens of seconds). The area is now listed first, so only places near you are tested.
-- **Duplicate requests.** Every word was searched again at the map server a second time, and all of them at once, so the server throttled Aurora and the retries piled up. Each word is now searched once, in one combined query.
-- **No time limit on a single request.** One stuck server could hold the whole search (the limit was 5 minutes per request). Every map, translation and name request now gives up after 6 to 30 s, a second mirror server is tried, and the whole search has a 60 s budget. Whatever was found is returned instead of an error.
-- **Name search (Nominatim) only when needed**, one request at a time as its rules require, and only if the tag search left room.
+`find_places` ran into the 90 s limit, and later failed with "map service failed: timeout". Causes, all fixed:
+- **One failing request cancelled the whole search**, so the fallback never ran. Now a failing search only counts if nothing else answered, and the name search (Nominatim) takes over when the main map server is down.
+- **The open-ended word search was too heavy.** It made the map server test every name in the world, once per word. Now the quick exact search (amenity=cafe…) runs first and on its own; the wider word search is a second query that reads your area once, has its own 20 s limit, and cannot spoil the first.
+- **Duplicate requests** (every word asked again, all at once) are gone.
+- **No time limit on one request** (it was 5 minutes). Every map, translation and name request now gives up after 6 to 12 s, three map servers are tried in turn, and the whole search has a 60 s budget.
+- **Translation never holds the result back** (at most 3.5 s).
+- If every server is down you get a clear "the map servers didn't answer, try again" message, not "nothing found".
 
 ## 6. Fix: a stopped background job still showed as running
 
 Stopping a job (its card, the Stop button, or the AI's stop_job) asked it to end, but the card only changed once the job had finished cleaning up. For a background command that waits on Termux this could take a minute, or never if Termux was slow. Now the card shows **Stopped** at once, the chat stops counting it as running, and the cleanup in Termux finishes in the background.
+
+## 7. Faster searching and commands
+
+Why a tool is slow is often not the phone: in your screenshot the command ran in 0.4 s while the AI spent 74 s writing a 15 KB Python script, because search_files skips binary files.
+- **New: `binary: true` on search_files and device_search.** Searches inside binary files (libraries, .so, databases) and reports `path @0xOFFSET: text around the hit`. It streams the file, so a 40 MB library is searched in about half a second with little memory, and finds text in UTF-16 too. No script needed.
+- **Normal file search is faster:** binary files are recognized from their first 8 KB instead of being read whole, images, archives and similar are not opened at all, each file is checked once (it was checked dozens of times while sorting), and the search runs at background priority with 4 threads so it can't make the screen stutter. The text cache is a third of its old size (less memory).
+- **Web search no longer waits for the search engine to wake up.** SearXNG stops itself when idle; the next search used to wait up to 20 s for it to start. It now starts for the *next* search and this one is answered at once by the free engines.
+- **Commands: `read_only: true`.** Before a command that may change files Aurora saves the working folder, and that is the slow part of running a program. The AI can now declare a command read-only (grep, rg, an analysis script): then only files the command itself names as changed are saved. Dangerous commands are still blocked or asked about, whatever the flag says.
+- **Commands: script checks in one call** (they were one Termux call per script) and, when the safety net took 2 s or more, the result says where the time went.
+- **The AI is told how to be fast:** one-line tools (rg, strings, od, jq…) instead of long scripts, `rg` instead of `grep -r`, write a script to a file once and edit it, do several steps in one command.
 
 ## Limits
 
 - **Translation:** the free MyMemory service allows roughly 5,000 characters a day without an account. Searches are short, so that is a lot, but if it is used up Aurora falls back to the original words (and the small German list).
 - **OpenStreetMap is volunteer data.** "No toilet found" means none is mapped, not that there is none; the AI is told to say so.
 - **Reviews are web-search snippets**, not a ratings database. They are right as often as the pages found. Real Google ratings need a Google key.
-- The new place tools were type-checked on a computer against stand-ins, but the web services themselves were not called from here.
+- The place search was tested on a computer against fake map servers (down, half-down, slow translation), not against the real ones. Speeds on your phone were not measured; the improvements are from reading what each tool does.
+- `read_only` trusts the AI's word: a command declared read-only that writes anyway cannot be undone. If you prefer the old behavior, tell the AI never to use it.
 - Not compiled on a device here (no Android SDK); the GitHub Actions build is the real compile. The Termux-side scripts and the search launcher were run for real on a Linux machine (stop, time limit, odd characters, killed runner, idle stop).
 - The real search engine could not be installed here, so the engine list change was checked against SearXNG's own settings loader code, not by running it.
 - If you want to undo the lean search engines: `mv ~/.aurora/searxng-native/*/settings.yml.before-lean` over the `settings.yml` next to it.
@@ -70,5 +83,5 @@ Stopping a job (its card, the Stop button, or the AI's stop_job) asked it to end
 ## Build from Termux with GitHub Actions
 
 ```bash
-( Z=$(ls -t ~/storage/downloads/aurora-v1.12.2*.zip | head -1) && T=$(mktemp -d ~/aurora-build.XXXXXX) && trap 'rm -rf "$T"' EXIT && unzip -q "$Z" 'aurora/build-in-termux.sh' -d "$T" && bash "$T/aurora/build-in-termux.sh" "$Z" )
+( Z=$(ls -t ~/storage/downloads/aurora-v1.12.3*.zip | head -1) && T=$(mktemp -d ~/aurora-build.XXXXXX) && trap 'rm -rf "$T"' EXIT && unzip -q "$Z" 'aurora/build-in-termux.sh' -d "$T" && bash "$T/aurora/build-in-termux.sh" "$Z" )
 ```

@@ -11,6 +11,10 @@ import java.util.Random
  *  seal      after the command: fingerprints the roots again. If nothing changed the checkpoint is
  *            dropped; otherwise the new fingerprint is kept so a later revert can tell whether someone
  *            changed things again since.
+ *  watch     for a command the AI says only reads, on a folder too big to copy quickly: nothing is saved. A marker
+ *            file is made instead, and [seal] lists everything that changed after it (new, modified, deleted or
+ *            renamed things all move a file's or its folder's modification or change time). That finds a wrong
+ *            "only reads" after the fact; it cannot undo it.
  *  revert    puts every root back exactly as it was. What it replaces is moved aside, never deleted, so a
  *            revert can itself be taken back. It refuses to overwrite changes made after the command
  *            unless forced.
@@ -27,7 +31,15 @@ object CheckpointScripts {
         val keep: Int = 40,
         /** Largest size of all checkpoints together, in KB; the oldest go first. */
         val storeKb: Long = 4_194_304,
+        /** A command that claims to only read gets a real snapshot up to this size (KB); a bigger folder is only watched. */
+        val smallKb: Long = 8_192,
     )
+
+    /**
+     * FULL: always save the roots (a command that may write). AUTO: save them if they are small, otherwise watch them
+     * (a command that claims to only read). WATCH: watch without measuring first (the folder was already found big).
+     */
+    enum class Mode { FULL, AUTO, WATCH }
 
     private val ID = Regex("cp-[0-9]{14}-[0-9a-f]{6}")
 
@@ -43,6 +55,8 @@ object CheckpointScripts {
     private const val COMMON = """
         set -u
         CPROOT="§{AURORA_CP_ROOT:-§HOME/.aurora/checkpoints}"
+        # Walking a big folder is background work: lowest priority, so the screen and the command itself are not slowed.
+        NICE=(env); command -v nice >/dev/null 2>&1 && NICE=(nice -n 10)
         # Dependency, cache and build-output folders inside a saved folder are regenerable and can be huge:
         # they are neither saved nor restored nor fingerprinted, and a revert leaves them where they are.
         HX=(); for h in node_modules .gradle build __pycache__ .venv venv .cache .pytest_cache .mypy_cache .next .dart_tool; do
@@ -57,7 +71,7 @@ object CheckpointScripts {
         }
     """
 
-    fun snapshot(id: String, roots: List<String>, cwd: String?, command: String, limits: Limits = Limits()): String {
+    fun snapshot(id: String, roots: List<String>, cwd: String?, command: String, limits: Limits = Limits(), mode: Mode = Mode.FULL): String {
         require(validId(id)) { "bad checkpoint id" }
         val rootList = roots.joinToString(" ") { shq(it) }
         val info = command.lineSequence().firstOrNull().orEmpty().replace('\t', ' ').take(300)
@@ -68,16 +82,46 @@ object CheckpointScripts {
             MAXTOTAL=${limits.maxTotalKb}
             KEEP=${limits.keep}
             STOREKB=${limits.storeKb}
+            SMALLKB=${limits.smallKb}
+            MODE=${mode.name}
             fail() { echo "AURORA:§1"; rm -rf -- "§CP"; exit "§2"; }
             [ -n "§CPROOT" ] || fail "ERR no checkpoint folder" 90
             mkdir -p -- "§CPROOT" "§CP" || fail "ERR cannot create the checkpoint folder" 90
-            : > "§CP/meta"; : > "§CP/before"
-            total=0; n=0
             DX=(); TX=(); for h in node_modules .gradle build __pycache__ .venv venv .cache .pytest_cache .mypy_cache .next .dart_tool; do DX+=("--exclude=§h"); TX+=("--exclude=*/§h"); done
+            cnt=0
             for root in $rootList; do
-              n=§((n+1))
+              cnt=§((cnt+1))
               case "§root" in /*) ;; *) fail "ERR not an absolute path: §root" 90;; esac
               case "§root" in *§'\t'*|*§'\n'*) fail "ERR unusual file name: §root" 90;; esac
+            done
+            # A command that only claims to read does not get its whole folder copied: a small one is saved (so a wrong
+            # claim can be undone), a big one is watched (so a wrong claim is noticed). The size check is cut off after 3 s.
+            watch=0
+            if [ "§MODE" = WATCH ]; then watch=1
+            elif [ "§MODE" = AUTO ]; then
+              psum=0
+              for root in $rootList; do
+                if [ -e "§root" ] || [ -L "§root" ]; then
+                  pkb=§(timeout 3 "§{NICE[@]}" du -sk "§{DX[@]}" -- "§root" 2>/dev/null | tail -n 1 | cut -f1)
+                  if [ -z "§pkb" ]; then watch=1; break; fi
+                  psum=§((psum+pkb))
+                  if [ "§psum" -gt "§SMALLKB" ]; then watch=1; break; fi
+                fi
+              done
+            fi
+            if [ "§watch" = 1 ]; then
+              : > "§CP/watch"
+              for root in $rootList; do
+                if [ -e "§root" ] || [ -L "§root" ]; then printf 'present\t%s\n' "§root" >> "§CP/watch"; else printf 'absent\t%s\n' "§root" >> "§CP/watch"; fi
+              done
+              : > "§CP/mark"
+              echo "AURORA:WATCH §cnt"
+              exit 0
+            fi
+            : > "§CP/meta"; : > "§CP/before"
+            total=0; n=0
+            for root in $rootList; do
+              n=§((n+1))
               if [ -e "§root" ] || [ -L "§root" ]; then
                 kb=§(du -sk "§{DX[@]}" -- "§root" 2>/dev/null | tail -n 1 | cut -f1); kb=§{kb:-0}
                 total=§((total+kb))
@@ -108,17 +152,47 @@ object CheckpointScripts {
         )
     }
 
-    /** After the command: unchanged roots drop the checkpoint; otherwise the final fingerprint is recorded. */
+    /**
+     * After the command. A saved checkpoint: unchanged roots drop it, otherwise the final fingerprint is recorded.
+     * A watched one (see [Mode]): lists what changed since the marker, then goes away, since there is nothing to restore.
+     */
     fun seal(id: String): String {
         require(validId(id)) { "bad checkpoint id" }
         return fix(
             COMMON + """
             ID=${shq(id)}
             CP="§CPROOT/§ID"
+            TAB="§(printf '\t')"
+            if [ -f "§CP/watch" ]; then
+              [ -f "§CP/mark" ] || { echo "AURORA:MISSING"; exit 80; }
+              found=0; unverified=0
+              while IFS="§TAB" read -r state root; do
+                if [ "§state" = absent ]; then
+                  if [ -e "§root" ] || [ -L "§root" ]; then printf 'AURORA:TOUCHED %s\n' "§root"; found=§((found+1)); fi
+                  continue
+                fi
+                if [ ! -e "§root" ] && [ ! -L "§root" ]; then printf 'AURORA:TOUCHED %s\n' "§root"; found=§((found+1)); continue; fi
+                # New, changed, deleted and renamed things all change the modification or change time of a file or its folder.
+                # git's own refreshing of its index does not count.
+                timeout 20 "§{NICE[@]}" find "§root" \( -path "§CPROOT" -o -path '*/.git/index' -o -path '*/.git/index.lock' -o \( -type d \( "§{HX[@]}" \) ! -samefile "§root" \) \) -prune -o \( -newer "§CP/mark" -o -cnewer "§CP/mark" \) -print > "§CP/touched" 2>/dev/null
+                [ "§?" = 124 ] && unverified=1
+                while IFS= read -r p; do
+                  # A folder that changed only because a cache or build folder (or git's index) appeared in it is not a finding.
+                  if [ -d "§p" ] && [ ! -L "§p" ] && [ -n "§(find "§p" -mindepth 1 -maxdepth 1 \( "§{HX[@]}" -o -name index -o -name index.lock \) \( -newer "§CP/mark" -o -cnewer "§CP/mark" \) -print -quit 2>/dev/null)" ]; then continue; fi
+                  found=§((found+1))
+                  [ "§found" -le 20 ] && printf 'AURORA:TOUCHED %s\n' "§p"
+                done < "§CP/touched"
+              done < "§CP/watch"
+              rm -rf -- "§CP"
+              [ "§found" -gt 0 ] && echo "AURORA:VIOLATION §found"
+              [ "§unverified" = 1 ] && echo "AURORA:UNVERIFIED"
+              [ "§found" = 0 ] && [ "§unverified" = 0 ] && echo "AURORA:UNCHANGED"
+              exit 0
+            fi
             [ -f "§CP/before" ] || { echo "AURORA:MISSING"; exit 80; }
             : > "§CP/after"
             same=1; changed=""
-            while IFS="§(printf '\t')" read -r tag root hash; do
+            while IFS="§TAB" read -r tag root hash; do
               [ "§tag" = fp ] || continue
               now=§(fp "§root")
               printf 'fp\t%s\t%s\n' "§root" "§now" >> "§CP/after"
@@ -203,6 +277,7 @@ object CheckpointScripts {
         COMMON + """
         ls -1 "§CPROOT" 2>/dev/null | grep '^cp-' | sort -r | head -n $limit | while IFS= read -r id; do
           d="§CPROOT/§id"
+          [ -f "§d/meta" ] || continue
           t=§(awk -F'\t' '§1=="time"{print §2}' "§d/info" 2>/dev/null)
           c=§(awk -F'\t' '§1=="cmd"{print §2}' "§d/info" 2>/dev/null)
           roots=§(grep -c . "§d/meta" 2>/dev/null)
@@ -214,6 +289,23 @@ object CheckpointScripts {
     )
 
     fun readHead(path: String, maxBytes: Int = 100_000) = "head -c $maxBytes -- ${shq(path)} 2>/dev/null"
+
+    private const val HEAD_MARK = "@@AURORA-HEAD@@"
+
+    /** The first bytes of several files in ONE Termux call (each call costs a round trip). */
+    fun readHeads(paths: List<String>, maxBytes: Int = 100_000): String =
+        "i=0; for f in ${paths.joinToString(" ") { shq(it) }}; do printf '\\n$HEAD_MARK %s\\n' \"\$i\"; head -c $maxBytes -- \"\$f\" 2>/dev/null; i=\$((i+1)); done"
+
+    /** The text of each file asked for with [readHeads], in the same order (empty when unreadable). */
+    fun parseHeads(stdout: String, count: Int): List<String> {
+        val out = MutableList(count) { "" }
+        val parts = stdout.split("\n$HEAD_MARK ")
+        for (part in parts.drop(1)) {
+            val idx = part.substringBefore('\n').trim().toIntOrNull() ?: continue
+            if (idx in 0 until count) out[idx] = part.substringAfter('\n', "")
+        }
+        return out
+    }
 
     // ------------------------------------------------------------------ reading the replies
 
@@ -235,6 +327,14 @@ object CheckpointScripts {
         val snapshotRoots: Int? get() = lines.firstOrNull { it.startsWith("AURORA:OK ") && it.removePrefix("AURORA:OK ").first().isDigit() }
             ?.removePrefix("AURORA:OK ")?.substringBefore(' ')?.toIntOrNull()
         val partial: Boolean get() = lines.any { it == "AURORA:PARTIAL" }
+        /** The roots are being watched, not saved (see [Mode]). */
+        val watching: Boolean get() = lines.any { it.startsWith("AURORA:WATCH ") }
+        /** After a watched command: what changed (at most 20 of them), and how many in all. */
+        val touched: List<String> get() = starting("TOUCHED").map { it.removePrefix("AURORA:TOUCHED").trim() }.filter { it.isNotEmpty() }
+        val violation: Boolean get() = lines.any { it.startsWith("AURORA:VIOLATION") }
+        val touchedCount: Int get() = starting("VIOLATION").firstOrNull()?.removePrefix("AURORA:VIOLATION")?.trim()?.toIntOrNull() ?: touched.size
+        /** The check after a watched command ran out of time, so it cannot say that nothing changed. */
+        val unverified: Boolean get() = lines.any { it == "AURORA:UNVERIFIED" }
     }
 
     fun parse(stdout: String): Reply = Reply(stdout.lineSequence().map { it.trimEnd() }.filter { it.startsWith("AURORA:") }.toList())

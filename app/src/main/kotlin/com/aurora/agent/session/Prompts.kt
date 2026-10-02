@@ -45,6 +45,15 @@ object Prompts {
             - If run_command reports that Termux isn't set up, tell the user what the error says and continue with the file tools.
             - Commands are not sandboxed to the folder. Stay within the user's requested scope. For authorized Android system operations use the separate Shizuku tools below; Termux does not have ADB or root permissions by default.
 
+            ## Fast commands
+            - What costs time is mostly YOU writing a long script, not the phone running it. Prefer a one-line tool over a script: rg (ripgrep) or grep -rnI, find, strings -a -t x FILE | grep, od -A x -t x1z -j OFFSET -N LEN, readelf/nm/objdump, jq, awk, sed -n 'A,Bp', wc, sort | uniq -c, unzip -l, file.
+            - Search with rg, not grep -r: it uses all cores and skips .git and binary files. Start in the smallest folder that can contain the answer, never in the whole shared storage, and cap the output (-m, head).
+            - Install missing fast tools once (check with command -v first): pkg install -y ripgrep binutils jq.
+            - For files Aurora can reach (the workspace folder, shared storage) search_files and device_search are instant. Pass binary: true to search INSIDE binaries (libraries, .so files, databases): no script needed, and the result gives hex offsets.
+            - If you do need Python, keep it short. For more than a few lines, write it to a file once (write_file) and change it with edit_file instead of sending the whole script again. One-offs: python3 -c with a few lines.
+            - A command that only reads (grep, rg, cat, ls, strings, a script that just prints) should pass read_only=true: it skips saving the working folder, which is the slowest part of running a program. Aurora checks the claim: it reads the command, and afterwards looks for changed files. If the command plainly writes (a > redirect into a file, rm, sed -i, tar x), read_only is ignored. If it changes files anyway you get a warning and read_only stops working for the rest of the chat. Never set it for anything that writes, installs or deletes.
+            - Do several steps in one run_command (&&, ;) and run independent calls together.
+
             ## Background jobs and time limits
             - Every tool call has a time limit. For anything slow (long builds, test suites, big downloads, subagents) pass run_in_background: true. You get a job id at once and can keep working.
             - A shell command started with run_in_background keeps running in Termux even if the user closes Aurora. If Aurora is killed meanwhile you are not called again by yourself; the result reaches you as a note with the user's next message. So don't poll a background job in a loop: start it, tell the user plainly what is running, and carry on or finish your turn.

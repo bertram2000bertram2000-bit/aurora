@@ -1,20 +1,20 @@
 #!/usr/bin/env bash
 set -euo pipefail
-archive=${1:-$(ls -t "$HOME"/storage/downloads/aurora-v1.12.2*.zip 2>/dev/null | head -1)}
-test -n "$archive" && test -f "$archive" || { echo "Download aurora-v1.12.2.zip to Downloads first."; exit 1; }
+archive=${1:-$(ls -t "$HOME"/storage/downloads/aurora-v1.12.4*.zip 2>/dev/null | head -1)}
+test -n "$archive" && test -f "$archive" || { echo "Download aurora-v1.12.4.zip to Downloads first."; exit 1; }
 repo_dir="$HOME/aurora"
 test -d "$repo_dir/.git" || { echo "Your Git checkout must be at ~/aurora."; exit 1; }
 stage_dir=$(mktemp -d "$HOME/aurora-import.XXXXXX")
 trap 'rm -rf "$stage_dir"' EXIT
 unzip -q "$archive" -d "$stage_dir"
 test -f "$stage_dir/aurora/app/build.gradle.kts"
-backup_file="$HOME/storage/downloads/aurora-before-1.12.2-$(date +%Y%m%d-%H%M%S).tgz"
+backup_file="$HOME/storage/downloads/aurora-before-1.12.4-$(date +%Y%m%d-%H%M%S).tgz"
 tar --exclude=.git -czf "$backup_file" -C "$repo_dir" .
 find "$repo_dir" -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
 cp -a "$stage_dir/aurora/." "$repo_dir/"
 cd "$repo_dir"
 git add -A
-if ! git diff --cached --quiet; then git commit -qm "Aurora 1.12.2: background commands survive closing the app, lighter search, open-ended place search and place_details"; fi
+if ! git diff --cached --quiet; then git commit -qm "Aurora 1.12.4: read_only is now checked, faster commands, jobs and web search, Stop interrupts file searches, wrapper commands no longer hide rm"; fi
 git push -q
 commit_sha=$(git rev-parse HEAD)
 branch_name=$(git branch --show-current)

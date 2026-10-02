@@ -13,6 +13,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.supervisorScope
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
@@ -314,37 +316,60 @@ class LocationTools(
             }
         }
         if (!valid(center)) throw ToolError("Those coordinates aren't valid.")
-        // Names on the map are in the local language, so every phrase is also searched translated into it.
-        areaLanguage(center) // once, before the parallel translations (OpenStreetMap asks for one request at a time)
-        val local = coroutineScope { asked.map { q -> async { translateForArea(q, center) } }.map { it.await() } }
-        val queries = (asked + local.filterNotNull()).distinct()
-
         val key = googleKey()
         val found = ArrayList<Found>()
         val notes = ArrayList<String>()
-        val useGoogle = !key.isNullOrBlank() && queries.isNotEmpty()
-        coroutineScope {
-            val jobs = ArrayList<kotlinx.coroutines.Deferred<List<Found>>>()
-            if (useGoogle) queries.forEach { q -> jobs += async { googleFound(key!!, q, center, radius, limit, details) } }
-            // OpenStreetMap answers structured questions (tags, features inside places) that text search can't.
-            // Any word works: it is matched against names and against what a place IS (its tag values), in
-            // OpenStreetMap, and searched as free text. The tag table is only a shortcut for everyday words.
-            val shortcut = queries.mapNotNull { Geo.tagFor(it) }
-            val open = if (tags.isEmpty()) queries.flatMap { openSpecs(it) } else emptyList()
-            val osmTags = tags.ifEmpty { if (useGoogle && feature == null) emptyList() else (shortcut + open).distinct() }
-            if (osmTags.isNotEmpty()) jobs += async { overpassFound(osmTags, feature, featureRadius, center, radius, details, deadline) }
-            jobs.forEach { j ->
-                try {
-                    found += j.await()
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    notes += "One search failed: ${e.message?.take(120)}"
-                }
+        var failures = 0
+        var queries: List<String> = asked
+        val useGoogleNow = !key.isNullOrBlank() && asked.isNotEmpty()
+        // Only a failure of an essential search counts; extra searches (translated words, open-ended words) may fail quietly.
+        suspend fun collect(j: kotlinx.coroutines.Deferred<List<Found>>?, essential: Boolean, what: String) {
+            if (j == null) return
+            try {
+                found += j.await()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (essential) failures++
+                notes += "$what failed: ${e.message?.take(120)}"
             }
         }
-        // Free-text search for names, only when the tag search left room: Nominatim allows one request a second.
-        if (!useGoogle && tags.isEmpty() && found.size < limit) {
+        // supervisorScope: one failing search must not cancel the others (a plain scope rethrows the first failure).
+        supervisorScope {
+            // 1. The fast search starts at once: exact tags (amenity=cafe), which the map server answers from an index.
+            //    It does not wait for translation.
+            val exactNow = tags.ifEmpty { if (useGoogleNow && feature == null) emptyList() else asked.mapNotNull { Geo.tagFor(it) } }.distinct()
+            val exactJob = if (exactNow.isNotEmpty()) async { overpassFound(exactNow, feature, featureRadius, center, radius, details, deadline) } else null
+
+            // 2. Meanwhile each word is translated into the local language of the area (names on the map are in it).
+            val translating = async {
+                runCatching {
+                    areaLanguage(center) // once, before the parallel translations (Nominatim asks for one request at a time)
+                    coroutineScope { asked.map { q -> async { translateForArea(q, center) } }.map { it.await() } }.filterNotNull()
+                }.getOrDefault(emptyList())
+            }
+            val local = withTimeoutOrNull(3_500L) { translating.await() } ?: emptyList() // a nicety: never make the result wait for it
+            if (!translating.isCompleted) translating.cancel()
+            queries = (asked + local).distinct()
+
+            val googleJobs = if (useGoogleNow) queries.map { q -> async { googleFound(key!!, q, center, radius, limit, details) } } else emptyList()
+
+            // 3. The open-ended search: any word, matched in names and in what a place IS. Heavier, so it has
+            //    its own short limit and cannot spoil the fast search above.
+            val extraSpecs = if (tags.isNotEmpty() || (useGoogleNow && feature == null)) emptyList() else
+                (queries.mapNotNull { Geo.tagFor(it) } + queries.flatMap { openSpecs(it) }).distinct().filter { it !in exactNow }
+            val extraJob = if (extraSpecs.isNotEmpty()) {
+                async { overpassFound(extraSpecs, feature, featureRadius, center, radius, details, minOf(deadline, System.currentTimeMillis() + 20_000L)) }
+            } else null
+
+            collect(exactJob, essential = true, what = "The map search")
+            googleJobs.forEach { collect(it, essential = true, what = "A Google search") }
+            collect(extraJob, essential = exactJob == null && googleJobs.isEmpty(), what = "The wider word search")
+        }
+        val useGoogle = useGoogleNow
+        // Free-text name search (Nominatim, one request a second at most) only when the map search found nothing:
+        // the open-ended search above already matches names, so this is the fallback for a map server that is down.
+        if (!useGoogle && tags.isEmpty() && found.isEmpty()) {
             for (q in queries.take(4)) {
                 if (found.size >= limit || deadline - System.currentTimeMillis() < 8_000) break
                 try {
@@ -352,9 +377,16 @@ class LocationTools(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
+                    failures++
                     notes += "One name search failed: ${e.message?.take(120)}"
                 }
             }
+        }
+        if (found.isEmpty() && failures > 0) {
+            throw ToolError(
+                "The map servers didn't answer in time (${notes.lastOrNull().orEmpty().take(140)}). This is usually temporary: try again in a minute, " +
+                    "or search the web (web_search) for the place.",
+            )
         }
         if (feature != null && found.isNotEmpty() && found.none { it.features.isNotEmpty() } && !key.isNullOrBlank()) {
             notes += "Google results can't be checked for \"$feature\"; only OpenStreetMap ones are filtered."
@@ -583,14 +615,15 @@ class LocationTools(
         val feat = feature?.let { parseSpec(it) }
         val around = "(around:$radius,${c.lat},${c.lng})"
         val q = buildString {
-            append("[out:json][timeout:30];(")
-            mains.forEach { m -> append(overpassSelector(m, around)).append(';') }
-            append(")->.main;.main out center bb tags 400;")
+            append("[out:json][timeout:25];")
+            append(overpassUnion(mains, around, "main"))
+            append(".main out center bb tags 400;")
             if (feat != null) {
                 append(overpassSelector(feat, "(around:${radius + 300},${c.lat},${c.lng})")).append("->.f;.f out center tags 500;")
             }
         }
-        val els = runOverpass(q, deadline).optJSONArray("elements") ?: JSONArray()
+        // 12 s per server: the tag-indexed searches answer in a few seconds; a server that needs longer is overloaded, try the next.
+        val els = runOverpass(q, deadline, perTryMs = 12_000L).optJSONArray("elements") ?: JSONArray()
 
         class El(val id: String, val lat: Double, val lng: Double, val tags: JSONObject, val bounds: DoubleArray?)
         val all = LinkedHashMap<String, El>()
@@ -684,6 +717,16 @@ class LocationTools(
         return if (heavy) "nwr$around${overpassFilter(c)}" else "nwr${overpassFilter(c)}$around"
     }
 
+    /**
+     * Many searches in one query. The area is read ONCE into a set, and every search filters that set;
+     * writing each search with its own "around" would make Overpass scan the area again for each of them.
+     */
+    private fun overpassUnion(specs: List<List<Triple<String, String, String>>>, around: String, into: String): String = buildString {
+        append("nwr").append(around).append("->.a;(")
+        specs.forEach { append("nwr.a").append(overpassFilter(it)).append(';') }
+        append(")->.").append(into).append(';')
+    }
+
     private fun matches(c: List<Triple<String, String, String>>, t: JSONObject): Boolean = c.all { (k, op, v) ->
         if (k.startsWith("*") && op == "~") {
             val keyRe = runCatching { Regex("^(${k.drop(1)})$") }.getOrNull()
@@ -757,13 +800,13 @@ class LocationTools(
      * Asks Overpass, and its mirror if the first one is slow or down, within [deadline]. Each try is
      * cut off at the socket, so one stuck server can't hold the whole search.
      */
-    private suspend fun runOverpass(q: String, deadline: Long = System.currentTimeMillis() + 45_000L): JSONObject {
+    private suspend fun runOverpass(q: String, deadline: Long = System.currentTimeMillis() + 45_000L, perTryMs: Long = 20_000L): JSONObject {
         var last: Exception? = null
         for (endpoint in OVERPASS) {
             val left = deadline - System.currentTimeMillis()
             if (left < 4_000) break
             try {
-                return http.get("$endpoint?data=" + enc(q), emptyMap(), readMs = minOf(left, 30_000L).toInt())
+                return http.get("$endpoint?data=" + enc(q), emptyMap(), readMs = minOf(left, perTryMs).toInt())
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -847,9 +890,9 @@ class LocationTools(
             el?.bounds?.let { b -> radius = maxOf(radius, (Geo.distanceM(GeoPoint(b[0], b[1]), GeoPoint(b[2], b[3])) / 2 + 30).toInt()).coerceAtMost(1000) }
             val specs = words.associateWith { w -> openSpecs(w).ifEmpty { listOf("name~${osmWord(w).ifEmpty { "x" }}") }.map { parseSpec(it) } }
             val q = buildString {
-                append("[out:json][timeout:30];(")
-                specs.values.flatten().forEach { append(overpassSelector(it, "(around:$radius,${center.lat},${center.lng})")).append(';') }
-                append(");out center tags 500;")
+                append("[out:json][timeout:25];")
+                append(overpassUnion(specs.values.flatten(), "(around:$radius,${center.lat},${center.lng})", "main"))
+                append(".main out center tags 500;")
             }
             val around = runCatching { elementsOf(runOverpass(q)) }.getOrElse { e ->
                 if (e is CancellationException) throw e
@@ -1144,7 +1187,7 @@ class LocationTools(
         /** Everything one find_places call may spend on the network, in total. */
         private const val SEARCH_BUDGET_MS = 60_000L
 
-        private val OVERPASS = listOf("https://overpass-api.de/api/interpreter", "https://overpass.kumi.systems/api/interpreter")
+        private val OVERPASS = listOf("https://overpass-api.de/api/interpreter", "https://overpass.kumi.systems/api/interpreter", "https://overpass.private.coffee/api/interpreter")
 
         /** A readable label for an unnamed OSM place, from its tag: "amenity=toilets" → "Toilets". */
         private fun labelOf(tag: String): String =

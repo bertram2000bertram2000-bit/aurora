@@ -123,6 +123,24 @@ fun main() {
     ok("result is waiting after the 'restart'", status("j11") == Status.DONE && sh(TermuxJobs.read("j11")).out.trim() == "survived")
     sh(TermuxJobs.cleanup("j11"))
 
+    // Waiting on a job must not start helper programs (cat, grep, a sub-shell) every second: with a PATH that
+    // holds nothing but sleep, the answers must still be right, so the polling uses only bash built-ins.
+    val bin = File(home, "only-sleep").apply { mkdirs() }
+    java.nio.file.Files.createSymbolicLink(File(bin, "sleep").toPath(), File("/bin/sleep").toPath())
+    fun bare(script: String) = sh("PATH='${bin.path}'; $script", 120)
+    ok("poll test job starts", start("j12", "sleep 30") == Status.STARTED)
+    ok("a running job reads as running with no cat or grep", TermuxJobs.parseStatus(bare(TermuxJobs.check("j12", 2)).out) == Status.RUNNING)
+    ok("stop works with no cat or grep", TermuxJobs.parseStatus(bare(TermuxJobs.stop("j12")).out) == Status.STOPPED)
+    ok("a stopped job reads as done with no cat or grep", TermuxJobs.parseStatus(bare(TermuxJobs.check("j12", 5)).out) == Status.DONE)
+    sh(TermuxJobs.cleanup("j12"))
+
+    // A process that has died but was never collected by its parent is a zombie: it must not count as running.
+    sh("mkdir -p \"\$HOME/.aurora/jobs/zomb\"; (sleep 0.2 & echo \$! > \"\$HOME/.aurora/jobs/zomb/pid\"; exec sleep 6) </dev/null >/dev/null 2>&1 &")
+    Thread.sleep(700)
+    ok("a zombie runner is not 'running'", status("zomb") == Status.GONE, status("zomb").toString())
+    ok("a zombie is told apart from a live process by the same script", TermuxJobs.parseStatus(bare(TermuxJobs.check("zomb", 0)).out) == Status.GONE)
+    sh(TermuxJobs.cleanup("zomb"))
+
     // status parsing
     ok("parse running", TermuxJobs.parseStatus("noise\nAURORA_JOB running\n") == Status.RUNNING)
     ok("parse nothing", TermuxJobs.parseStatus("hello") == null)
