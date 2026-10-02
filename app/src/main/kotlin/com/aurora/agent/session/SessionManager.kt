@@ -339,7 +339,7 @@ class SessionManager(
                 chatId = s.id,
                 running = st.running,
                 awaitingApproval = s.awaitingApproval,
-                backgroundJobs = s.jobs.all().count { !it.work.isCompleted },
+                backgroundJobs = s.jobs.all().count { it.running },
                 isSubagent = st.parentChatId != null,
                 parentChatId = st.parentChatId,
                 status = synchronized(statusText) { statusText[s.id] },

@@ -19,7 +19,6 @@ import com.aurora.agent.service.TermuxRunner
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -707,10 +706,10 @@ class WorkspaceTools(
         val id = a.need("job_id")
         val job = jobs.get(id) ?: throw ToolError("No job \"$id\". Use list_jobs to see this chat's jobs.")
         val wait = a.optInt("wait_seconds", 0).coerceIn(0, 60)
-        if (!job.work.isCompleted && wait > 0) withTimeoutOrNull(wait * 1000L) { job.work.join() }
+        if (job.running && wait > 0) job.waitEnd(wait * 1000L)
         val elapsed = (System.currentTimeMillis() - job.startedAt) / 1000
         if (job.stopped) return ToolResult(output = "Job $id was stopped after ${elapsed}s.", summary = "Job $id stopped")
-        if (!job.work.isCompleted) {
+        if (job.running) {
             return ToolResult(output = "Job $id (${job.toolName}) is still running after ${elapsed}s.", summary = "Job $id running")
         }
         val r = job.result ?: runCatching { job.work.await() }.getOrNull()
@@ -721,9 +720,9 @@ class WorkspaceTools(
     private fun stopJob(a: JSONObject): ToolResult {
         val id = a.need("job_id")
         val job = jobs.get(id) ?: throw ToolError("No job \"$id\".")
-        if (job.work.isCompleted) return ToolResult(output = "Job $id had already finished.", summary = "Job $id already done")
-        job.stopped = true
-        job.work.cancel()
+        if (job.stopped) return ToolResult(output = "Job $id was already stopped.", summary = "Job $id already stopped")
+        if (!job.running) return ToolResult(output = "Job $id had already finished.", summary = "Job $id already done")
+        job.stop()
         return ToolResult(output = "Stopped job $id.", summary = "Stopped job $id")
     }
 

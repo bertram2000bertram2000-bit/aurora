@@ -158,22 +158,22 @@ private class NonClosingStream(target: OutputStream) : FilterOutputStream(target
 // ------------------------------------------------------------------ HTTP
 
 object Http {
-    private fun connect(url: String, method: String, headers: Map<String, String>): HttpURLConnection {
+    private fun connect(url: String, method: String, headers: Map<String, String>, readMs: Int = 300_000): HttpURLConnection {
         val conn = URL(url).openConnection() as HttpURLConnection
         conn.requestMethod = method
-        conn.connectTimeout = 30_000
-        conn.readTimeout = 300_000
+        conn.connectTimeout = minOf(30_000, readMs)
+        conn.readTimeout = readMs
         conn.setRequestProperty("User-Agent", USER_AGENT)
         headers.forEach { (k, v) -> conn.setRequestProperty(k, v) }
         return conn
     }
 
     /** GET with up to 3 automatic retries for rate limits, server errors and dropped connections. */
-    suspend fun getJson(url: String, headers: Map<String, String>, retries: Int = 3): JSONObject {
+    suspend fun getJson(url: String, headers: Map<String, String>, retries: Int = 3, readMs: Int = 300_000): JSONObject {
         var attempt = 0
         while (true) {
             try {
-                return getJsonOnce(url, headers)
+                return getJsonOnce(url, headers, readMs)
             } catch (e: ApiException) {
                 if (!e.retryable || attempt >= retries) throw e
                 kotlinx.coroutines.delay(retryDelayMs(attempt, e.retryAfterSec))
@@ -204,8 +204,8 @@ object Http {
         return (ms * delayScale).toLong()
     }
 
-    private suspend fun getJsonOnce(url: String, headers: Map<String, String>): JSONObject = withContext(Dispatchers.IO) {
-        val conn = connect(url, "GET", headers + ("Accept" to "application/json"))
+    private suspend fun getJsonOnce(url: String, headers: Map<String, String>, readMs: Int = 300_000): JSONObject = withContext(Dispatchers.IO) {
+        val conn = connect(url, "GET", headers + ("Accept" to "application/json"), readMs)
         try {
             val code = conn.responseCode
             if (code !in 200..299) throw ApiException(code, errorMessage(code, conn), retryAfter(conn))
@@ -223,12 +223,12 @@ object Http {
     }
 
     /** POSTs a JSON body and reads a JSON reply, with the same retries as [getJson]. */
-    suspend fun postJson(url: String, headers: Map<String, String>, body: JSONObject, retries: Int = 2): JSONObject {
+    suspend fun postJson(url: String, headers: Map<String, String>, body: JSONObject, retries: Int = 2, readMs: Int = 300_000): JSONObject {
         var attempt = 0
         while (true) {
             try {
                 return withContext(Dispatchers.IO) {
-                    val conn = connect(url, "POST", headers + ("Accept" to "application/json") + ("Content-Type" to "application/json"))
+                    val conn = connect(url, "POST", headers + ("Accept" to "application/json") + ("Content-Type" to "application/json"), readMs)
                     try {
                         conn.doOutput = true
                         conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }

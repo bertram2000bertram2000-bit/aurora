@@ -1,6 +1,6 @@
-# Aurora 1.12.1
+# Aurora 1.12.2
 
-Three things: background commands died when you closed Aurora, the phone ran hot and short of memory, and place search used a fixed word list and had no way to look at reviews or facilities. This supersedes the earlier 1.12.0 file. Everything from 1.11.0 to 1.11.3 is included (terminal safety net, Auto-edit, usage fixes, wrapped card text).
+Five things: background commands died when you closed Aurora, the phone ran hot and short of memory, and place search used a fixed word list and had no way to look at reviews or facilities. Then two bugs found in use: place search could run for 90 s and time out, and a stopped background job kept showing as running. This supersedes the earlier 1.12.0 and 1.12.1 files. Everything from 1.11.0 to 1.11.3 is included (terminal safety net, Auto-edit, usage fixes, wrapped card text).
 
 ## 1. Background commands keep running when you close Aurora
 
@@ -45,6 +45,18 @@ Looks closer at one place. The AI chooses what it wants:
 
 It does not use your position, so it runs without asking, like `look_at_place`.
 
+## 5. Fix: place search timed out after 90 s
+
+`find_places` for "public toilet, park, parking lot, forest" ran into the 90 s limit and returned nothing. Causes, all fixed:
+- **A slow map query.** Searching for a word in place *names* made the map server test every name in the world before narrowing to your area (tens of seconds). The area is now listed first, so only places near you are tested.
+- **Duplicate requests.** Every word was searched again at the map server a second time, and all of them at once, so the server throttled Aurora and the retries piled up. Each word is now searched once, in one combined query.
+- **No time limit on a single request.** One stuck server could hold the whole search (the limit was 5 minutes per request). Every map, translation and name request now gives up after 6 to 30 s, a second mirror server is tried, and the whole search has a 60 s budget. Whatever was found is returned instead of an error.
+- **Name search (Nominatim) only when needed**, one request at a time as its rules require, and only if the tag search left room.
+
+## 6. Fix: a stopped background job still showed as running
+
+Stopping a job (its card, the Stop button, or the AI's stop_job) asked it to end, but the card only changed once the job had finished cleaning up. For a background command that waits on Termux this could take a minute, or never if Termux was slow. Now the card shows **Stopped** at once, the chat stops counting it as running, and the cleanup in Termux finishes in the background.
+
 ## Limits
 
 - **Translation:** the free MyMemory service allows roughly 5,000 characters a day without an account. Searches are short, so that is a lot, but if it is used up Aurora falls back to the original words (and the small German list).
@@ -58,5 +70,5 @@ It does not use your position, so it runs without asking, like `look_at_place`.
 ## Build from Termux with GitHub Actions
 
 ```bash
-( Z=$(ls -t ~/storage/downloads/aurora-v1.12.1*.zip | head -1) && T=$(mktemp -d ~/aurora-build.XXXXXX) && trap 'rm -rf "$T"' EXIT && unzip -q "$Z" 'aurora/build-in-termux.sh' -d "$T" && bash "$T/aurora/build-in-termux.sh" "$Z" )
+( Z=$(ls -t ~/storage/downloads/aurora-v1.12.2*.zip | head -1) && T=$(mktemp -d ~/aurora-build.XXXXXX) && trap 'rm -rf "$T"' EXIT && unzip -q "$Z" 'aurora/build-in-termux.sh' -d "$T" && bash "$T/aurora/build-in-termux.sh" "$Z" )
 ```

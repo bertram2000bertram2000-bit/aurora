@@ -12,6 +12,9 @@ import com.aurora.agent.provider.Http
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
@@ -29,13 +32,18 @@ fun interface LocationSource {
 
 /** The web calls the location tools make; tests replace it. */
 interface GeoHttp {
-    suspend fun get(url: String, headers: Map<String, String> = emptyMap()): JSONObject
-    suspend fun post(url: String, headers: Map<String, String>, body: JSONObject): JSONObject
+    /** [readMs]: how long to wait for the answer before giving up; 0 means the normal 15 s. */
+    suspend fun get(url: String, headers: Map<String, String> = emptyMap(), readMs: Int = 0): JSONObject
+    suspend fun post(url: String, headers: Map<String, String>, body: JSONObject, readMs: Int = 0): JSONObject
 }
 
+/** Map and place services answer in a second or two; a request that takes longer is dropped, not waited for. */
 object DefaultGeoHttp : GeoHttp {
-    override suspend fun get(url: String, headers: Map<String, String>) = Http.getJson(url, headers, retries = 1)
-    override suspend fun post(url: String, headers: Map<String, String>, body: JSONObject) = Http.postJson(url, headers, body, retries = 1)
+    override suspend fun get(url: String, headers: Map<String, String>, readMs: Int) =
+        Http.getJson(url, headers, retries = if (readMs > 0) 0 else 1, readMs = if (readMs > 0) readMs else 15_000)
+
+    override suspend fun post(url: String, headers: Map<String, String>, body: JSONObject, readMs: Int) =
+        Http.postJson(url, headers, body, retries = 1, readMs = if (readMs > 0) readMs else 20_000)
 }
 
 /**
@@ -284,6 +292,8 @@ class LocationTools(
         val feature = a.optString("with_feature").trim().ifBlank { null }
         val keywords = strings(a.optJSONArray("keywords")).map { it.lowercase(Locale.ROOT) }
         if (asked.isEmpty() && tags.isEmpty()) throw ToolError("Give a query, queries or osm_tags.")
+        val t0 = if (a.has("_t0")) a.optLong("_t0") else System.currentTimeMillis()
+        val deadline = t0 + SEARCH_BUDGET_MS
         val radius = a.optInt("radius_m", 1500).coerceIn(100, 20_000)
         val limit = a.optInt("limit", 8).coerceIn(1, 25)
         val details = a.optBoolean("details", false)
@@ -312,9 +322,9 @@ class LocationTools(
         val key = googleKey()
         val found = ArrayList<Found>()
         val notes = ArrayList<String>()
+        val useGoogle = !key.isNullOrBlank() && queries.isNotEmpty()
         coroutineScope {
             val jobs = ArrayList<kotlinx.coroutines.Deferred<List<Found>>>()
-            val useGoogle = !key.isNullOrBlank() && queries.isNotEmpty()
             if (useGoogle) queries.forEach { q -> jobs += async { googleFound(key!!, q, center, radius, limit, details) } }
             // OpenStreetMap answers structured questions (tags, features inside places) that text search can't.
             // Any word works: it is matched against names and against what a place IS (its tag values), in
@@ -322,10 +332,7 @@ class LocationTools(
             val shortcut = queries.mapNotNull { Geo.tagFor(it) }
             val open = if (tags.isEmpty()) queries.flatMap { openSpecs(it) } else emptyList()
             val osmTags = tags.ifEmpty { if (useGoogle && feature == null) emptyList() else (shortcut + open).distinct() }
-            if (osmTags.isNotEmpty()) jobs += async { overpassFound(osmTags, feature, featureRadius, center, radius, details) }
-            if (!useGoogle && tags.isEmpty()) {
-                queries.forEach { q -> jobs += async { nominatimFound(q, center, radius, limit) } }
-            }
+            if (osmTags.isNotEmpty()) jobs += async { overpassFound(osmTags, feature, featureRadius, center, radius, details, deadline) }
             jobs.forEach { j ->
                 try {
                     found += j.await()
@@ -333,6 +340,19 @@ class LocationTools(
                     throw e
                 } catch (e: Exception) {
                     notes += "One search failed: ${e.message?.take(120)}"
+                }
+            }
+        }
+        // Free-text search for names, only when the tag search left room: Nominatim allows one request a second.
+        if (!useGoogle && tags.isEmpty() && found.size < limit) {
+            for (q in queries.take(4)) {
+                if (found.size >= limit || deadline - System.currentTimeMillis() < 8_000) break
+                try {
+                    found += nominatimFound(q, center, radius, limit)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    notes += "One name search failed: ${e.message?.take(120)}"
                 }
             }
         }
@@ -352,10 +372,10 @@ class LocationTools(
             notes += "None of the results mention " + keywords.joinToString(" / ") + "; look_at_place can check candidates visually."
         }
         list = list.take(limit)
-        if (list.isEmpty() && radius < 20_000 && !a.optBoolean("_widened")) {
+        if (list.isEmpty() && radius < 20_000 && !a.optBoolean("_widened") && deadline - System.currentTimeMillis() > 20_000) {
             // Nothing close by: look further out once, instead of handing the model an empty answer.
             val wider = (radius * 4).coerceAtMost(20_000)
-            val again = places(JSONObject(a.toString()).put("radius_m", wider).put("_widened", true))
+            val again = places(JSONObject(a.toString()).put("radius_m", wider).put("_widened", true).put("_t0", t0))
             return again.copy(output = "Nothing within ${Geo.formatDistance(radius.toDouble())}, so the search was widened to ${Geo.formatDistance(wider.toDouble())}.\n" + again.output)
         }
 
@@ -505,7 +525,7 @@ class LocationTools(
     }
 
     private suspend fun nominatimFound(q: String, center: GeoPoint, radius: Int, limit: Int): List<Found> =
-        osmPlaces(q, "", center, radius, limit).map { p ->
+        nominatimSearch(q, center, radius, limit).map { p ->
             Found(p, (p.name + " " + p.detail.orEmpty()).lowercase(Locale.ROOT), key = "n:" + p.point.pair())
         }
 
@@ -558,31 +578,19 @@ class LocationTools(
      * One Overpass query for every filter, plus (with [feature]) the features to look for, matched
      * to the places whose area contains them or lies within [featureRadius] meters.
      */
-    private suspend fun overpassFound(specs: List<String>, feature: String?, featureRadius: Int, c: GeoPoint, radius: Int, details: Boolean): List<Found> {
+    private suspend fun overpassFound(specs: List<String>, feature: String?, featureRadius: Int, c: GeoPoint, radius: Int, details: Boolean, deadline: Long): List<Found> {
         val mains = specs.map { parseSpec(it) }
         val feat = feature?.let { parseSpec(it) }
         val around = "(around:$radius,${c.lat},${c.lng})"
         val q = buildString {
             append("[out:json][timeout:30];(")
-            mains.forEach { m -> append("nwr").append(overpassFilter(m)).append(around).append(';') }
+            mains.forEach { m -> append(overpassSelector(m, around)).append(';') }
             append(")->.main;.main out center bb tags 400;")
             if (feat != null) {
-                append("nwr").append(overpassFilter(feat)).append("(around:${radius + 300},${c.lat},${c.lng})->.f;.f out center tags 500;")
+                append(overpassSelector(feat, "(around:${radius + 300},${c.lat},${c.lng})")).append("->.f;.f out center tags 500;")
             }
         }
-        var json: JSONObject? = null
-        var last: Exception? = null
-        for (endpoint in OVERPASS) {
-            try {
-                json = http.get("$endpoint?data=" + enc(q))
-                break
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                last = e
-            }
-        }
-        val els = (json ?: throw (last ?: ToolError("The OpenStreetMap search failed."))).optJSONArray("elements") ?: JSONArray()
+        val els = runOverpass(q, deadline).optJSONArray("elements") ?: JSONArray()
 
         class El(val id: String, val lat: Double, val lng: Double, val tags: JSONObject, val bounds: DoubleArray?)
         val all = LinkedHashMap<String, El>()
@@ -666,6 +674,16 @@ class LocationTools(
         }
     }
 
+    /**
+     * One Overpass selector. A search with a regex (a name, a word inside a value) lists the area FIRST:
+     * Overpass then tests only the elements near the user. With the tag first it tests every name on the
+     * planet, which takes tens of seconds. Exact tags (amenity=toilets) are fast the other way round.
+     */
+    private fun overpassSelector(c: List<Triple<String, String, String>>, around: String): String {
+        val heavy = c.any { (k, op, _) -> op == "~" || op == "!~" || k.startsWith("*") }
+        return if (heavy) "nwr$around${overpassFilter(c)}" else "nwr${overpassFilter(c)}$around"
+    }
+
     private fun matches(c: List<Triple<String, String, String>>, t: JSONObject): Boolean = c.all { (k, op, v) ->
         if (k.startsWith("*") && op == "~") {
             val keyRe = runCatching { Regex("^(${k.drop(1)})$") }.getOrNull()
@@ -706,7 +724,7 @@ class LocationTools(
         val k = String.format(Locale.US, "%.1f,%.1f", c.lat, c.lng)
         areaLanguages[k]?.let { return it.ifEmpty { null } }
         val cc = runCatching {
-            http.get("https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=3&addressdetails=1&lat=${c.lat}&lon=${c.lng}", langHeader())
+            http.get("https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=3&addressdetails=1&lat=${c.lat}&lon=${c.lng}", langHeader(), readMs = 6_000)
                 .optJSONObject("address")?.optString("country_code").orEmpty().lowercase(Locale.ROOT)
         }.getOrDefault("")
         val lang = COUNTRY_LANG[cc]
@@ -725,7 +743,7 @@ class LocationTools(
         val cacheKey = "$lang|${query.lowercase(Locale.ROOT)}"
         translations[cacheKey]?.let { return it.ifEmpty { null } }
         val online = runCatching {
-            val o = http.get("https://api.mymemory.translated.net/get?langpair=en%7C$lang&q=" + enc(query), langHeader())
+            val o = http.get("https://api.mymemory.translated.net/get?langpair=en%7C$lang&q=" + enc(query), langHeader(), readMs = 6_000)
             val text = o.optJSONObject("responseData")?.optString("translatedText").orEmpty().trim()
             if (o.optInt("responseStatus", 200) != 200 || text.isEmpty() || text.contains("MYMEMORY", ignoreCase = true)) null else text
         }.getOrNull()
@@ -735,18 +753,24 @@ class LocationTools(
         return result
     }
 
-    private suspend fun runOverpass(q: String): JSONObject {
+    /**
+     * Asks Overpass, and its mirror if the first one is slow or down, within [deadline]. Each try is
+     * cut off at the socket, so one stuck server can't hold the whole search.
+     */
+    private suspend fun runOverpass(q: String, deadline: Long = System.currentTimeMillis() + 45_000L): JSONObject {
         var last: Exception? = null
         for (endpoint in OVERPASS) {
+            val left = deadline - System.currentTimeMillis()
+            if (left < 4_000) break
             try {
-                return http.get("$endpoint?data=" + enc(q))
+                return http.get("$endpoint?data=" + enc(q), emptyMap(), readMs = minOf(left, 30_000L).toInt())
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 last = e
             }
         }
-        throw last ?: ToolError("The OpenStreetMap search failed.")
+        throw last ?: ToolError("The OpenStreetMap server didn't answer in time.")
     }
 
     // ---------------------------------------------------------------- place_details
@@ -824,7 +848,7 @@ class LocationTools(
             val specs = words.associateWith { w -> openSpecs(w).ifEmpty { listOf("name~${osmWord(w).ifEmpty { "x" }}") }.map { parseSpec(it) } }
             val q = buildString {
                 append("[out:json][timeout:30];(")
-                specs.values.flatten().forEach { append("nwr").append(overpassFilter(it)).append("(around:$radius,${center.lat},${center.lng});") }
+                specs.values.flatten().forEach { append(overpassSelector(it, "(around:$radius,${center.lat},${center.lng})")).append(';') }
                 append(");out center tags 500;")
             }
             val around = runCatching { elementsOf(runOverpass(q)) }.getOrElse { e ->
@@ -966,13 +990,31 @@ class LocationTools(
             val list = overpass(tag, center, radius)
             if (list.isNotEmpty()) return list
         }
-        // A name or anything else: Nominatim, limited to the area around the center.
+        return nominatimSearch(query, center, radius, limit)
+    }
+
+    private val nominatimLock = Mutex()
+    @Volatile private var lastNominatimAt = 0L
+
+    /** Nominatim's rules: one request at a time, at most one a second. */
+    private suspend fun <T> politeNominatim(block: suspend () -> T): T = nominatimLock.withLock {
+        val wait = lastNominatimAt + 1_100L - System.currentTimeMillis()
+        if (wait > 0) delay(wait)
+        try {
+            block()
+        } finally {
+            lastNominatimAt = System.currentTimeMillis()
+        }
+    }
+
+    /** A name or anything else: Nominatim, limited to the area around the center. */
+    private suspend fun nominatimSearch(query: String, center: GeoPoint, radius: Int, limit: Int): List<MapPlace> {
         val dLat = radius / 111_320.0
         val dLng = radius / (111_320.0 * cos(Math.toRadians(center.lat)).coerceAtLeast(0.01))
         val box = String.format(Locale.US, "%.6f,%.6f,%.6f,%.6f", center.lng - dLng, center.lat + dLat, center.lng + dLng, center.lat - dLat)
         val url = "https://nominatim.openstreetmap.org/search?format=jsonv2&limit=${(limit * 2).coerceAtMost(40)}&extratags=1&bounded=1" +
             "&viewbox=$box&q=" + enc(query)
-        val arr = http.get(url, langHeader()).optJSONArray("data") ?: JSONArray()
+        val arr = politeNominatim { http.get(url, langHeader(), readMs = 10_000) }.optJSONArray("data") ?: JSONArray()
         return (0 until arr.length()).mapNotNull { i ->
             val o = arr.optJSONObject(i) ?: return@mapNotNull null
             val lat = o.optString("lat").toDoubleOrNull() ?: return@mapNotNull null
@@ -992,17 +1034,7 @@ class LocationTools(
             if (kv.size == 2) "[\"${kv[0].trim()}\"=\"${kv[1].trim()}\"]" else "[\"${kv[0].trim()}\"]"
         }
         val q = "[out:json][timeout:25];nwr$filter(around:$radius,${c.lat},${c.lng});out center tags 80;"
-        var last: Exception? = null
-        for (endpoint in OVERPASS) {
-            try {
-                return parseOverpass(http.get("$endpoint?data=" + enc(q)), tag)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                last = e
-            }
-        }
-        throw last ?: ToolError("The OpenStreetMap search failed.")
+        return parseOverpass(runOverpass(q), tag)
     }
 
     // ---------------------------------------------------------------- Google
@@ -1108,6 +1140,9 @@ class LocationTools(
             "ru" to "ru", "ua" to "uk", "jp" to "ja", "kr" to "ko", "cn" to "zh", "mx" to "es", "ar" to "es", "gb" to "en",
             "us" to "en", "ie" to "en", "au" to "en", "ca" to "en", "nz" to "en",
         )
+
+        /** Everything one find_places call may spend on the network, in total. */
+        private const val SEARCH_BUDGET_MS = 60_000L
 
         private val OVERPASS = listOf("https://overpass-api.de/api/interpreter", "https://overpass.kumi.systems/api/interpreter")
 

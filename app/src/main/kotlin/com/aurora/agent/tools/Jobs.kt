@@ -1,7 +1,10 @@
 package com.aurora.agent.tools
 
 import com.aurora.agent.model.ToolResult
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.ConcurrentHashMap
 
 /** What the user or the clock did to a running tool call. */
@@ -18,6 +21,27 @@ class BgJob(
 ) {
     @Volatile var result: ToolResult? = null
     @Volatile var stopped: Boolean = false
+
+    /** Completed the moment the job is stopped, so whoever watches it need not wait for its cleanup. */
+    val stopSignal = CompletableDeferred<Unit>()
+
+    /** True while the job is neither finished nor stopped. */
+    val running: Boolean get() = !stopped && !work.isCompleted
+
+    /**
+     * Stops the job. It shows as stopped at once; the work itself may still need a few seconds to end
+     * what it started (a detached Termux command gets its stop signal and is cleaned up meanwhile).
+     */
+    fun stop() {
+        stopped = true
+        stopSignal.complete(Unit)
+        work.cancel()
+    }
+
+    /** Waits up to [ms] for the job to finish or be stopped. */
+    suspend fun waitEnd(ms: Long) {
+        withTimeoutOrNull(ms) { select<Unit> { work.onJoin { }; stopSignal.onAwait { } } }
+    }
 
     val state: String
         get() = when {
@@ -42,10 +66,7 @@ class JobRegistry {
 
     fun stopAll() {
         jobs.values.forEach { j ->
-            if (j.result == null) {
-                j.stopped = true
-                j.work.cancel()
-            }
+            if (j.running) j.stop()
         }
     }
 }

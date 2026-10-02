@@ -273,9 +273,8 @@ class ChatSession internal constructor(
     /** Stops a background job from its card. */
     fun stopJob(jobId: String) {
         val job = jobs.get(jobId) ?: return
-        if (job.work.isCompleted) return
-        job.stopped = true
-        job.work.cancel()
+        if (!job.running) return
+        job.stop()
         addNote("[Note from Aurora: the user stopped background job $jobId (${job.toolName}: ${job.summary}).]")
     }
 
@@ -1049,7 +1048,11 @@ class ChatSession internal constructor(
         val started = job.startedAt
         workScope.launch {
             val result: ToolResult? = try {
-                job.work.await()
+                // A stop shows on the card at once; the work may still be cleaning up for a few seconds.
+                select<ToolResult?> {
+                    job.work.onAwait { it }
+                    job.stopSignal.onAwait { null }
+                }
             } catch (e: CancellationException) {
                 null
             } catch (e: Exception) {
@@ -1066,7 +1069,13 @@ class ChatSession internal constructor(
                     durationMs = if (started > 0) now() - started else null,
                 )
             }
-            if (durable) mgr.scope.launch(Dispatchers.IO) { runCatching { mgr.durableJobs.remove(id, callId) } }
+            if (durable) {
+                mgr.scope.launch(Dispatchers.IO) {
+                    // After a stop, the Termux command is still being ended; forget the job once that is done.
+                    if (!job.work.isCompleted) withTimeoutOrNull(120_000L) { job.work.join() }
+                    runCatching { mgr.durableJobs.remove(id, callId) }
+                }
+            }
             if (ws != null) logAudit(ws, callName, callArgs, "JOB_" + state.uppercase(), result?.summary ?: "Stopped")
             if (!job.stopped && result != null) {
                 addNote(
@@ -1120,7 +1129,7 @@ class ChatSession internal constructor(
     }
 
     /** True while any background job of this chat is still running. */
-    val hasRunningJobs: Boolean get() = jobs.all().any { !it.work.isCompleted }
+    val hasRunningJobs: Boolean get() = jobs.all().any { it.running }
 
     /** Suspends until the chat is idle with no running jobs (used to collect a subagent's report). */
     internal suspend fun awaitSettled() {

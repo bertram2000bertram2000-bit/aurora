@@ -4,8 +4,8 @@ An Android AI agent: chat with any model through your own API keys, and let it w
 
 ## Features
 
-**Open-ended place search, free place details; background commands survive closing the app; lighter on the phone (1.12.1)**
-- Commands the AI starts in the background run detached in Termux and are picked up again when Aurora reopens (without calling the model by itself). Search loads fewer engines, starts on demand and stops when idle; no permanent wake lock; the animated background pauses while the AI streams. Place searches have no fixed word list: any words are searched and translated into the local language for free, and widen when empty. New place_details tool: reviews, toilets and other facilities, opening hours, Wikipedia, without a Google key. See [RELEASE-1.12.1.md](RELEASE-1.12.1.md).
+**Open-ended place search, free place details; background commands survive closing the app; lighter on the phone (1.12.2)**
+- Commands the AI starts in the background run detached in Termux and are picked up again when Aurora reopens (without calling the model by itself). Search loads fewer engines, starts on demand and stops when idle; no permanent wake lock; the animated background pauses while the AI streams. Place searches have no fixed word list: any words are searched and translated into the local language for free, and widen when empty. New place_details tool: reviews, toilets and other facilities, opening hours, Wikipedia, without a Google key. See [RELEASE-1.12.2.md](RELEASE-1.12.2.md).
 
 **Tool card text wraps (1.11.3)**
 - The line a background job reports to the model is no longer cut off at the card's edge. See [RELEASE-1.11.3.md](RELEASE-1.11.3.md).
