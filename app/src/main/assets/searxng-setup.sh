@@ -1,4 +1,4 @@
-# Aurora 1.10.2: SearXNG directly in Termux, without PRoot or Debian.
+# Aurora: SearXNG directly in Termux, without PRoot or Debian. Starts on demand, stops when idle.
 bash <<'AURORA_NATIVE_SETUP'
 set -Eeuo pipefail
 export PATH="${PREFIX:-/data/data/com.termux/files/usr}/bin:$PATH:/system/bin"
@@ -123,10 +123,7 @@ if [ -x "$DIR/searxng.sh" ]; then timeout --kill-after=3s 10s "$DIR/searxng.sh" 
 printf '%s\n' "$INSTALL" > "$DIR/searxng-native.current.new"
 mv "$DIR/searxng-native.current.new" "$DIR/searxng-native.current"
 mv "$DIR/searxng.sh.new" "$DIR/searxng.sh"
-if ! grep -q 'aurora/searxng.sh' "$HOME/.bashrc" 2>/dev/null; then
-    touch "$BACKUP/autostart-added"
-    printf '\n(~/.aurora/searxng.sh >/dev/null 2>&1 &)\n' >> "$HOME/.bashrc"
-fi
+# Search starts when Aurora needs it and stops itself when idle, so there is no autostart line in .bashrc.
 bounded "Start search" 15 "$DIR/searxng.sh" start
 STEP="Wait for search"
 ready=0

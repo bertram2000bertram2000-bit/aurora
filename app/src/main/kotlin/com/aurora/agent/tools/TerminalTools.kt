@@ -8,6 +8,7 @@ import com.aurora.agent.model.PermissionMode
 import com.aurora.agent.model.ToolResult
 import com.aurora.agent.safety.CheckpointScripts
 import com.aurora.agent.safety.ExecSafety
+import com.aurora.agent.service.TermuxJobs
 import com.aurora.agent.service.TermuxRunner
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withTimeoutOrNull
@@ -21,10 +22,14 @@ import org.json.JSONObject
 class TerminalTools(
     private val appContext: Context,
     private val jobs: JobRegistry,
+    private val chatId: String,
     private val settings: () -> Settings,
 ) : ToolRuntime {
 
     private val safety by lazy { ExecSafety(appContext) }
+    private val durable by lazy { DurableCommand(appContext, safety) }
+
+    override suspend fun resumeJob(callId: String): ToolResult? = durable.resume(TermuxJobs.name(chatId, callId))
 
     override val specs: List<ToolSpec> = listOf(
         ToolSpec(
@@ -131,6 +136,8 @@ class TerminalTools(
         val timeout = timeoutFor("run_command", call.args, settings(), background)
         val dir = workdir(a)
         val prepared = safety.prepare(command, dir, safety.opts(a))
+        // Background commands run detached in Termux, so they keep going when Aurora is closed.
+        if (background) return durable.run(TermuxJobs.name(chatId, call.id), command, dir, timeout, prepared, inHome = false)
         val r = try {
             TermuxRunner.run(appContext, command, dir, timeout)
         } catch (t: Throwable) {

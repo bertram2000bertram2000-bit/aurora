@@ -204,7 +204,7 @@ fun ToolCard(
                     if (block.status == ToolStatus.BACKGROUND && block.jobId != null) {
                         Spacer(Modifier.width(6.dp))
                         Text(
-                            "BG · ${block.jobId} · ${block.jobState ?: "running"}",
+                            "BG · ${block.jobId} · ${block.jobState ?: "running"}" + if (block.durable && block.jobState == "running") " · keeps running if you close Aurora" else "",
                             style = MaterialTheme.typography.labelSmall,
                             color = statusColor(block),
                             modifier = Modifier
@@ -311,7 +311,8 @@ fun ToolCard(
 
                 if (block.output.isNotBlank()) {
                     SectionLabel(if (block.status == ToolStatus.BACKGROUND) "Reported to the model" else "Output")
-                    ExpandableOutput(block.output)
+                    // What a background start tells the model is a sentence, not program output: let it wrap.
+                    ExpandableOutput(block.output, wrap = block.status == ToolStatus.BACKGROUND)
                 }
 
                 block.jobOutput?.let { out ->
@@ -320,7 +321,7 @@ fun ToolCard(
                 }
                 if (block.status == ToolStatus.BACKGROUND && block.jobState == "lost") {
                     Text(
-                        "The app was closed while this job ran, so its result is gone.",
+                        "Aurora was closed while this job ran inside Aurora, so its result is gone. (Commands the AI starts in the background now keep running in Termux and are picked up again.)",
                         style = MaterialTheme.typography.bodySmall,
                         color = Aurora.InkFaint,
                     )
@@ -349,7 +350,7 @@ fun ToolCard(
                     }
                 }
 
-                if (block.undoId != null && block.status == ToolStatus.DONE) {
+                if (block.undoId != null && (block.status == ToolStatus.DONE || (block.status == ToolStatus.BACKGROUND && block.jobState != "running"))) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                         if (block.undone) {
                             Text("Undone", style = MaterialTheme.typography.labelMedium, color = Aurora.InkFaint)
@@ -372,12 +373,12 @@ fun ToolCard(
 }
 
 @Composable
-private fun ExpandableOutput(output: String) {
+private fun ExpandableOutput(output: String, wrap: Boolean = false) {
     var all by remember { mutableStateOf(false) }
     val long = output.length > OUTPUT_PREVIEW_CHARS
     val shown = if (all || !long) output else output.take(OUTPUT_PREVIEW_CHARS) + "\n…"
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        CodeSurface(shown)
+        CodeSurface(shown, wrap = wrap)
         if (long) {
             Text(
                 if (all) "Show less" else "Show more",

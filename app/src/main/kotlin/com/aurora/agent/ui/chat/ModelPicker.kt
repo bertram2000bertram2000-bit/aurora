@@ -209,7 +209,9 @@ fun ModelPickerSheet(
     // First visit to a provider with no cached list: fetch it.
     LaunchedEffect(providerId) {
         // Cline lists saved before ClinePass support lack the subscription models; refresh them once.
-        val staleCline = providerId == "cline" && listState.models.isNotEmpty() && listState.models.none { it.id.startsWith("cline-pass/") }
+        val staleCline = providerId == "cline" && listState.models.isNotEmpty() &&
+            (listState.models.none { it.id.startsWith("cline-pass/") } ||
+                listState.models.none { it.id.startsWith("cline-pass/") && it.refInputPerM != null })
         if (preset.format != ApiFormat.MOCK && (listState.models.isEmpty() || staleCline) && !listState.loading) onRefresh(providerId)
     }
 

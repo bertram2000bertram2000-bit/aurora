@@ -217,7 +217,61 @@ object Geo {
         "playground" to "leisure=playground", "park" to "leisure=park", "gym" to "leisure=fitness_centre",
         "hotel" to "tourism=hotel", "museum" to "tourism=museum", "wifi" to "internet_access=wlan",
         "bike" to "amenity=bicycle_rental", "taxi" to "amenity=taxi", "cinema" to "amenity=cinema",
+        // Nature: forests, meadows, fields and reserves are mapped as areas.
+        "forest" to "landuse=forest", "forests" to "landuse=forest", "wald" to "landuse=forest",
+        "wood" to "natural=wood", "woods" to "natural=wood", "woodland" to "natural=wood",
+        "meadow" to "landuse=meadow", "meadows" to "landuse=meadow", "wiese" to "landuse=meadow",
+        "field" to "landuse=farmland", "fields" to "landuse=farmland", "farmland" to "landuse=farmland", "acker" to "landuse=farmland",
+        "nature" to "leisure=nature_reserve", "reserve" to "leisure=nature_reserve", "naturschutzgebiet" to "leisure=nature_reserve",
+        "grassland" to "natural=grassland", "heath" to "natural=heath", "lake" to "natural=water", "pond" to "natural=water",
+        "beach" to "natural=beach", "strand" to "natural=beach", "viewpoint" to "tourism=viewpoint", "garden" to "leisure=garden",
+        "picnic" to "leisure=picnic_table", "camping" to "tourism=camp_site", "campsite" to "tourism=camp_site",
     )
+
+    /**
+     * One search phrase per item: "forest, wood, nature and meadow" style lists (commas, semicolons,
+     * slashes, line breaks, " or ", " oder ") become separate searches instead of one query nothing matches.
+     */
+    fun splitQuery(query: String): List<String> =
+        query.split(Regex("""\s*[,;|\n]\s*|\s+/\s+|\s+(?:or|oder)\s+""", RegexOption.IGNORE_CASE))
+            .map { it.trim().trim('"', '\'') }.filter { it.isNotEmpty() }.distinct()
+
+    /** Common place words, English to German: OpenStreetMap names and Nominatim searches are in the local language. */
+    private val DE_WORDS: Map<String, String> = mapOf(
+        "forest" to "Wald", "wood" to "Wald", "woods" to "Wald", "woodland" to "Wald", "meadow" to "Wiese", "field" to "Feld",
+        "fields" to "Felder", "nature" to "Natur", "nature reserve" to "Naturschutzgebiet", "lake" to "See", "pond" to "Teich",
+        "river" to "Fluss", "stream" to "Bach", "beach" to "Strand", "park" to "Park", "garden" to "Garten", "hill" to "Hügel",
+        "mountain" to "Berg", "viewpoint" to "Aussichtspunkt", "trail" to "Wanderweg", "hiking" to "Wandern", "bridge" to "Brücke",
+        "playground" to "Spielplatz", "toilet" to "Toilette", "toilets" to "Toilette", "bathroom" to "Toilette",
+        "pharmacy" to "Apotheke", "bakery" to "Bäckerei", "supermarket" to "Supermarkt", "grocery" to "Lebensmittel",
+        "hospital" to "Krankenhaus", "doctor" to "Arzt", "dentist" to "Zahnarzt", "library" to "Bibliothek", "museum" to "Museum",
+        "church" to "Kirche", "castle" to "Burg", "harbor" to "Hafen", "harbour" to "Hafen", "station" to "Bahnhof",
+        "train station" to "Bahnhof", "bus stop" to "Bushaltestelle", "swimming pool" to "Schwimmbad", "pool" to "Schwimmbad",
+        "restaurant" to "Restaurant", "cafe" to "Café", "coffee" to "Kaffee", "bar" to "Bar", "pub" to "Kneipe", "hotel" to "Hotel",
+        "gas station" to "Tankstelle", "petrol station" to "Tankstelle", "parking" to "Parkplatz", "school" to "Schule",
+        "kindergarten" to "Kindergarten", "cemetery" to "Friedhof", "market" to "Markt", "shop" to "Geschäft", "store" to "Laden",
+        "bike" to "Fahrrad", "bicycle" to "Fahrrad", "campsite" to "Campingplatz", "camping" to "Camping", "zoo" to "Zoo",
+        "farm" to "Bauernhof", "barn" to "Scheune", "path" to "Weg", "dog park" to "Hundewiese", "picnic" to "Picknick",
+    )
+
+    /** Roughly Germany, Austria and Switzerland. */
+    fun isGermanSpeaking(c: GeoPoint): Boolean = c.lat in 45.8..55.1 && c.lng in 5.8..17.2
+
+    /**
+     * The German form of [query] (whole phrase first, then word by word), or null when nothing changes or
+     * the place isn't German-speaking. Searched in addition to the original, never instead of it.
+     */
+    fun germanVariant(query: String, c: GeoPoint): String? {
+        if (!isGermanSpeaking(c)) return null
+        val q = query.trim().lowercase(Locale.ROOT)
+        DE_WORDS[q]?.let { return it }
+        var changed = false
+        val out = query.trim().split(Regex("\\s+")).map { w ->
+            val de = DE_WORDS[w.lowercase(Locale.ROOT).trim(',', '.')]
+            if (de != null) { changed = true; de } else w
+        }
+        return if (changed) out.joinToString(" ") else null
+    }
 
     /** The OSM tag for a free-text query, or null when it needs a name search instead. */
     fun tagFor(query: String): String? =

@@ -20,6 +20,10 @@ internal fun ModelInfo.toJson(): JSONObject {
     outputPerM?.let { o.put("pOut", it) }
     cacheReadPerM?.let { o.put("pCr", it) }
     cacheWritePerM?.let { o.put("pCw", it) }
+    refInputPerM?.let { o.put("pRi", it) }
+    refOutputPerM?.let { o.put("pRo", it) }
+    refCacheReadPerM?.let { o.put("pRcr", it) }
+    refCacheWritePerM?.let { o.put("pRcw", it) }
     reasoning?.let { o.put("reasoning", it) }
     o.put("thinking", thinking.name)
     metaSource?.let { o.put("meta", it) }
@@ -41,6 +45,10 @@ internal fun modelFromJson(o: JSONObject): ModelInfo {
         outputPerM = if (o.has("pOut")) o.getDouble("pOut") else null,
         cacheReadPerM = if (o.has("pCr")) o.getDouble("pCr") else null,
         cacheWritePerM = if (o.has("pCw")) o.getDouble("pCw") else null,
+        refInputPerM = if (o.has("pRi")) o.getDouble("pRi") else null,
+        refOutputPerM = if (o.has("pRo")) o.getDouble("pRo") else null,
+        refCacheReadPerM = if (o.has("pRcr")) o.getDouble("pRcr") else null,
+        refCacheWritePerM = if (o.has("pRcw")) o.getDouble("pRcw") else null,
         reasoning = if (o.has("reasoning")) o.getBoolean("reasoning") else null,
         thinking = runCatching { ThinkingMode.valueOf(o.optString("thinking")) }.getOrDefault(ThinkingMode.UNKNOWN),
         metaSource = if (o.has("meta")) o.getString("meta") else null,

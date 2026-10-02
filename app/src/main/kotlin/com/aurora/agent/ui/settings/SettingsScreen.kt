@@ -669,7 +669,8 @@ private fun SearxngCard(url: String, onUrl: (String) -> Unit) {
         Text(
             "Models without their own search use SearXNG running in Termux on this phone: it asks Google, Bing, DuckDuckGo, " +
                 "Brave, Wikipedia and more at once, with no key, quota or bill. When it isn't reachable, Aurora searches " +
-                "DuckDuckGo, then Bing, then Mojeek. Aurora starts SearXNG by itself once it's installed.",
+                "DuckDuckGo, then Bing, then Mojeek. Aurora starts SearXNG when it needs it and it stops itself after 10 idle minutes, " +
+                "so it only uses memory while you search. It loads just a few engines to stay light.",
             style = MaterialTheme.typography.bodySmall,
             color = Aurora.InkFaint,
         )

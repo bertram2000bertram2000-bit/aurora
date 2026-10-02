@@ -1,5 +1,6 @@
 package com.aurora.agent.model
 
+import com.aurora.agent.provider.UsageMath
 import java.util.Locale
 
 enum class Modality(val label: String) {
@@ -106,6 +107,14 @@ data class ModelInfo(
     /** Cache read / write prices per 1M tokens, when the provider publishes them. */
     val cacheReadPerM: Double? = null,
     val cacheWritePerM: Double? = null,
+    /**
+     * Subscription models (ClinePass) cost nothing per token. These are the pay-per-token list prices of the same
+     * model, used only to show what the tokens would have cost ("API value"); never charged.
+     */
+    val refInputPerM: Double? = null,
+    val refOutputPerM: Double? = null,
+    val refCacheReadPerM: Double? = null,
+    val refCacheWritePerM: Double? = null,
     val reasoning: Boolean? = null,
     val thinking: ThinkingMode = ThinkingMode.UNKNOWN,
     /** Where metadata the provider didn't report came from, if anywhere. */
@@ -208,17 +217,29 @@ fun checkAttachment(a: Attachment, m: ModelInfo?): AttachCheck {
  * (reads 0.1×, writes 1.25×, or 2× for Claude's 1-hour cache).
  */
 fun priceUsage(u: Usage, m: ModelInfo?, longCacheTtl: Boolean): Usage {
-    // ClinePass is a flat monthly plan; whatever reference price the API reports isn't charged.
-    if (m != null && isSubscriptionModel(m)) return u.copy(cost = 0.0, costEstimated = false, subscription = true)
+    // ClinePass is a flat monthly plan: nothing is charged. The cost shown is what the same tokens would cost at the
+    // model's pay-per-token list price (an estimate), or 0 when no list price is known.
+    if (m != null && isSubscriptionModel(m)) {
+        val inP = m.refInputPerM
+        val outP = m.refOutputPerM
+        if (inP == null || outP == null || !UsageMath.hasListPrice(inP, outP)) return u.copy(cost = 0.0, costEstimated = false, subscription = true)
+        val usd = UsageMath.estimateUsd(u.uncached, u.cached, u.cacheWrite, u.output, inP, outP, m.refCacheReadPerM ?: (inP * 0.1), m.refCacheWritePerM ?: (inP * 1.25))
+        return u.copy(cost = usd, costEstimated = true, subscription = true)
+    }
     if (u.cost != null) return u
     val inP = m?.inputPerM ?: return u
     val outP = m.outputPerM ?: return u
     val claude = m.providerId == "anthropic" || m.id.contains("claude")
     val readP = m.cacheReadPerM ?: (inP * 0.1)
     val writeP = if (claude && longCacheTtl) inP * 2.0 else (m.cacheWritePerM ?: (inP * 1.25))
-    val usd = (u.uncached * inP + u.cached * readP + u.cacheWrite * writeP + u.output * outP) / 1_000_000.0
+    val usd = UsageMath.estimateUsd(u.uncached, u.cached, u.cacheWrite, u.output, inP, outP, readP, writeP)
     return u.copy(cost = usd, costEstimated = true)
 }
+
+/** A copy of this model that also carries [other]'s list prices, when this one has none. */
+fun ModelInfo.withReferencePricesFrom(other: ModelInfo?): ModelInfo =
+    if (refInputPerM != null || other == null || other.refInputPerM == null) this
+    else copy(refInputPerM = other.refInputPerM, refOutputPerM = other.refOutputPerM, refCacheReadPerM = other.refCacheReadPerM, refCacheWritePerM = other.refCacheWritePerM)
 
 /** Models billed by a subscription rather than per token. */
 fun isSubscriptionModel(m: ModelInfo): Boolean = m.providerId == "cline" && m.id.startsWith("cline-pass/")

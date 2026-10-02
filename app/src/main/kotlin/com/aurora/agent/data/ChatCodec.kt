@@ -112,6 +112,7 @@ internal object ChatCodec {
                 b.signature?.let { o.put("sig", it) }
                 b.jobId?.let { o.put("job", it) }
                 b.jobState?.let { o.put("jobState", it) }
+                if (b.durable) o.put("durable", true).put("started", b.startedAt)
                 b.jobOutput?.let { o.put("jobOut", it.take(20_000)) }
                 b.agentChatId?.let { o.put("agent", it) }
                 b.artifactRef?.let { o.put("art", it) }
@@ -164,14 +165,16 @@ internal object ChatCodec {
                     summary = if (interrupted) "Interrupted" else o.optString("summary", ""),
                     output = if (interrupted) "Interrupted before it finished." else o.optString("output", ""),
                     diff = diff,
-                    startedAt = 0L,
+                    startedAt = o.optLong("started", 0L),
                     durationMs = if (o.has("dur")) o.getLong("dur") else null,
                     undoId = if (o.has("undo")) o.getString("undo") else null,
                     undone = o.optBoolean("undone", false),
                     signature = if (o.has("sig")) o.getString("sig") else null,
                     jobId = if (o.has("job")) o.getString("job") else null,
-                    // A background job can't outlive the app; say so instead of spinning forever.
-                    jobState = if (o.has("jobState")) o.getString("jobState").let { if (it == "running") "lost" else it } else null,
+                    // An in-app job can't outlive the app; say so instead of spinning forever. A detached
+                    // Termux job can, and is picked up again when the chat is opened.
+                    durable = o.optBoolean("durable", false),
+                    jobState = if (o.has("jobState")) o.getString("jobState").let { if (it == "running" && !o.optBoolean("durable", false)) "lost" else it } else null,
                     jobOutput = if (o.has("jobOut")) o.getString("jobOut") else null,
                     agentChatId = if (o.has("agent")) o.getString("agent") else null,
                     artifactRef = if (o.has("art")) o.getString("art") else null,

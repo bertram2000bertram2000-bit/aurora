@@ -25,6 +25,7 @@ import com.aurora.agent.model.checkAttachment
 import com.aurora.agent.model.modelKeyOf
 import com.aurora.agent.model.newId
 import com.aurora.agent.model.priceUsage
+import com.aurora.agent.model.withReferencePricesFrom
 import com.aurora.agent.provider.ApiException
 import com.aurora.agent.provider.DebugLog
 import com.aurora.agent.provider.RateLimits
@@ -514,7 +515,7 @@ class ChatSession internal constructor(
             parts += WorkspaceTools(mgr.app, ws, mgr.undoStore, jobs, { mgr.settings() }, launcher, id, device)
         }
         // The terminal is there in every chat: without a folder it starts in the Termux home folder.
-        if (workspace() == null) parts += TerminalTools(mgr.app, jobs) { mgr.settings() }
+        if (workspace() == null) parts += TerminalTools(mgr.app, jobs, id) { mgr.settings() }
         parts += device
         parts += mgr.systemTools()
         parts += com.aurora.agent.tools.SafetyTools(mgr.app) { workspace()?.let { com.aurora.agent.tools.WorkspaceFs.realPathOf(it.treeUri) } }
@@ -1012,20 +1013,43 @@ class ChatSession internal constructor(
         val summary = tools.runningSummary(call)
         val job = BgJob(jobId, call.id, call.name, summary, started, work)
         jobs.add(job)
+        // A command started with run_in_background runs detached in Termux and survives Aurora being
+        // closed. One the user moved to the background mid-run is still attached to this process.
+        val durable = !byUser && call.name == "run_command"
         val how = if (byUser) "The user moved this call to the background" else "Started in the background"
         finishTool(
             call.id, ToolStatus.BACKGROUND,
             summary = summary,
-            output = "$how as job $jobId. It keeps running while you continue. Check it with job_output " +
+            output = "$how as job $jobId. It keeps running while you continue" +
+                (if (durable) ", even if the user closes the app" else "") + ". Check it with job_output " +
                 "(job_id \"$jobId\", optionally wait_seconds) or stop it with stop_job. You'll get a note when it finishes.",
             diff = emptyList(), startedAt = started, undoId = null,
         )
-        updateTool(call.id) { it.copy(jobId = jobId, jobState = "running", durationMs = null) }
+        updateTool(call.id) { it.copy(jobId = jobId, jobState = "running", durationMs = null, durable = durable) }
+        if (durable) {
+            // Saved at once, so a restart of Aurora can find the job again.
+            mgr.scope.launch(Dispatchers.IO) { runCatching { mgr.durableJobs.add(id, call.id) } }
+            persist()
+        }
         mgr.onActivity(this, null)
+        watchJob(job, call.args, ws, durable)
+    }
 
+    /**
+     * Watches a background job until it ends, then records the result on its card and leaves a note
+     * for the model. The note wakes the model at once only if this run ended cleanly in this process;
+     * after a restart it just waits for the user's next message, so reopening Aurora never starts a
+     * paid model call by itself.
+     */
+    private fun watchJob(job: BgJob, callArgs: String, ws: Workspace?, durable: Boolean) {
+        val callId = job.toolId
+        val callName = job.toolName
+        val summary = job.summary
+        val jobId = job.id
+        val started = job.startedAt
         workScope.launch {
             val result: ToolResult? = try {
-                work.await()
+                job.work.await()
             } catch (e: CancellationException) {
                 null
             } catch (e: Exception) {
@@ -1033,18 +1057,20 @@ class ChatSession internal constructor(
             }
             if (result != null) job.result = result else job.stopped = true
             val state = job.state
-            updateTool(call.id) {
+            updateTool(callId) {
                 it.copy(
                     jobState = state,
                     jobOutput = result?.output?.let { o -> if (o.length > MAX_JOB_OUTPUT) o.take(MAX_JOB_OUTPUT) + "\n… truncated" else o },
                     diff = if (result != null && result.diff.isNotEmpty()) result.diff else it.diff,
-                    durationMs = now() - started,
+                    undoId = result?.undoId ?: it.undoId,
+                    durationMs = if (started > 0) now() - started else null,
                 )
             }
-            if (ws != null) logAudit(ws, call.name, call.args, "JOB_" + state.uppercase(), result?.summary ?: "Stopped")
+            if (durable) mgr.scope.launch(Dispatchers.IO) { runCatching { mgr.durableJobs.remove(id, callId) } }
+            if (ws != null) logAudit(ws, callName, callArgs, "JOB_" + state.uppercase(), result?.summary ?: "Stopped")
             if (!job.stopped && result != null) {
                 addNote(
-                    "[Note from Aurora: background job $jobId (${call.name}: $summary) " +
+                    "[Note from Aurora: background job $jobId ($callName: $summary) " +
                         (if (result.isError) "failed" else "finished") + ": ${result.summary}. Read its full output with job_output.]",
                 )
                 jobNoteWaiting = true
@@ -1053,6 +1079,36 @@ class ChatSession internal constructor(
             mgr.onActivity(this@ChatSession, null)
             maybeWake()
         }
+    }
+
+    /**
+     * For a chat loaded from disk: numbers new jobs after the old ones, and watches again every
+     * detached Termux job that was still running when Aurora closed. The model is not called for
+     * them; their results show on the cards and ride along with the user's next message.
+     */
+    internal fun reattachJobs() {
+        val blocks = _state.value.messages.flatMap { it.blocks }.filterIsInstance<ToolBlock>()
+        blocks.forEach { b ->
+            val n = b.jobId?.removePrefix("job")?.toIntOrNull()
+            if (n != null && n > jobCounter) jobCounter = n
+        }
+        val pending = blocks.filter { it.status == ToolStatus.BACKGROUND && it.durable && it.jobState == "running" && it.jobId != null }
+        if (pending.isEmpty()) return
+        lastRunClean = false
+        val tools = toolsForChat(model())
+        val ws = workspace()
+        pending.forEach { b ->
+            val jobId = b.jobId ?: return@forEach
+            if (jobs.get(jobId) != null) return@forEach
+            val work: Deferred<ToolResult> = workScope.async {
+                tools.resumeJob(b.id)
+                    ?: ToolResult(output = "Error: this session can't read the background job any more.", isError = true, summary = "Job result lost")
+            }
+            val job = BgJob(jobId, b.id, b.name, b.summary, b.startedAt, work)
+            jobs.add(job)
+            watchJob(job, b.args, ws, durable = true)
+        }
+        mgr.onActivity(this, null)
     }
 
     /** When the agent had finished its turn and a job completes, let it pick up the result. */
@@ -1224,7 +1280,11 @@ class ChatSession internal constructor(
     private fun recordUsage(messageId: String, model: ModelInfo, raw: com.aurora.agent.model.Usage) {
         val preset = Providers.byId(model.providerId)
         val host = preset?.let { RateLimits.hostOf(mgr.settings().baseUrl(it)) }
-        val usage = priceUsage(raw, model, mgr.settings().cacheLongTtl).copy(limits = RateLimits.latest(host)?.summary())
+        // A model saved before list prices existed gets them from the current model list.
+        val listed = if (com.aurora.agent.model.isSubscriptionModel(model) && model.refInputPerM == null) {
+            model.withReferencePricesFrom(com.aurora.agent.data.AppGraph.models(mgr.app).lists.value[model.providerId]?.models?.firstOrNull { it.id == model.id })
+        } else model
+        val usage = priceUsage(raw, listed, mgr.settings().cacheLongTtl).copy(limits = RateLimits.latest(host)?.summary())
         mutate { s -> s.copy(messages = s.messages.map { m -> if (m.id == messageId) m.copy(usage = usage) else m }) }
         val record = UsageRecord(
             time = System.currentTimeMillis(),

@@ -182,8 +182,11 @@ class ExecSafety(context: Context) {
     }
 
     /** After the command: seals the checkpoint. The id is the undo id, or null if nothing changed. */
-    suspend fun finish(p: Prepared): Finished {
-        val id = p.checkpointId ?: return Finished(null, p.note)
+    suspend fun finish(p: Prepared): Finished = finishId(p.checkpointId, p.note)
+
+    /** Same as [finish], from the saved id and note (a background job finishing after Aurora was restarted). */
+    suspend fun finishId(checkpointId: String?, note: String): Finished {
+        val id = checkpointId ?: return Finished(null, note)
         val r = withContext(NonCancellable) { TermuxRunner.run(app, CheckpointScripts.seal(id), null, 180) }
         val reply = CheckpointScripts.parse(r.stdout)
         return when {

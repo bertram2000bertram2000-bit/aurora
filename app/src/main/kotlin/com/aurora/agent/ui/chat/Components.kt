@@ -113,13 +113,14 @@ fun SectionLabel(text: String, modifier: Modifier = Modifier) {
 
 /** Monospace, horizontally scrollable surface for arguments and tool output. */
 @Composable
-fun CodeSurface(text: String, modifier: Modifier = Modifier) {
+fun CodeSurface(text: String, modifier: Modifier = Modifier, wrap: Boolean = false) {
+    // Code and command output scroll sideways; a sentence ([wrap]) breaks onto the next line instead of being cut off.
     Box(
         modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
             .background(Aurora.CodeBg)
-            .horizontalScroll(rememberScrollState())
+            .then(if (wrap) Modifier else Modifier.horizontalScroll(rememberScrollState()))
             .padding(10.dp),
     ) {
         Text(
@@ -128,7 +129,7 @@ fun CodeSurface(text: String, modifier: Modifier = Modifier) {
             fontSize = 12.sp,
             lineHeight = 17.sp,
             color = Aurora.InkDim,
-            softWrap = false,
+            softWrap = wrap,
         )
     }
 }

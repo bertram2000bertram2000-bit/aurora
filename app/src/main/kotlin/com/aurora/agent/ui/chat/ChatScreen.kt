@@ -272,6 +272,9 @@ fun ChatScreen(
     }
     val videoOk = model?.inputs?.contains(Modality.VIDEO) == true
 
+    // Streaming text redraws the screen constantly; the moving background would add GPU heat on top.
+    com.aurora.agent.ui.theme.PauseBackdropWhile(state.running)
+
     val blocked = state.draftAttachments.any { checkAttachment(it, model) is AttachCheck.Blocked }
     val canSend = model != null && (draft.isNotBlank() || state.draftAttachments.isNotEmpty()) && !blocked
 
@@ -916,7 +919,7 @@ private fun UsageLine(u: Usage) {
         if (u.cached > 0) add("$pct% cached")
         if (u.cacheWrite > 0) add("${formatTokens(u.cacheWrite)} cache write")
         add("${formatTokens(u.output)} out")
-        if (u.subscription) add("ClinePass") else u.cost?.let { add((if (u.costEstimated) "≈" else "") + formatUsd(it)) }
+        if (u.subscription) add(if ((u.cost ?: 0.0) > 0.0) "ClinePass · ≈${formatUsd(u.cost)} API value" else "ClinePass") else u.cost?.let { add((if (u.costEstimated) "≈" else "") + formatUsd(it)) }
         u.limits?.let { add("left: $it") }
     }
     Text(

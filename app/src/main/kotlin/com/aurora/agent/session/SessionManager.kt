@@ -71,6 +71,7 @@ class SessionManager(
     internal val repo = AppGraph.models(app)
     internal val workspaceStore = AppGraph.workspaces(app)
     internal val chatStore = AppGraph.chats(app)
+    internal val durableJobs = AppGraph.durableJobs(app)
     internal val audit = AppGraph.audit(app)
     internal val undoStore = AppGraph.undo(app)
 
@@ -110,6 +111,16 @@ class SessionManager(
             { locationSource.current() },
             googleKey = { store.apiKey(GOOGLE_MAPS_KEY_ID)?.takeIf { isGoogleMapsKey(it) } },
             imagery = com.aurora.agent.tools.GeoImagery(java.io.File(app.filesDir, "tool-images")),
+            webSearch = { query ->
+                val web = com.aurora.agent.tools.WebTools(connectorHub, includeFetch = false, includeSearch = true, appContext = app) { settings() }
+                val r = web.execute(
+                    com.aurora.agent.model.ModelEvent.ToolCall(
+                        newId(), "web_search",
+                        org.json.JSONObject().put("query", query).put("max_results", 6).toString(),
+                    ),
+                )
+                if (r.isError) null else r.output
+            },
         )
     }
 
@@ -141,6 +152,44 @@ class SessionManager(
 
     init {
         scope.launch(Dispatchers.IO) { chatStore.loadIndex() }
+        scope.launch { resumeDurableJobs() }
+    }
+
+    /**
+     * Aurora was closed or killed while background commands ran in Termux: open the chats they belong
+     * to (without showing them) and watch the jobs again. The results land on the cards and ride along
+     * with the user's next message; the model is not called for them.
+     */
+    private suspend fun resumeDurableJobs() {
+        val refs = withContext(Dispatchers.IO) { runCatching { durableJobs.all() }.getOrDefault(emptyList()) }
+        for (chatId in refs.map { it.chatId }.distinct()) {
+            if (session(chatId) == null) {
+                val loaded = withContext(Dispatchers.IO) { chatStore.load(chatId) }
+                if (loaded == null) {
+                    withContext(Dispatchers.IO) { durableJobs.removeChat(chatId) }
+                    continue
+                }
+                if (session(chatId) == null) restoreSession(chatId, loaded)
+            }
+            val live = session(chatId)?.jobs?.all()?.map { it.toolId }?.toSet() ?: emptySet()
+            // Entries for jobs the chat no longer has (rewound, already finished) are dropped.
+            withContext(Dispatchers.IO) { refs.filter { it.chatId == chatId && it.callId !in live }.forEach { durableJobs.remove(chatId, it.callId) } }
+        }
+    }
+
+    private fun restoreSession(id: String, loaded: com.aurora.agent.data.LoadedChat): ChatSession {
+        val wsId = loaded.workspaceId?.takeIf { workspace(it) != null }
+        val project = projectStore.get(loaded.projectId)
+        return newSession(
+            ChatUiState(
+                chatId = id,
+                workspaceId = wsId,
+                parentChatId = loaded.parentId,
+                projectId = project?.id,
+                modelOverride = project?.model,
+                messages = loaded.messages,
+            ),
+        ).also { it.reattachJobs() }
     }
 
     fun settings(): Settings = store.state.value
@@ -216,17 +265,7 @@ class SessionManager(
             }
             val wsId = loaded.workspaceId?.takeIf { workspace(it) != null }
             if (wsId != null) workspaceStore.setActive(wsId)
-            val project = projectStore.get(loaded.projectId)
-            _current.value = newSession(
-                ChatUiState(
-                    chatId = id,
-                    workspaceId = wsId,
-                    parentChatId = loaded.parentId,
-                    projectId = project?.id,
-                    modelOverride = project?.model,
-                    messages = loaded.messages,
-                ),
-            )
+            _current.value = restoreSession(id, loaded)
             evictIdle()
         }
     }
@@ -241,7 +280,10 @@ class SessionManager(
             _current.value = newSession(ChatUiState(workspaceId = workspaceStore.state.value.activeId))
         }
         publishActivity()
-        scope.launch(Dispatchers.IO) { chatStore.delete(id) }
+        scope.launch(Dispatchers.IO) {
+            runCatching { durableJobs.removeChat(id) }
+            chatStore.delete(id)
+        }
     }
 
     /** Switching folder: an empty chat just moves; otherwise a new chat starts in that folder. */

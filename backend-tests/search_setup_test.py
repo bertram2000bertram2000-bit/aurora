@@ -73,14 +73,15 @@ else:
     assert (home / '.aurora/searxng.sh').read_text().strip() == launcher.strip()
     saved = Path((home / '.aurora/searxng-last-backup').read_text().strip())
     assert (saved / 'searxng.sh').read_text() == old
-    assert (saved / 'autostart-added').exists()
+    assert not (saved / 'autostart-added').exists()
+    assert (home / '.bashrc').read_text() == '# original\n', 'setup must not add a .bashrc autostart line'
     with (home / '.bashrc').open('a') as f:
         f.write('# later edit\n')
     restored = subprocess.run(['bash', str(saved / 'restore.sh')], env=env, capture_output=True, text=True, timeout=15)
     assert restored.returncode == 0, restored.stdout + restored.stderr
     assert (home / '.aurora/searxng.sh').read_text() == old
     assert (home / '.aurora/searxng-native.current').read_text() == 'previous-install\n'
-    assert (home / '.bashrc').read_text() == '# original\n\n# later edit\n'
+    assert (home / '.bashrc').read_text() == '# original\n# later edit\n'
     print('PASS: activation saves a restore point; restore preserves later shell edits')
 
     lock = (home / '.aurora/searxng-setup.lock').open('w')

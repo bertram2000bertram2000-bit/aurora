@@ -93,9 +93,18 @@ object ModelLister {
             catalog().values.map { it.copy(providerId = "cline", metaSource = "OpenRouter catalog") }
                 .sortedBy { it.name.lowercase() }
         }
-        val (pass, free) = clineSubscriptionModels(base)
-        val special = (pass + free).map { it.id }.toSet()
+        val (passRaw, free) = clineSubscriptionModels(base)
+        val special = (passRaw + free).map { it.id }.toSet()
         val rest = enrich(paid.filterNot { it.id in special || it.id.startsWith("cline-pass/") }, withPrices = true)
+        // Models without an OpenRouter price take Cline's own pay-per-token price for the same model, if it lists one.
+        val priced = (paid + rest).filter { UsageMath.hasListPrice(it.inputPerM, it.outputPerM) && !it.id.startsWith("cline-pass/") }
+            .associateBy { normalize(it.id) }
+        val pass = passRaw.map { m ->
+            if (UsageMath.hasListPrice(m.refInputPerM, m.refOutputPerM)) m
+            else priced[normalize(m.id.substringAfter('/'))]?.let { p ->
+                m.copy(refInputPerM = p.inputPerM, refOutputPerM = p.outputPerM, refCacheReadPerM = p.cacheReadPerM, refCacheWritePerM = p.cacheWritePerM)
+            } ?: m
+        }
         return pass + free + rest
     }
 
@@ -127,6 +136,11 @@ object ModelLister {
                 outputPerM = 0.0,
                 cacheReadPerM = 0.0,
                 cacheWritePerM = 0.0,
+                // What the same tokens would cost pay-per-token, for the Usage screen's "API value".
+                refInputPerM = if (free) null else or?.inputPerM?.takeIf { it > 0.0 },
+                refOutputPerM = if (free) null else or?.outputPerM?.takeIf { it > 0.0 },
+                refCacheReadPerM = if (free) null else or?.cacheReadPerM?.takeIf { it > 0.0 },
+                refCacheWritePerM = if (free) null else or?.cacheWritePerM?.takeIf { it > 0.0 },
                 reasoning = true,
                 metaSource = if (free) "Cline free model" else "ClinePass subscription" + (description?.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""),
                 apiFormat = ApiFormat.OPENAI,

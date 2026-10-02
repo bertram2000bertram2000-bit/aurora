@@ -10,6 +10,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import com.aurora.agent.MainActivity
 import com.aurora.agent.R
 
@@ -33,6 +34,7 @@ class AgentService : Service() {
             startForeground(PROGRESS_ID, notification)
         }
         foregroundStarted = true
+        holdCpu(this)
         if (pendingStop) {
             pendingStop = false
             foregroundStarted = false
@@ -44,6 +46,7 @@ class AgentService : Service() {
 
     override fun onDestroy() {
         foregroundStarted = false
+        releaseCpu()
         super.onDestroy()
     }
 
@@ -60,6 +63,30 @@ class AgentService : Service() {
         @Volatile private var foregroundStarted = false
         @Volatile private var pendingStop = false
 
+        /**
+         * Keeps the CPU awake, but only while the agent or a background job is working and never
+         * longer than [CPU_HOLD_MS] (Android also frees it if Aurora's process dies). This replaces the permanent wake
+         * lock the Termux setup used to take, which kept the phone from ever sleeping.
+         */
+        private var cpuLock: PowerManager.WakeLock? = null
+
+        @Synchronized
+        private fun holdCpu(context: Context) {
+            runCatching {
+                val lock = cpuLock ?: context.getSystemService(PowerManager::class.java)
+                    ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Aurora:agent")
+                    ?.also { it.setReferenceCounted(false); cpuLock = it }
+                lock?.acquire(CPU_HOLD_MS)
+            }
+        }
+
+        @Synchronized
+        private fun releaseCpu() {
+            runCatching { cpuLock?.takeIf { it.isHeld }?.release() }
+        }
+
+        private const val CPU_HOLD_MS = 6 * 60 * 60 * 1000L
+
         fun start(context: Context, text: String) {
             ensureChannels(context)
             val intent = Intent(context, AgentService::class.java).putExtra(EXTRA_TEXT, text)
@@ -74,9 +101,11 @@ class AgentService : Service() {
         fun update(context: Context, text: String) {
             ensureChannels(context)
             runCatching { manager(context).notify(PROGRESS_ID, buildProgress(context, text)) }
+            if (foregroundStarted) holdCpu(context)
         }
 
         fun stop(context: Context) {
+            releaseCpu()
             if (foregroundStarted) {
                 foregroundStarted = false
                 context.stopService(Intent(context, AgentService::class.java))

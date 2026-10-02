@@ -118,4 +118,6 @@ class CompositeTools(private val parts: List<ToolRuntime>) : ToolRuntime {
 
     override fun gate(call: ModelEvent.ToolCall, mode: com.aurora.agent.model.PermissionMode): GateDecision? =
         owner(call.name)?.gate(call, mode)
+
+    override suspend fun resumeJob(callId: String): ToolResult? = parts.firstNotNullOfOrNull { it.resumeJob(callId) }
 }

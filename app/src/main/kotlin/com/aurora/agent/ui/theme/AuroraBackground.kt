@@ -23,7 +23,7 @@ import androidx.compose.ui.graphics.ShaderBrush
 /**
  * Flowing, glowing mesh-gradient background drawn with an AGSL fragment shader (Android 13+).
  * The app's minSdk is 33, so there is no fallback path.
- * Frame rate is capped to keep the Exynos 9810 cool while text streams.
+ * Light on purpose: 20 fps at a quarter of the resolution, and paused entirely while the AI streams.
  */
 private const val SHADER_SRC = """
 uniform float2 resolution;
@@ -87,6 +87,15 @@ object Backdrop {
     var holds by mutableIntStateOf(0)
 }
 
+/** Freezes the animated background while [active]; the picture stays, only the frames stop. */
+@Composable
+fun PauseBackdropWhile(active: Boolean) {
+    androidx.compose.runtime.DisposableEffect(active) {
+        if (active) Backdrop.holds++
+        onDispose { if (active) Backdrop.holds-- }
+    }
+}
+
 @Composable
 fun AuroraBackground(modifier: Modifier = Modifier, intensity: Float = 0.62f) {
     val shader = remember { RuntimeShader(SHADER_SRC) }
@@ -114,8 +123,8 @@ fun AuroraBackground(modifier: Modifier = Modifier, intensity: Float = 0.62f) {
         }
     }
 
-    // The gradient is soft, so it's rendered at a third of the screen resolution into its own layer
-    // and scaled up: about a ninth of the GPU work for the same look.
+    // The gradient is soft, so it's rendered at a quarter of the screen resolution into its own layer
+    // and scaled up: about a sixteenth of the GPU work for the same look.
     BoxWithConstraints(modifier.fillMaxSize()) {
         val w = maxWidth / SCALE
         val h = maxHeight / SCALE
@@ -137,6 +146,6 @@ fun AuroraBackground(modifier: Modifier = Modifier, intensity: Float = 0.62f) {
     }
 }
 
-private const val SCALE = 3f
+private const val SCALE = 4f
 
-private const val FRAME_INTERVAL_NS = 33_000_000L
+private const val FRAME_INTERVAL_NS = 50_000_000L

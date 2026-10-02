@@ -121,3 +121,33 @@ fun summarize(all: List<UsageRecord>, p: Period): Summary {
     )
 }
 
+
+
+/**
+ * ClinePass requests were logged at $0.00 (the plan is flat). For display, they get the cost the same tokens would have
+ * at the model's pay-per-token list price, when the model list knows one. Nothing is written back to the log.
+ */
+fun repriceSubscription(all: List<UsageRecord>, lists: Map<String, com.aurora.agent.data.ModelListState>): List<UsageRecord> {
+    if (all.none { it.subscription && (it.costUsd ?: 0.0) == 0.0 }) return all
+    val found = HashMap<String, com.aurora.agent.model.ModelInfo?>()
+    return all.map { r ->
+        if (!r.subscription || (r.costUsd ?: 0.0) > 0.0) {
+            r
+        } else {
+            val m = found.getOrPut(r.providerId + "|" + r.modelId) { lists[r.providerId]?.models?.firstOrNull { it.id == r.modelId } }
+            val inP = m?.refInputPerM
+            val outP = m?.refOutputPerM
+            if (m == null || inP == null || outP == null || !com.aurora.agent.provider.UsageMath.hasListPrice(inP, outP)) {
+                r
+            } else {
+                r.copy(
+                    costUsd = com.aurora.agent.provider.UsageMath.estimateUsd(
+                        r.uncached, r.cached, r.cacheWrite, r.output, inP, outP,
+                        m.refCacheReadPerM ?: (inP * 0.1), m.refCacheWritePerM ?: (inP * 1.25),
+                    ),
+                    costEstimated = true,
+                )
+            }
+        }
+    }
+}

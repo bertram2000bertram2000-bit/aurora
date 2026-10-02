@@ -94,6 +94,12 @@ interface ToolRuntime {
      * Null means the usual matrix of [ToolCatalog.kind] and the permission mode decides.
      */
     fun gate(call: ModelEvent.ToolCall, mode: PermissionMode): GateDecision? = null
+
+    /**
+     * Waits for a detached background job that was started by call [callId] before Aurora was
+     * restarted, and returns what the call would have returned. Null when this runtime has no such job.
+     */
+    suspend fun resumeJob(callId: String): ToolResult? = null
 }
 
 /** Pulls a string value out of the small JSON objects used for mock tool arguments. */

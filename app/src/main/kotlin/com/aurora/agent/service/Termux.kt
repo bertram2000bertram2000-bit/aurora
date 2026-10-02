@@ -221,8 +221,35 @@ object TermuxBridge {
         append("(grep -q '^allow-external-apps' ~/.termux/termux.properties 2>/dev/null || echo 'allow-external-apps = true' >> ~/.termux/termux.properties)\n")
         append("grep -q 'aurora/bridge.py' ~/.bashrc 2>/dev/null || echo '(nohup python ~/.aurora/bridge.py >/dev/null 2>&1 &)' >> ~/.bashrc\n")
         append("(nohup python ~/.aurora/bridge.py >/dev/null 2>&1 &)\n")
-        append("termux-wake-lock 2>/dev/null; [ -d ~/storage ] || termux-setup-storage\n")
+        // No permanent wake lock: Aurora keeps the CPU awake itself, but only while it is working.
+        append("termux-wake-unlock 2>/dev/null; [ -d ~/storage ] || termux-setup-storage\n")
         append("sleep 1 && echo 'Aurora bridge is running. Go back to Aurora and tap Test.'\n")
+    }
+
+    /**
+     * Older setup commands took a permanent Termux wake lock, which stopped the phone from sleeping
+     * and made it run warm all day. Release it once; Aurora holds its own, only while working.
+     */
+    private fun releaseOldWakeLock(context: Context) {
+        val p = prefs(context)
+        if (p.getBoolean("wakeLockReleased", false)) return
+        p.edit().putBoolean("wakeLockReleased", true).apply()
+        Thread {
+            runCatching {
+                val conn = (URL("$BASE/run").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    doOutput = true
+                    connectTimeout = 1000
+                    readTimeout = 15000
+                    setRequestProperty("X-Aurora-Token", token(context))
+                    setRequestProperty("Content-Type", "application/json")
+                }
+                val body = JSONObject().put("id", newId()).put("command", "termux-wake-unlock 2>/dev/null; true").put("timeout", 10)
+                conn.outputStream.use { it.write(body.toString().toByteArray()) }
+                conn.responseCode
+                conn.disconnect()
+            }
+        }.start()
     }
 
     /** Null when the bridge isn't running or rejects the token. */
@@ -237,6 +264,7 @@ object TermuxBridge {
                 if (conn.responseCode != 200) return@runCatching null
                 val o = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
                 prefs(context).edit().putBoolean("seen", true).apply()
+                releaseOldWakeLock(context)
                 BridgeHealth(o.optInt("version", 1), o.optBoolean("storage", false))
             } finally {
                 conn.disconnect()

@@ -59,6 +59,7 @@ import com.aurora.agent.data.AppGraph
 import com.aurora.agent.data.Period
 import com.aurora.agent.data.Summary
 import com.aurora.agent.data.UsageRecord
+import com.aurora.agent.data.repriceSubscription
 import com.aurora.agent.data.summarize
 import com.aurora.agent.model.Providers
 import com.aurora.agent.provider.AccountInfo
@@ -98,7 +99,10 @@ private fun providerColor(id: String): Color = when (id) {
 fun UsageScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     val log = remember { AppGraph.usage(context) }
-    val records by log.records.collectAsStateWithLifecycle()
+    val rawRecords by log.records.collectAsStateWithLifecycle()
+    val modelLists by AppGraph.models(context).lists.collectAsStateWithLifecycle()
+    // ClinePass is flat-rate: its past requests show what the same tokens would cost at API list prices.
+    val records = remember(rawRecords, modelLists) { repriceSubscription(rawRecords, modelLists) }
     val scope = rememberCoroutineScope()
     var period by remember { mutableStateOf(Period.WEEK) }
     var showTokens by remember { mutableStateOf(false) }
@@ -242,7 +246,8 @@ private fun HeroCard(s: Summary, period: Period) {
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text("SPENT · ${period.label.uppercase()}", style = MaterialTheme.typography.labelSmall, color = Aurora.InkFaint)
+                val valueOnly = s.records.isNotEmpty() && s.records.all { it.subscription }
+                Text((if (valueOnly) "API VALUE · " else "SPENT · ") + period.label.uppercase(), style = MaterialTheme.typography.labelSmall, color = Aurora.InkFaint)
                 Text(
                     (if (s.anyEstimated) "≈ " else "") + formatUsd(animatedCost.toDouble()),
                     style = MaterialTheme.typography.titleLarge.copy(fontSize = 40.sp, lineHeight = 46.sp, brush = Aurora.AccentWarm),
@@ -264,6 +269,13 @@ private fun HeroCard(s: Summary, period: Period) {
         if (s.anyEstimated) {
             Text(
                 "≈ Some costs are estimated from list prices. OpenRouter reports exact charges.",
+                style = MaterialTheme.typography.labelSmall,
+                color = Aurora.InkFaint,
+            )
+        }
+        if (s.records.any { it.subscription && (it.costUsd ?: 0.0) > 0.0 }) {
+            Text(
+                "ClinePass is a flat plan. Its figure is what the same tokens would cost at pay-per-token list prices, not what you paid.",
                 style = MaterialTheme.typography.labelSmall,
                 color = Aurora.InkFaint,
             )
@@ -695,7 +707,7 @@ private fun RequestRow(r: UsageRecord, period: Period) {
                 Text(formatUsd(r.costUsd), style = MaterialTheme.typography.bodyMedium, color = Aurora.Ink, fontFamily = FontFamily.Monospace)
                 Text(
                     when {
-                        r.subscription -> "ClinePass"
+                        r.subscription -> if ((r.costUsd ?: 0.0) > 0.0) "ClinePass · API value" else "ClinePass"
                         r.costUsd == null -> "no price data"
                         r.costEstimated -> "estimated"
                         else -> "billed"

@@ -47,6 +47,7 @@ object Prompts {
 
             ## Background jobs and time limits
             - Every tool call has a time limit. For anything slow (long builds, test suites, big downloads, subagents) pass run_in_background: true. You get a job id at once and can keep working.
+            - A shell command started with run_in_background keeps running in Termux even if the user closes Aurora. If Aurora is killed meanwhile you are not called again by yourself; the result reaches you as a note with the user's next message. So don't poll a background job in a loop: start it, tell the user plainly what is running, and carry on or finish your turn.
             - Check a job with job_output (wait_seconds waits up to 60 s for it to finish), stop it with stop_job, list them with list_jobs. A note tells you when a job finishes.
             - The user can also move a running call to the background or stop it; the tool result says so. Don't restart a call the user stopped unless they ask.
             """.trimIndent(),
@@ -146,6 +147,8 @@ object Prompts {
             - Each result is already shown as a map in the chat that opens Google Maps when tapped, so don't paste links or coordinates unless asked; summarize distance, time and the key turns.
             - If the user attached "My location.txt", that's where they are: use those coordinates (near_lat/near_lng, from_lat/from_lng) instead of asking for the location again.
             - find_places can do detailed searches in one call: several queries at once, exact osm_tags ("leisure=playground", "amenity=cafe&outdoor_seating=yes"), with_feature for things inside a place (a playground with a rope or suspension bridge: osm_tags ["leisure=playground"], with_feature "playground~bridge|rope"), keywords matched in descriptions and reviews, and near_place to search a named area. For unusual requests, combine it with web_search (blogs and city pages often name the exact playground).
+            - find_places has no fixed word list. Whatever you put in queries is searched as written (place names and OpenStreetMap tag values) and also translated automatically into the local language of the area. Give one idea per query ("forest", "nature reserve", "meadow"), never a comma list in one string.
+            - place_details looks into one place: its reviews and ratings (web snippets, or Google with a key), facilities (toilets, wheelchair access, opening hours, parking, wifi, phone) from OpenStreetMap, and a Wikipedia summary. Use it when the user asks "is it any good", "does it have a toilet", "is it open", and for "what facilities" questions. Pass aspects (details, nearby, reviews, wikipedia) to pick what you need and look_for (any words, e.g. "toilet", "bench") for things around it. Say plainly when the data has no answer: missing in OpenStreetMap is not the same as "no".
             - When you can see images, verify candidates: find_places with look (satellite views of the top results) or look_at_place (satellite, map, nearby photos, Street View with a Google key). Say what you actually see; never invent details an image doesn't show.
             - Searching near given coordinates or a named place, and look_at_place, don't reveal the user's location and run without asking.
 

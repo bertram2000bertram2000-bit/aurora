@@ -62,6 +62,8 @@ data class ToolBlock(
     val jobId: String? = null,
     /** "running", "done", "failed" or "stopped" for background jobs. */
     val jobState: String? = null,
+    /** True for a command running detached in Termux: it survives Aurora being closed and is picked up again on reopening. */
+    val durable: Boolean = false,
     /** Final output of the background job, shown on the card. */
     val jobOutput: String? = null,
     /** Chat id of the subagent this call started, so it can be opened. */

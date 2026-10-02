@@ -184,8 +184,8 @@ object ProviderAccounts {
         if (uid.isNotBlank()) {
             runCatching {
                 val b = body(Http.getJson("$root/api/v1/users/$uid/balance", auth, retries = 0))
-                // Cline reports the balance in cents.
-                if (b.has("balance")) rows += "Credit balance" to usd(b.optDouble("balance", 0.0) / 100.0)
+                // Cline reports money in millionths of a dollar: 500000 is $0.50 (the dashboard shows it the same way).
+                if (b.has("balance")) rows += "Credit balance" to usd(UsageMath.clineBalanceUsd(b.optDouble("balance", 0.0)))
             }
         }
         runCatching {
@@ -270,14 +270,11 @@ object ProviderAccounts {
         fun num(vararg keys: String): Double? = keys.firstNotNullOfOrNull { k ->
             if (o.has(k) && !o.isNull(k)) o.optDouble(k, Double.NaN).takeUnless { it.isNaN() } else null
         }
-        val percent = num("percent", "percentage", "usedPercent", "used_percent", "percentUsed", "percent_used", "utilization", "usage_percent")
-        val used = num("used", "usage", "consumed", "spent")
-        val limit = num("limit", "max", "quota", "total")
-        val fraction = when {
-            percent != null -> if (percent > 1.0) percent / 100.0 else percent
-            used != null && limit != null && limit > 0 -> used / limit
-            else -> null
-        }?.coerceIn(0.0, 1.0)
+        val percent = num(*UsageMath.PERCENT_KEYS.toTypedArray())
+        val ratio = num(*UsageMath.FRACTION_KEYS.toTypedArray())
+        val used = num("used", "usage", "consumed", "spent", "usageDollars")
+        val limit = num("limit", "max", "quota", "total", "limitDollars")
+        val fraction = UsageMath.fractionOf(percent, ratio, used, limit)
         val resetRaw = listOf("resetsAt", "resetAt", "resets_at", "reset_at", "resetTime", "reset_time", "reset", "nextReset", "windowEnd", "endsAt")
             .firstNotNullOfOrNull { k -> if (o.has(k) && !o.isNull(k)) o.opt(k)?.toString()?.takeIf { it.isNotBlank() } else null }
         if (fraction == null && resetRaw == null) return null
@@ -341,5 +338,5 @@ object ProviderAccounts {
         return null
     }
 
-    internal fun pct(f: Double) = String.format(Locale.US, "%.0f%%", f * 100)
+    internal fun pct(f: Double) = UsageMath.pct(f)
 }

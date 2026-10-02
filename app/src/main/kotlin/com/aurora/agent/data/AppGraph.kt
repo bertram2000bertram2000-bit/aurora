@@ -14,6 +14,7 @@ object AppGraph {
     @Volatile private var auditRef: AuditLog? = null
     @Volatile private var undoRef: UndoStore? = null
     @Volatile private var usageRef: UsageLog? = null
+    @Volatile private var durableJobsRef: DurableJobStore? = null
     @Volatile private var sessionsRef: SessionManager? = null
     @Volatile private var projectsRef: ProjectStore? = null
     @Volatile private var artifactsRef: ArtifactStore? = null
@@ -42,6 +43,12 @@ object AppGraph {
     fun sessions(context: Context): SessionManager =
         sessionsRef ?: synchronized(this) {
             sessionsRef ?: SessionManager(context.applicationContext as Application).also { sessionsRef = it }
+        }
+
+    /** Detached Termux jobs Aurora is still waiting for (see [DurableJobStore]). */
+    fun durableJobs(context: Context): DurableJobStore =
+        durableJobsRef ?: synchronized(this) {
+            durableJobsRef ?: DurableJobStore(context.applicationContext).also { durableJobsRef = it }
         }
 
     fun usage(context: Context): UsageLog =

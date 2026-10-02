@@ -46,6 +46,21 @@ object Searxng {
             asset(context, "searxng-start.sh").trimEnd('\n') +
             "\nAURORA_EOF\nchmod +x ~/.aurora/searxng.sh && ~/.aurora/searxng.sh $arg"
 
+    @Volatile private var lastTouch = 0L
+
+    /**
+     * Tells the launcher SearXNG was just used, so its idle timer starts over. At most once every two
+     * minutes, and in the background, so a search never waits for it.
+     */
+    private fun markUsed(context: Context) {
+        val now = System.currentTimeMillis()
+        if (now - lastTouch < 120_000) return
+        lastTouch = now
+        Thread {
+            runCatching { kotlinx.coroutines.runBlocking { TermuxRunner.run(context, "touch ~/.aurora/searxng.used", null, 10) } }
+        }.start()
+    }
+
     private fun isLocal(base: String) = base.contains("127.0.0.1") || base.contains("localhost")
 
     /** Null when SearXNG answers /healthz; otherwise why it doesn't, in plain words. */
@@ -67,7 +82,11 @@ object Searxng {
      * [waitMs] for it. [force] retries even right after a crash (the Settings "Check" button).
      */
     suspend fun ensureRunning(context: Context, base: String, waitMs: Long, force: Boolean = false): Status {
-        val first = probe(base) ?: return Status(true, "SearXNG is running")
+        val first = probe(base)
+        if (first == null) {
+            if (isLocal(base)) markUsed(context)
+            return Status(true, "SearXNG is running")
+        }
         if (!isLocal(base)) return Status(false, first)
         val now = System.currentTimeMillis()
         // It crashed recently: don't make every search wait for another doomed start.
