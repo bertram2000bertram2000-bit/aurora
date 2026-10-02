@@ -15,7 +15,6 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
-import java.util.concurrent.ConcurrentHashMap
 
 /** How a script reaches Termux. A seam, so the checkpoint logic can be tested against a real shell on a computer. */
 interface ScriptRunner {
@@ -37,12 +36,11 @@ object TermuxScriptRunner : ScriptRunner {
  * If a checkpoint can't be made the command does not run, unless the user approves running it
  * without one.
  *
- * read_only: the AI may say a command only reads, so that a big folder is not copied first. That claim is checked, not
- * believed (see [Kind] and [ReadOnlyTrust]).
+ * read_only: the AI may say a command only reads, so that a big folder is not copied first. The decision is per command; read-only work never walks or snapshots the workspace.
  */
 class ExecSafety(
     context: Context,
-    /** The chat these commands belong to; a chat whose read_only claim was wrong once is not believed again. */
+    /** Retained for durable-job and caller compatibility; no chat-wide read-only penalty. */
     private val chatId: String = "",
     private val runner: ScriptRunner = TermuxScriptRunner,
 ) {
@@ -84,24 +82,14 @@ class ExecSafety(
     /** Reading a command is cheap, but gate, preview and prepare all do it for the same command: only the first one pays. */
     fun assess(command: String, cwd: String?, o: Opts): Assessment = memoAssess(command, cwd, o.backup)
 
-    /**
-     * What a read_only claim means for one command.
-     *  - NORMAL: no claim.
-     *  - READS: every part of the command is known to only read. Nothing to save, nothing to check.
-     *  - CONTRADICTED: the command itself writes files (a redirect, rm, mv, sed -i, tar x…). The claim is false: ignored,
-     *    the command is saved first like any other, and the chat loses the right to use read_only.
-     *  - DISTRUSTED: an earlier claim in this chat was wrong. Ignored.
-     *  - CHECKED: a program or script, whose effect the command line does not show. A small folder is saved first (so a
-     *    wrong claim can be undone) and a big one is watched (so a wrong claim is noticed).
-     */
-    private enum class Kind { NORMAL, READS, CONTRADICTED, DISTRUSTED, CHECKED }
+    /** Explicit writes still get Undo. An opaque read-only claim skips checkpoint IO, not risk checks. */
+    private enum class Kind { NORMAL, READS, CONTRADICTED, CLAIMED }
 
     private fun kindOf(a: Assessment, o: Opts): Kind = when {
-        !o.readOnly -> Kind.NORMAL
         !a.mutating -> Kind.READS
-        ReadOnlyTrust.distrusted(chatId) -> Kind.DISTRUSTED
+        !o.readOnly -> Kind.NORMAL
         a.writer -> Kind.CONTRADICTED
-        else -> Kind.CHECKED
+        else -> Kind.CLAIMED
     }
 
     private fun env(cwd: String?) = GuardEnv(TermuxRunner.HOME, cwd ?: TermuxRunner.HOME)
@@ -197,13 +185,12 @@ class ExecSafety(
             out += DiffLine(DiffLine.Kind.GAP, "Only reads: nothing to undo.")
         } else if (kind == Kind.CONTRADICTED) {
             out += DiffLine(DiffLine.Kind.GAP, "The AI says this only reads, but the command writes files, so that is ignored. Saved first, so Undo can restore: " + placesText(a.roots))
-        } else if (kind == Kind.CHECKED) {
-            out += DiffLine(DiffLine.Kind.GAP, "The AI says this only reads. Aurora can't tell from the command, so it checks: a small folder is saved first, " +
-                "and for a big one it looks afterwards for anything that changed (it can report that, not undo it). Checked: " + placesText(a.roots))
+        } else if (kind == Kind.CLAIMED) {
+            out += DiffLine(DiffLine.Kind.GAP, "Read-only command: no checkpoint or workspace scan. This declaration is not a filesystem sandbox.")
         } else if (a.roots.isNotEmpty()) {
             out += DiffLine(DiffLine.Kind.GAP, "Saved first, so Undo can restore: " + placesText(a.roots))
         }
-        if (checkpoints && a.opaque && kind != Kind.CHECKED) out += DiffLine(DiffLine.Kind.GAP, "Runs a program: files it changes outside the saved places can't be restored.")
+        if (checkpoints && a.opaque && kind != Kind.CLAIMED) out += DiffLine(DiffLine.Kind.GAP, "Runs a program: files it changes outside the saved places can't be restored.")
         return out
     }
 
@@ -223,6 +210,7 @@ class ExecSafety(
 
         // The script a command runs can do more than the command line shows: read it too.
         val extra = ArrayList(o.backup)
+        var scriptWrites = false
         val scripts = a.scripts.take(3)
         // All scripts in one Termux call: every call is a round trip.
         val heads: List<String> = if (scripts.isEmpty()) emptyList() else {
@@ -237,27 +225,28 @@ class ExecSafety(
             val name = script.substringAfterLast('/')
             if (sa.verdict == Verdict.BLOCK) throw ToolError("Blocked, the script $name: ${sa.reasonText()}. Aurora never runs this, in any mode. Do not retry or work around it.")
             sa.lines().filter { it.first in sa.askCodes && it.first !in o.acknowledge }.takeIf { it.isNotEmpty() }?.let { throw ToolError(notice(it, "The script $name")) }
-            extra += sa.roots
+            if (!o.readOnly || sa.writer) extra += sa.roots
+            scriptWrites = scriptWrites || sa.writer
         }
         if (extra.size > o.backup.size) a = cpu { memoAssess(command, cwd, extra) }
         if (a.blocked) throw ToolError("Blocked, ${a.reasonText()}.")
         a.lines().filter { it.first in a.askCodes && it.first !in o.acknowledge }.takeIf { it.isNotEmpty() }?.let { throw ToolError(notice(it)) }
 
+        if (scriptWrites) a = a.copy(writer = true, mutating = true)
         val kind = kindOf(a, o)
         val advice = when (kind) {
             Kind.CONTRADICTED -> {
-                ReadOnlyTrust.strike(chatId)
                 "NOTE: read_only was ignored, because the command itself writes " + (a.explicitRoots.take(3).joinToString(", ").ifBlank { "files" }) +
-                    ". It was saved first like any other command. Do not pass read_only for commands that write; Aurora now ignores read_only in this chat."
+                    ". It was saved first. Later commands are assessed independently."
             }
-            Kind.DISTRUSTED -> "NOTE: read_only was ignored, because an earlier read_only command in this chat changed files. This command was saved first."
             else -> ""
         }
+        if (kind == Kind.CLAIMED) return Prepared(a, null,
+            "Read-only: checkpoint and workspace scan skipped.")
         val roots = if (kind == Kind.READS) emptyList() else a.roots
         if (!a.mutating || roots.isEmpty()) {
             return Prepared(a, null, join(if (a.mutating) "No known files to checkpoint." else "", advice))
         }
-        if (kind == Kind.CHECKED) return check(a, roots, command, cwd, advice)
 
         val id = CheckpointScripts.newId()
         val reply = snapshot(id, roots, cwd, command, CheckpointScripts.Mode.FULL)
@@ -269,27 +258,6 @@ class ExecSafety(
                 "Narrow the command to a smaller folder or file. If it must run, tell the user plainly that it can't be undone, then call the tool again " +
                 "with allow_unrevertible=true and reason=\"<why>\". The user will be asked to approve it explicitly.",
         )
-    }
-
-    /**
-     * A program whose effect the command line does not show, run with read_only. A small folder is saved (a wrong claim can be
-     * undone); a big one is only watched. A folder that cannot be saved for any other reason (no space) is watched too, rather
-     * than refusing a command that says it only reads.
-     */
-    private suspend fun check(a: Assessment, roots: List<String>, command: String, cwd: String?, advice: String): Prepared {
-        val id = CheckpointScripts.newId()
-        var mode = if (knownBig(roots)) CheckpointScripts.Mode.WATCH else CheckpointScripts.Mode.AUTO
-        var reply = snapshot(id, roots, cwd, command, mode)
-        if (!reply.ok && !reply.watching && mode == CheckpointScripts.Mode.AUTO) {
-            mode = CheckpointScripts.Mode.WATCH
-            reply = snapshot(id, roots, cwd, command, mode)
-        }
-        if (reply.watching) {
-            rememberBig(roots)
-            return Prepared(a, id, advice, readOnly = true, watching = true)
-        }
-        if (reply.ok) return Prepared(a, id, advice, readOnly = true)
-        throw ToolError("Could not prepare the command: " + (reply.error ?: "the checkpoint script gave no answer") + ". Nothing was run.")
     }
 
     private suspend fun snapshot(id: String, roots: List<String>, cwd: String?, command: String, mode: CheckpointScripts.Mode): CheckpointScripts.Reply {
@@ -305,7 +273,7 @@ class ExecSafety(
 
     /**
      * Same as [finish], from the saved id and note (a background job finishing after Aurora was restarted).
-     * [readOnly]: the command was run on a read_only claim, so a change is a wrong claim: it is reported, and the chat stops being believed.
+     * [readOnly]: the command was run on a read_only claim, for a legacy 1.12.4 job: report changes without penalizing later commands.
      */
     suspend fun finishId(checkpointId: String?, note: String, readOnly: Boolean = false): Finished {
         val id = checkpointId ?: return Finished(null, note)
@@ -315,12 +283,10 @@ class ExecSafety(
         return when {
             reply.unchanged -> Finished(null, say(if (readOnly) "Checked after the run: no file changed." else "No files in the saved places changed."))
             reply.violation -> {
-                ReadOnlyTrust.strike(chatId)
                 Finished(null, say(violation(reply, restorable = false)), violation = true)
             }
             reply.unverified -> Finished(null, say("Could not check afterwards: the folder is too large to scan in time, so read_only was not verified."))
             reply.changedRoots.isNotEmpty() && readOnly -> {
-                ReadOnlyTrust.strike(chatId)
                 Finished(id, say(violation(reply, restorable = true)), violation = true)
             }
             reply.changedRoots.isNotEmpty() -> Finished(id, say("Changed: " + reply.changedRoots.take(4).joinToString(", ") + ". Undo restores them."))
@@ -336,7 +302,7 @@ class ExecSafety(
         return "WARNING: this command was run with read_only=true but it changed files: " + shown.joinToString(", ") +
             (if (count > shown.size) " (and ${count - shown.size} more)" else "") + ". " +
             (if (restorable) "The folder was saved first, so Undo restores it. " else "Its folder is too large to save first, so Aurora cannot undo this. ") +
-            "Aurora now ignores read_only in this chat and saves before every command that may write."
+            "Later commands are assessed independently."
     }
 
     /** Puts a checkpoint's places back. Refuses to overwrite later changes unless [force]. */
@@ -381,10 +347,10 @@ class ExecSafety(
 
     companion object {
         /**
-         * Saving and checking a folder walks or copies many files. Two at a time is plenty: when the AI starts several
+         * Saving and checking a folder walks or copies many files. Only one runs at a time: when the AI starts several
          * commands together, running all their scripts at once only makes the phone hot and the screen stutter.
          */
-        private val HEAVY = Semaphore(2)
+        private val HEAVY = Semaphore(1)
 
         private val memo = object : LinkedHashMap<String, Assessment>(64, 0.75f, true) {
             override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Assessment>?): Boolean = size > 48
@@ -399,40 +365,17 @@ class ExecSafety(
             return a
         }
 
-        /** Folders that were too big to save, for a while: the size check (cut off after 3 s) is not repeated for them. */
-        private val bigRoots = ConcurrentHashMap<String, Long>()
-        private const val BIG_FOR_MS = 10 * 60_000L
-
-        private fun rootsKey(roots: List<String>) = roots.sorted().joinToString("\u0000")
-
-        internal fun knownBig(roots: List<String>): Boolean {
-            val key = rootsKey(roots)
-            val until = bigRoots[key] ?: return false
-            if (System.currentTimeMillis() > until) { bigRoots.remove(key); return false }
-            return true
-        }
-
-        internal fun rememberBig(roots: List<String>) {
-            if (bigRoots.size > 200) bigRoots.clear()
-            bigRoots[rootsKey(roots)] = System.currentTimeMillis() + BIG_FOR_MS
-        }
-
         /** For tests. */
-        internal fun resetCaches() {
-            synchronized(memo) { memo.clear() }
-            bigRoots.clear()
-        }
+        internal fun resetCaches() { synchronized(memo) { memo.clear() } }
 
         /** read_only, backup_paths and the acknowledgement arguments of run_command. */
         fun extraProps(): Array<Pair<String, JSONObject>> = arrayOf(
             "read_only" to prop(
                 "boolean",
-                "Set true when the command only READS (grep, rg, cat, find, ls, strings, a script that analyzes and prints). Saving the " +
-                    "working folder first is the slow part of running a program, so Aurora skips it and checks afterwards what changed. " +
-                    "Aurora also reads the command: if it plainly writes (a > redirect into a file, rm, mv, cp, sed -i, tar x, curl -o…), " +
-                    "read_only is ignored and the folder is saved first as usual. If a read_only command does change files you get a " +
-                    "warning, files in a big folder cannot be restored, and read_only is ignored for the rest of the chat. " +
-                    "Never set it for anything that writes, installs or deletes.",
+                "Set true for commands that only read or analyze and print. Skips ALL checkpoint measurement, copying, " +
+                    "and after-run workspace scans. Applies to this command only. Explicit writes in the command or inspected script " +
+                    "still get a checkpoint. Not a filesystem sandbox: never set for writes, installs or deletes. " +
+                    "Existing risk checks and approvals still apply.",
             ),
             "backup_paths" to JSONObject().put("type", "array").put("items", JSONObject().put("type", "string")).put(
                 "description",

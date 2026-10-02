@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Reproducible JVM checks of the shipped Kotlin code, using the Android stand-ins in backend-tests.
+set -euo pipefail
+project_dir=$(cd "$(dirname "$0")/.." && pwd)
+cd "$project_dir"
+test_dir=${AURORA_TEST_CACHE:-${TMPDIR:-/tmp}/aurora-kotlin-tests}
+mkdir -p "$test_dir"
+maven=https://repo.maven.apache.org/maven2
+fetch() {
+  if [ ! -s "$test_dir/$1" ]; then curl -fsSL --retry 2 "$maven/$2" -o "$test_dir/$1.part" && mv "$test_dir/$1.part" "$test_dir/$1"; fi
+}
+fetch compiler.jar org/jetbrains/kotlin/kotlin-compiler-embeddable/2.2.0/kotlin-compiler-embeddable-2.2.0.jar
+fetch stdlib.jar org/jetbrains/kotlin/kotlin-stdlib/2.2.0/kotlin-stdlib-2.2.0.jar
+fetch script-runtime.jar org/jetbrains/kotlin/kotlin-script-runtime/2.2.0/kotlin-script-runtime-2.2.0.jar
+fetch reflect.jar org/jetbrains/kotlin/kotlin-reflect/1.6.10/kotlin-reflect-1.6.10.jar
+fetch daemon.jar org/jetbrains/kotlin/kotlin-daemon-embeddable/2.2.0/kotlin-daemon-embeddable-2.2.0.jar
+fetch coroutines.jar org/jetbrains/kotlinx/kotlinx-coroutines-core-jvm/1.10.2/kotlinx-coroutines-core-jvm-1.10.2.jar
+fetch annotations.jar org/jetbrains/annotations/13.0/annotations-13.0.jar
+compile() { java -cp "$test_dir/*" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler -no-stdlib -no-reflect -classpath "$test_dir/stdlib.jar:$test_dir/coroutines.jar:$test_dir/annotations.jar" "$@"; }
+src=app/src/main/kotlin/com/aurora/agent
+compile "$src"/safety/*.kt backend-tests/common/*.kt backend-tests/stubs/*.kt backend-tests/safety/*.kt -d "$test_dir/safety.jar"
+for suite in CommandGuardTest ReadOnlyGuardTest CheckpointTest ExecSafetyTest CheckpointEfficiencyTest CheckpointWideTest CheckpointSpeedTest; do
+  java -cp "$test_dir/safety.jar:$test_dir/*" "${suite}Kt"
+done
+compile "$src/tools/FastSearch.kt" "$src/service/GovernorPolicy.kt" backend-tests/common/*.kt backend-tests/search/StubWorkspaceFs.kt backend-tests/termux/StubOs.kt backend-tests/search/FastSearchTest.kt backend-tests/search/SearchQualityTest.kt backend-tests/search/ParallelWalkTest.kt -d "$test_dir/search.jar"
+for suite in FastSearchTest SearchQualityTest ParallelWalkTest; do java -cp "$test_dir/search.jar:$test_dir/*" "${suite}Kt"; done
+compile "$src/service/Termux.kt" "$src/service/TermuxScripts.kt" "$src/service/PerformanceShell.kt" "$src/service/GovernorPolicy.kt" backend-tests/common/*.kt backend-tests/termux/*.kt -d "$test_dir/termux.jar"
+for suite in TermuxBridgeTest GovernorShellTest SetupCommandTest TermuxUpdateTest; do java -cp "$test_dir/termux.jar:$test_dir/*" "${suite}Kt"; done
+compile "$src/service/TermuxJobs.kt" "$src/service/PerformanceShell.kt" "$src/service/GovernorPolicy.kt" backend-tests/common/*.kt backend-tests/jobs/TermuxJobsTest.kt -d "$test_dir/jobs.jar"
+java -cp "$test_dir/jobs.jar:$test_dir/*" TermuxJobsTestKt
+compile "$src/service/GovernorPolicy.kt" backend-tests/governor/GovernorPolicyTest.kt -d "$test_dir/governor.jar"
+java -cp "$test_dir/governor.jar:$test_dir/*" GovernorPolicyTestKt
+# Direct file access (DirectStore) and what the file tools talk to (WorkspaceFs, both modes, undo log). UTF-8 locale:
+# Android file names are UTF-8, and the tests use umlaut and emoji names.
+compile "$src/tools/DirectStore.kt" "$src/service/GovernorPolicy.kt" backend-tests/workspace/StubToolError.kt backend-tests/common/*.kt backend-tests/workspace/DirectStoreTest.kt -d "$test_dir/directstore.jar"
+LC_ALL=C.UTF-8 java -cp "$test_dir/directstore.jar:$test_dir/*" DirectStoreTestKt
+compile "$src/tools/WorkspaceFs.kt" "$src/tools/DirectStore.kt" "$src/tools/FastSearch.kt" "$src/service/GovernorPolicy.kt" "$src/data/UndoStore.kt" backend-tests/workspace/Stub*.kt backend-tests/common/*.kt backend-tests/workspace/WorkspaceFsTest.kt -d "$test_dir/workspace.jar"
+LC_ALL=C.UTF-8 java -cp "$test_dir/workspace.jar:$test_dir/*" WorkspaceFsTestKt
+# Screen reading, the step language, Termux:API actions, the toolbox (ScreenUiTest) and the three tools against a scripted phone
+# (PhoneToolsTest). The real model, tool framework and tool files are compiled; AndroidPhoneBackend only has to compile here.
+compile "$src/model/Model.kt" "$src/model/Providers.kt" "$src/provider/UsageMath.kt" "$src/tools/Tools.kt" "$src/tools/ScreenUi.kt" "$src/tools/PhoneActions.kt" "$src/tools/PhoneTools.kt" "$src/tools/AndroidPhoneBackend.kt" backend-tests/phone/*.kt -d "$test_dir/phone.jar"
+for suite in ScreenUiTest PhoneToolsTest; do java -cp "$test_dir/phone.jar:$test_dir/*" "${suite}Kt"; done

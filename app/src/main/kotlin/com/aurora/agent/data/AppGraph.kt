@@ -78,6 +78,10 @@ object AppGraph {
                     it.setApiKey(com.aurora.agent.session.GOOGLE_MAPS_KEY_ID, null)
                 }
                 com.aurora.agent.service.MapTiles.cartoKey = it.apiKey(com.aurora.agent.service.MapTiles.CARTO_KEY_ID)
+                // One place decides how hard Aurora may work the phone (commands, searches, checkpoints).
+                val settingsStore = it
+                val sampler = com.aurora.agent.service.DeviceSampler(context.applicationContext)
+                com.aurora.agent.service.Governor.install(sampler::sample) { com.aurora.agent.service.PerfMode.parse(settingsStore.state.value.perfMode) }
                 storeRef = it
             }
         }

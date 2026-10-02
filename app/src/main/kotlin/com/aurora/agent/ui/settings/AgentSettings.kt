@@ -207,7 +207,7 @@ fun ToolsCard(settings: Settings, onTimeouts: (Int, Int, Int) -> Unit) {
         LaunchedEffect(checkKey) { bridge = com.aurora.agent.service.TermuxBridge.health(context) }
         val setup = remember { com.aurora.agent.service.TermuxBridge.setupCommand(context) }
         StatusLine("Termux installed", installed)
-        StatusLine("Aurora bridge running in Termux", bridge != null)
+        StatusLine("Aurora bridge running in Termux" + (bridge?.let { " (v${it.version})" } ?: ""), bridge != null)
         if (bridge != null && bridge?.storage == false) {
             Text(
                 "Termux can't see your phone's storage yet, so commands can't reach workspace folders. In Termux run: termux-setup-storage",

@@ -107,6 +107,7 @@ object CommandGuard {
         var anyNonReadOnly = false
         /** Something in the command is seen to change files (see [Assessment.writer]). Always implies [anyNonReadOnly]. */
         var writes = false
+        var needsWorkingTree = false
         /** How many commands deep this is inside a find -exec that is being read to see what it does. */
         var execDepth = 0
         /** Where relative paths resolve right now; changes with cd. */
@@ -268,6 +269,8 @@ object CommandGuard {
         "for", "done", "fi", "esac", "case", "select", "local", "declare", "typeset", "return", "break", "continue", "shift", "let", "getopts", "exit", ":",
     )
 
+    private val EXACT_WRITERS = setOf("rm", "unlink", "rmdir", "mkdir", "touch", "mv", "cp", "ln", "tee", "dd")
+
     private fun base(word: String): String = word.substringAfterLast('/')
 
     private fun analyse(command: String, ctx: Ctx, depth: Int) {
@@ -361,7 +364,14 @@ object CommandGuard {
                     else if (piped) ctx.asks.add("runs code piped into an interpreter")
                 }
             }
-            else -> verb(cmd, args, ctx, piped)
+            else -> {
+                // Only narrow backups for commands whose complete destination set is parsed below.
+                val preciseWriter = cmd in EXACT_WRITERS &&
+                    (cmd !in setOf("cp", "mv", "ln") || args.none { it.startsWith("-") })
+                // Copy/move/link options may hide a destination or create backup siblings.
+                if (cmd !in READ_ONLY && !preciseWriter) ctx.needsWorkingTree = true
+                verb(cmd, args, ctx, piped)
+            }
         }
     }
 
@@ -494,6 +504,7 @@ object CommandGuard {
         val glob = word.any { it in "*?[" }
         val p = norm(word, ctx.env, ctx.cwd)
         if (p == null) {
+            ctx.needsWorkingTree = true
             if (destructive && (recursive || glob)) ctx.asks.add("deletes a path built from a variable the guard cannot resolve ($word)")
             return
         }
@@ -942,13 +953,23 @@ object CommandGuard {
         ASK_RULES.forEach { if (it.matches(text)) ctx.asks.add(it.why) }
         // Paths named anywhere in the text, including inside quotes and code. Computed only if a path is found.
         val mutatingText by lazy(LazyThreadSafetyMode.NONE) { ctx.opaque || MUTATE_WORDS.containsMatchIn(text) || MUTATING_CALLS.containsMatchIn(text) }
-        for (m in PATH_RE.findAll(text)) {
-            val p = norm(m.value.trimEnd('.', ',', ':', ')', ']'), ctx.env, ctx.cwd) ?: continue
+        fun addPath(raw: String) {
+            val p = norm(raw, ctx.env, ctx.cwd) ?: return
             ctx.mentioned.add(p)
             if (isOwnState(p, ctx.env) && mutatingText) ctx.blocks.add(ownStateWhy(p, ctx.env))
             if (isOwnState(p, ctx.env) && OWN_APP_PATH.containsMatchIn(p)) ctx.blocks.add("touches Aurora's private data (API keys, undo backups)")
         }
+        // Preserve quoted paths, including spaces and parentheses. Do not rescan a fragment such as
+        // /storage/emulated/0/EMHQ inside the real path /storage/emulated/0/EMHQ (1).
+        val masked = StringBuilder(text)
+        for (m in QUOTED_PATH_RE.findAll(text)) {
+            addPath(m.groupValues[2])
+            for (i in m.range) masked.setCharAt(i, ' ')
+        }
+        for (m in PATH_RE.findAll(masked)) addPath(m.value.trimEnd('.', ',', ':', ')', ']'))
     }
+
+    private val QUOTED_PATH_RE = Regex("""(["'])((?:/|~/|\$(?:HOME|PREFIX|TMPDIR)|\$\{(?:HOME|PREFIX|TMPDIR)\})[^\r\n]*?)\1""")
 
     private val PATH_RE = Regex(
         "(?<![\\w./" + DS + "~-])((?:~|" + DS + "(?:HOME|PREFIX|TMPDIR)|" + DS + "\\{(?:HOME|PREFIX|TMPDIR)\\})(?:/[^\\s'\"`;|&<>(){}\\\\,]*)?|/[A-Za-z0-9_.@+-][^\\s'\"`;|&<>(){}\\\\,]*)",
@@ -1093,9 +1114,10 @@ object CommandGuard {
                 Zone.OUTSIDE -> if (!p.startsWith("/dev/") && !p.startsWith("/proc/")) uncovered.add(p)
             }
         }
-        // Where the command runs is where programs write by default.
-        (listOfNotNull(env.cwd) + ctx.workDirs).forEach { c -> if (mutating && zoneOf(c, env) == Zone.OK) candidates.add(c) }
-        if (mutating) for (p in ctx.mentioned) if (zoneOf(p, env) == Zone.OK) candidates.add(p)
+        // A precise file edit must not copy a 47,000-file working tree. Unknown programs still save the tree.
+        val needsTree = ctx.opaque || ctx.needsWorkingTree || (mutating && ctx.mutated.isEmpty())
+        (listOfNotNull(env.cwd) + ctx.workDirs).forEach { c -> if (mutating && needsTree && zoneOf(c, env) == Zone.OK) candidates.add(c) }
+        if (mutating && needsTree) for (p in ctx.mentioned) if (zoneOf(p, env) == Zone.OK) candidates.add(p)
         for (x in extra) norm(x, env)?.let { p ->
             when (zoneOf(p, env)) {
                 Zone.OK -> { candidates.add(p); explicit.add(p) }

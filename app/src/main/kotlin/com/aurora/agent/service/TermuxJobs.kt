@@ -58,13 +58,22 @@ object TermuxJobs {
     }
 
     /**
+     * A detached job keeps running after this call, perhaps while the user picks the phone up, and its priority
+     * can't change once it has started. So it never starts above a mild nice value, even when the phone is idle
+     * (burst): the job is not what the user is waiting at the screen for.
+     */
+    private fun detachedPlan(): Plan = Governor.current().let { if (it.nice < DETACHED_NICE) it.copy(nice = DETACHED_NICE) else it }
+
+    private const val DETACHED_NICE = 5
+
+    /**
      * Starts [command] detached in [cwd] with a limit of [timeoutSec] seconds. Prints
      * "AURORA_JOB started" once the runner is up, or "AURORA_JOB failed".
      */
     fun launch(name: String, command: String, cwd: String, timeoutSec: Int, metaJson: String): String = fill(
         LAUNCH,
         "NAME" to checked(name),
-        "CMD" to b64(command),
+        "CMD" to b64(PerformanceShell.wrap(command, detachedPlan())),
         "META" to b64(metaJson),
         "RUNNER" to RUNNER,
         "LIMIT" to timeoutSec.coerceAtLeast(1).toString(),

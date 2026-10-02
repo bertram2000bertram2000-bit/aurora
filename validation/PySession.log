@@ -1,0 +1,40 @@
+test_an_aurora_variable_reaches_the_session (__main__.SessionTest.test_an_aurora_variable_reaches_the_session) ... ok
+test_big_output_is_cut_but_the_session_stays_healthy (__main__.SessionTest.test_big_output_is_cut_but_the_session_stays_healthy) ... ok
+test_concurrent_callers_take_turns_and_all_succeed (__main__.SessionTest.test_concurrent_callers_take_turns_and_all_succeed) ... ok
+test_cwd_follows_the_caller (__main__.SessionTest.test_cwd_follows_the_caller) ... ok
+test_daemon_does_not_hold_the_callers_pipes (__main__.SessionTest.test_daemon_does_not_hold_the_callers_pipes) ... ok
+test_dash_c_works (__main__.SessionTest.test_dash_c_works) ... ok
+test_dead_server_left_a_stale_socket_and_is_replaced (__main__.SessionTest.test_dead_server_left_a_stale_socket_and_is_replaced) ... ok
+test_error_shows_traceback_and_keeps_state (__main__.SessionTest.test_error_shows_traceback_and_keeps_state) ... ok
+test_every_call_is_the_same_process (__main__.SessionTest.test_every_call_is_the_same_process) ... ok
+test_functions_and_classes_survive (__main__.SessionTest.test_functions_and_classes_survive) ... ok
+test_huge_result_repr_is_cut (__main__.SessionTest.test_huge_result_repr_is_cut) ... ok
+test_idle_session_ends_by_itself (__main__.SessionTest.test_idle_session_ends_by_itself) ... ok
+test_invalid_session_names_are_refused (__main__.SessionTest.test_invalid_session_names_are_refused) ... ok
+test_last_expression_is_shown_and_underscore_keeps_it (__main__.SessionTest.test_last_expression_is_shown_and_underscore_keeps_it) ... ok
+test_later_callers_variables_are_not_copied_into_a_running_session (__main__.SessionTest.test_later_callers_variables_are_not_copied_into_a_running_session) ... ok
+test_module_namespace_name (__main__.SessionTest.test_module_namespace_name) ... ok
+test_named_sessions_are_separate (__main__.SessionTest.test_named_sessions_are_separate) ... ok
+test_no_code_is_a_usage_error (__main__.SessionTest.test_no_code_is_a_usage_error) ... ok
+test_none_result_is_not_printed (__main__.SessionTest.test_none_result_is_not_printed) ... ok
+test_reset_forgets_variables_but_keeps_the_process (__main__.SessionTest.test_reset_forgets_variables_but_keeps_the_process) ... ok
+test_sleep_is_interrupted_by_the_time_limit (__main__.SessionTest.test_sleep_is_interrupted_by_the_time_limit) ... ok
+test_slow_import_is_paid_once (__main__.SessionTest.test_slow_import_is_paid_once) ... ok
+test_socket_folder_and_socket_are_private (__main__.SessionTest.test_socket_folder_and_socket_are_private) ... ok
+test_state_persists_between_calls (__main__.SessionTest.test_state_persists_between_calls) ... ok
+test_status_of_a_session_that_never_ran (__main__.SessionTest.test_status_of_a_session_that_never_ran) ... ok
+test_status_reports_names_and_calls (__main__.SessionTest.test_status_reports_names_and_calls) ... ok
+test_stdout_stderr_and_child_processes_are_captured (__main__.SessionTest.test_stdout_stderr_and_child_processes_are_captured) ... ok
+test_stop_ends_the_process_and_next_call_starts_fresh (__main__.SessionTest.test_stop_ends_the_process_and_next_call_starts_fresh) ... ok
+test_subprocess_run_with_capture_returns (__main__.SessionTest.test_subprocess_run_with_capture_returns) ... ok
+test_syntax_error_is_reported_once_without_dying (__main__.SessionTest.test_syntax_error_is_reported_once_without_dying) ... ok
+test_system_exit_does_not_kill_the_session (__main__.SessionTest.test_system_exit_does_not_kill_the_session) ... ok
+test_time_limit_cannot_be_swallowed_by_except_exception (__main__.SessionTest.test_time_limit_cannot_be_swallowed_by_except_exception) ... ok
+test_time_limit_stops_a_busy_loop_and_keeps_the_session (__main__.SessionTest.test_time_limit_stops_a_busy_loop_and_keeps_the_session) ... ok
+test_unicode_both_ways (__main__.SessionTest.test_unicode_both_ways) ... ok
+
+----------------------------------------------------------------------
+Ran 34 tests in 16.981s
+
+OK
+exit=0

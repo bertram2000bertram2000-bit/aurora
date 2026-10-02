@@ -42,6 +42,8 @@ data class Settings(
     val nativeWebSearch: Boolean = true,
     /** Aurora's search asks this SearXNG first, then DuckDuckGo, Bing and Mojeek. */
     val searxngUrl: String = com.aurora.agent.service.Searxng.DEFAULT_URL,
+    /** Settings → Performance: AUTO (decided from the phone's state), MAX or GENTLE. See [com.aurora.agent.service.PerfMode]. */
+    val perfMode: String = "AUTO",
 ) {
     val activePrompt: PromptProfile get() = prompts.firstOrNull { it.id == activePromptId } ?: prompts.first()
 
@@ -151,6 +153,11 @@ class SettingsStore(context: Context) {
 
     fun setNativeWebSearch(on: Boolean) = edit { it.copy(nativeWebSearch = on) }
 
+    fun setPerfMode(mode: com.aurora.agent.service.PerfMode) {
+        edit { it.copy(perfMode = mode.name) }
+        com.aurora.agent.service.Governor.invalidate()
+    }
+
     fun setSearxngUrl(url: String) = edit { it.copy(searxngUrl = url.trim().trimEnd('/').ifBlank { com.aurora.agent.service.Searxng.DEFAULT_URL }) }
 
     // ---------------------------------------------------------------- model list cache
@@ -221,6 +228,7 @@ class SettingsStore(context: Context) {
             maxParallelSubagents = prefs.getInt("maxSubagents", 3),
             nativeWebSearch = prefs.getBoolean("nativeSearch", true),
             searxngUrl = prefs.getString("searxngUrl", null) ?: com.aurora.agent.service.Searxng.DEFAULT_URL,
+            perfMode = com.aurora.agent.service.PerfMode.parse(prefs.getString("perfMode", null)).name,
         )
     }
 
@@ -248,6 +256,7 @@ class SettingsStore(context: Context) {
             .putInt("maxSubagents", s.maxParallelSubagents)
             .putBoolean("nativeSearch", s.nativeWebSearch)
             .putString("searxngUrl", s.searxngUrl)
+            .putString("perfMode", s.perfMode)
             .apply()
     }
 

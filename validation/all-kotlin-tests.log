@@ -1,0 +1,1111 @@
+ok   copy target option retains working tree
+ok   copy backup option retains working tree
+ok   rm home
+ok   rm home glob
+ok   rm HOME var
+ok   rm HOME braces
+ok   rm root
+ok   rm root glob
+ok   rm sdcard glob
+ok   rm storage root
+ok   rm termux link
+ok   rm star in home
+ok   rm dot in home
+ok   rm PREFIX
+ok   rm PREFIX bin
+ok   rm prefix abs
+ok   bash -c rm
+ok   sh -c nested
+ok   eval
+ok   find delete home
+ok   find delete sdcard
+ok   chmod -R home
+ok   mv home
+ok   no preserve
+ok   pm uninstall termux
+ok   pm uninstall user
+ok   pm clear termux
+ok   pm disable shizuku
+ok   cmd package
+ok   am force-stop shizuku
+ok   dd device
+ok   mkfs
+ok   reboot recovery
+ok   factory reset
+ok   aurora data
+ok   aurora data user0
+ok   checkpoints rm
+ok   checkpoints write
+ok   checkpoints python
+ok   fork bomb
+ok   adb off
+ok   curl post
+ok   curl data
+ok   curl pipe sh
+ok   wget pipe bash
+ok   git push
+ok   pkg remove
+ok   pip uninstall
+ok   reboot
+ok   nohup
+ok   input tap
+ok   settings put
+ok   sms
+ok   python requests post
+ok   python rmtree home
+ok   write /etc
+ok   rm system
+ok   sudo
+ok   su -c
+ok   unresolved var rm
+ok   tar into home
+ok   ssh
+ok   aws
+ok   pm grant
+ok   content delete
+ok   pipe into python
+ok   kill
+ok   ls
+ok   cat pipe grep
+ok   curl get jq
+ok   git status
+ok   python script in workspace
+ok   redirect creates file
+ok   redirect to null
+ok   rm in workspace
+ok   pip install
+ok   cp two
+ok   sd card file
+ok   storage link
+ok   cd then rm
+ok   mkdir git init
+ok   ffmpeg
+ok   heredoc python writes sdcard
+ok   quoted semicolon
+ok   sed -i
+ok   pkg install
+ok   curl -o
+ok   extra paths
+ok   extra broad
+ok   tmp ok
+ok   pwd var in rm
+ok   subshell rm broad
+ok   backtick rm
+ok   script roots
+ok   script network
+ok   script rm home
+ok   script uninstall
+ok   explicit: program in folder names nothing
+ok   explicit: sed -i file
+ok   explicit: backup_paths
+ok   explicit: reads
+ok   code rm home
+ok   code fork bomb
+ok   code uninstall termux
+ok   code aurora data
+ok   code checkpoints
+ok   code curl post
+ok   code pipe to sh
+ok   code git push
+ok   code reboot
+ok   code pkg remove
+ok   code input
+ok   code etc write
+ok   several codes
+ok   blocked has no override codes
+ok   explain rm
+ok   explain curl post
+ok   explain curl get save
+ok   explain git push
+ok   explain nested
+ok   explain redirect
+ok   explain mv
+ok   explain sudo
+ok   explain python file
+ok   explain reads
+ok   explain rm home
+ok   no wrapper hides 'rm -rf ~'
+ok   no wrapper hides 'rm -rf /storage/emulated/0'
+ok   no wrapper hides 'rm -rf ~/*'
+ok   a wrapped delete still names what it deletes
+ok   a wrapped read is still a read
+ok   sudo with options still asks, and the command after it is read
+
+ALL PASSED
+ok   READ   grep -r foo . 2>/dev/null
+ok   READ   ls -la > /dev/null 2>&1
+ok   READ   ls > /dev/stderr
+ok   READ   rg -n TODO src | head -20
+ok   READ   rg -n TODO src 2>&1 | head
+ok   READ   cat a b | sort | uniq -c | sort -rn | head
+ok   READ   du -sh * | sort -h
+ok   READ   wc -l *.kt
+ok   READ   stat -c %s file
+ok   READ   file x.bin
+ok   READ   readelf -a lib.so | head
+ok   READ   nm -D lib.so
+ok   READ   strings -a -t x lib.so | grep foo
+ok   READ   xxd file.bin | head
+ok   READ   od -c f | head
+ok   READ   jq . data.json
+ok   READ   base64 -d f.b64
+ok   READ   zcat f.gz | head
+ok   READ   git status && git log --oneline | head
+ok   READ   git -C repo status -s
+ok   READ   git diff HEAD~1
+ok   READ   git branch
+ok   READ   git branch -a
+ok   READ   git tag
+ok   READ   git tag -l
+ok   READ   git config --list
+ok   READ   git config user.name
+ok   READ   git remote -v
+ok   READ   git stash list
+ok   READ   git ls-remote origin
+ok   READ   command -v ffmpeg
+ok   READ   for f in *.txt; do wc -l "$f"; done
+ok   READ   while read l; do echo $l; done < f.txt
+ok   READ   bash -c 'ls -la'
+ok   READ   sh -c "grep -c x f"
+ok   READ   timeout 5 ping -c 1 8.8.8.8
+ok   READ   curl -s https://example.com | head
+ok   READ   curl -sI https://example.com
+ok   READ   curl -s -o /dev/null -w '%{http_code}' https://example.com
+ok   READ   wget -qO- https://example.com
+ok   READ   wget --spider https://example.com
+ok   READ   unzip -l a.zip
+ok   READ   unzip -p a.zip x.txt | head
+ok   READ   unzip -Z a.zip
+ok   READ   tar tf a.tar
+ok   READ   tar -tzf a.tar.gz
+ok   READ   tar --list -f a.tar
+ok   READ   7z l a.7z
+ok   READ   gzip -c f | wc -c
+ok   READ   gunzip -l f.gz
+ok   READ   sed -n '1,5p' f.txt
+ok   READ   sed -e 's/a/b/' f.txt
+ok   READ   sed 's/foo bar/baz/' f.txt
+ok   READ   sed '/error/d' f.txt
+ok   READ   sed -n '/warn/p' f.txt
+ok   READ   awk '{print $1}' data.csv
+ok   READ   awk -F'|' '{print $2}' data.csv
+ok   READ   awk -F, '$3 > 5' data.csv
+ok   READ   awk 'NR > 1 && $2 == "x" || $3 == "y" {print}' f
+ok   READ   awk '/foo|bar/ {print $1}' f
+ok   READ   awk '{print > "/dev/stderr"}' f
+ok   READ   find . -name '*.py'
+ok   READ   find . -name '*.py' -exec grep -l foo {} +
+ok   READ   find /storage/emulated/0 -name '*.so' -exec strings {} \;
+ok   READ   find . -type f -exec wc -l {} +
+ok   READ   find . -name '*.log' -print0 | xargs -0 grep -l ERROR
+ok   READ   sqlite3 -readonly app.db 'select * from t'
+ok   READ   pip list
+ok   READ   pip3 show requests
+ok   READ   pip --version
+ok   READ   npm ls
+ok   READ   npm view left-pad version
+ok   READ   pkg list-installed
+ok   READ   dpkg -l
+ok   READ   apt list --installed
+ok   READ   apt-get -s install ffmpeg
+ok   READ   sort -n f
+ok   READ   uniq f
+ok   READ   tree -L 2
+ok   READ   logcat -d | head
+ok   WRITE  cat a > out.txt
+ok   WRITE  cat a >> out.txt
+ok   WRITE  echo hi > notes.txt
+ok   WRITE  echo hi >notes.txt
+ok   WRITE  ls 2> err.txt
+ok   WRITE  cat a b > /tmp/out.txt
+ok   WRITE  rm x
+ok   WRITE  rm -rf build
+ok   WRITE  mv a b
+ok   WRITE  cp a b
+ok   WRITE  ln -s a b
+ok   WRITE  touch x
+ok   WRITE  mkdir -p a/b
+ok   WRITE  chmod +x run.sh
+ok   WRITE  tee out.txt
+ok   WRITE  echo x | tee -a log.txt
+ok   WRITE  dd if=a of=b
+ok   WRITE  sed -i 's/a/b/' f.txt
+ok   WRITE  perl -pi -e 's/a/b/' f.txt
+ok   WRITE  find . -name '*.py' -delete
+ok   WRITE  find . -name '*.py' -exec rm {} \;
+ok   WRITE  find . -name '*.py' -exec mv {} /tmp \;
+ok   WRITE  find . -name '*.tmp' -fprint out.txt
+ok   WRITE  find . -type f | xargs rm
+ok   WRITE  sort -o notes.txt notes.txt
+ok   WRITE  sort --output=notes.txt notes.txt
+ok   WRITE  shuf -o out.txt in.txt
+ok   WRITE  uniq in.txt out.txt
+ok   WRITE  tree -o t.txt
+ok   WRITE  xxd -r hex.txt bin.out
+ok   WRITE  logcat -f log.txt
+ok   WRITE  unzip a.zip
+ok   WRITE  unzip -o a.zip -d out
+ok   WRITE  tar xf a.tar
+ok   WRITE  tar czf out.tgz src
+ok   WRITE  tar -xzf a.tar.gz -C out
+ok   WRITE  zip -r out.zip src
+ok   WRITE  gzip f
+ok   WRITE  gunzip f.gz
+ok   WRITE  curl -O https://example.com/a.zip
+ok   WRITE  curl -sSLo out.html https://example.com
+ok   WRITE  curl -o out.html https://example.com
+ok   WRITE  curl -c jar.txt https://example.com
+ok   WRITE  curl -D hdr.txt https://example.com
+ok   WRITE  curl --trace t.txt https://example.com
+ok   WRITE  wget https://example.com/a.zip
+ok   WRITE  wget -O a.zip https://example.com/a.zip
+ok   WRITE  git add .
+ok   WRITE  git commit -am x
+ok   WRITE  git checkout main
+ok   WRITE  git branch newbr
+ok   WRITE  git branch -D old
+ok   WRITE  git tag v1
+ok   WRITE  git config user.name Bob
+ok   WRITE  git config --global user.name Bob
+ok   WRITE  git remote add o url
+ok   WRITE  git stash
+ok   WRITE  git pull
+ok   WRITE  git clean -fd
+ok   WRITE  pip install requests
+ok   WRITE  pip uninstall -y requests
+ok   WRITE  npm install
+ok   WRITE  npm i left-pad
+ok   WRITE  pkg install ffmpeg
+ok   WRITE  apt-get install x
+ok   WRITE  bash -c 'rm x'
+ok   WRITE  sh -c 'echo hi > f'
+ok   UNKNOWNpython3 analyze.py
+ok   UNKNOWNpython3 -c 'print(1)'
+ok   UNKNOWNnode app.js
+ok   UNKNOWN./run.sh
+ok   UNKNOWNbash script.sh
+ok   UNKNOWNmake
+ok   UNKNOWNnpm run build
+ok   UNKNOWNsqlite3 app.db 'select * from t'
+ok   UNKNOWNsqlite3 -readonly app.db "select writefile('x','y')"
+ok   UNKNOWNsqlite3 -readonly app.db '.output x'
+ok   UNKNOWNawk '{print > "out.txt"}' f
+ok   UNKNOWNawk '{print | "sort"}' f
+ok   UNKNOWNawk 'BEGIN{system("rm x")}'
+ok   UNKNOWNawk -f prog.awk f
+ok   UNKNOWNawk -i inplace '{print}' f
+ok   UNKNOWNawk -p prof.out '{print}' f
+ok   UNKNOWNawk --profile=prof.out '{print}' f
+ok   UNKNOWNawk -o pretty.awk '{print}' f
+ok   UNKNOWNawk --pretty-print '{print}' f
+ok   UNKNOWNawk --dump-variables '{print}' f
+ok   READ   awk -F: '{print $1}' /etc/passwd
+ok   READ   awk -v n=3 'NR<=n{print}' f
+ok   UNKNOWNsed -n 'w out.txt' f
+ok   UNKNOWNsed 's/a/b/w out.txt' f
+ok   UNKNOWNsed -f script.sed f
+ok   UNKNOWNsed 's/a/b/e' f
+ok   UNKNOWNfind . -exec python3 chk.py {} \;
+ok   UNKNOWNffmpeg -i a.mp4 b.mp3
+ok   UNKNOWNrg --pre ./filter foo .
+ok   UNKNOWNrg --pre=./filter foo .
+ok   UNKNOWNag --pager ./p foo
+ok   UNKNOWNrg --hostname-bin ./h foo
+ok   WRITE  less -o out.txt f
+ok   WRITE  less --log-file=out.txt f
+ok   READ   more f
+ok   WRITE  file -C -m magic
+ok   WRITE  file --compile -m magic
+ok   READ   history
+ok   UNKNOWNhistory -w
+ok   UNKNOWNhistory -c
+ok   WRITE  echo hi <> f
+ok   WRITE  echo hi >| out.txt
+ok   WRITE  echo hi >|out.txt
+ok   WRITE  git diff --output=out.patch
+ok   WRITE  git log --output=out.txt
+ok   WRITE  git show --output out.txt HEAD
+ok   WRITE  tar tf x.tar -I ./prog
+ok   WRITE  tar tf x.tar --use-compress-program=./prog
+ok   WRITE  tar tf x.tar --checkpoint=1 --checkpoint-action=exec=./p
+ok   READ   tar tf x.tar
+ok   READ   go version
+ok   READ   go list ./...
+ok   UNKNOWNgo env
+ok   UNKNOWNgo build ./...
+ok   READ   cargo --version
+ok   UNKNOWNcargo metadata
+ok   UNKNOWNcargo build
+ok   no WRITE case is called READ
+ok   read then write
+ok   read then program
+ok   write then program
+ok   cd then read
+ok   redirect in the middle of a pipe
+ok   here-doc to a file
+ok   command substitution that writes
+ok   backticks that write
+ok   2>/dev/null is not a write
+ok   > hits.txt is a write and names the file
+ok   a program has the working folder as its root
+ok   find -exec curl -d asks
+ok   find ~ -exec rm -rf is blocked
+
+ALL PASSED
+ok   id valid
+ok   snapshot ok
+ok   seal sees change
+ok   revert ok
+ok   workspace identical after revert
+ok   single file restored
+ok   created file removed
+ok   replaced content kept
+ok   second revert is a no-op
+ok   unchanged detected
+ok   unchanged checkpoint removed
+ok   later change refused
+ok   file untouched by refused revert
+ok   forced revert works
+ok   too big refused
+ok   too big leaves nothing behind
+ok   snapshot with heavy folders ok
+ok   heavy folders not in the archive
+ok   seal sees real change
+ok   revert with heavy folders ok
+ok   source restored
+ok   node_modules left as it is
+ok   created build folder carried over
+ok   changes only inside heavy folders count as unchanged
+ok   a heavy folder named as a root is saved
+ok   deleted node_modules restored when named
+ok   home folder never replaced
+ok   odd names snapshot
+ok   odd names revert
+ok   list shows checkpoints
+ok   pruned to the newest 3
+ok   heads: first script
+ok   heads: missing file is empty
+ok   heads: odd file name
+ok   bad id rejected
+ok   small folder is saved in AUTO mode
+ok   saved checkpoint sees the change
+ok   and restores it
+ok   big folder is watched in AUTO mode
+ok   nothing was copied
+ok   watch: a command that changes nothing is clean
+ok   watch: the checkpoint is gone afterwards
+ok   watch notices: a new file
+ok   watch notices: an edited file
+ok   watch notices: a deleted file
+ok   watch notices: a renamed file
+ok   watch notices: a permission change
+ok   watch notices: a rewrite that keeps the old time stamp
+ok   watch notices: a new folder
+ok   caches, build folders and git's index refresh are not findings
+ok   a real change inside .git is a finding
+ok   a root that appears is a finding
+ok   a root that disappears is a finding
+ok   an untouched single file is clean
+ok   many changes: capped list, true count
+ok   watched checkpoints are not listed
+ok   a watched checkpoint cannot be reverted
+ok   watch refuses a relative path
+ok   FULL mode always saves
+
+ALL PASSED
+ok no checkpoint/scans: grep -r before .
+ok no checkpoint/scans: du -sh .
+ok no checkpoint/scans: find . -type f
+ok no checkpoint/scans: strings data.txt
+ok no checkpoint/scans: python3 -c 'print(42)'
+ok visible write gets Undo
+ok file edit saves only that file
+ok write sealed
+ok restore works
+ok same chat still accepts read-only analysis
+ok only a script head is read; no full-tree IO
+ok inspected script with a visible write is saved
+ok opaque read-only claim never measures tree
+ok no false verification claim
+ok unmarked unknown program still has backup
+ok read-only preserves risk acknowledgement
+ok read-only preserves destructive block
+ok quoted path never invents EMHQ sibling
+ok checkpoint work serialized
+ok seal work serialized
+ALL PASSED (20 checks)
+ALL PASSED (apparent bytes, root deduplication, trash, same-size edit, restore)
+   (info) running as nobody (unprivileged)
+   (info) tree: 938 entries
+ok   the test tree is wide
+ok   snapshot of a wide folder succeeds
+ok   it was archived in several parts, the folders last (r1.tar)
+ok   the layout marker lists the number of parts
+ok   no work files are left behind
+ok   the walk's temporary folders are gone
+ok   the fingerprint is the new, NUL-separated version
+ok   heavy folders are not in the archives
+ok   a FILE named build is in the archives (only folders are heavy)
+ok   seal (1 job) sees the change
+ok   revert succeeds and is exact
+ok   every name, type, mode, size, time, link and content is back
+ok   the read-only folders came back read-only and complete
+ok   the heavy folders were left as the command made them
+ok   the hard link came back as a file with the same content
+ok   a second revert is a no-op
+ok   an unchanged tree seals as unchanged whatever the width (1, 2, 3, 5, 8, default)
+ok   and a one-byte change deep inside is seen at every width
+ok   round trip: narrow and deep (14 levels, one file each)
+ok   round trip: one flat folder of 1,500 files
+ok   round trip: an empty folder
+ok   round trip: a folder holding nothing but heavy folders
+ok   round trip: 700 folders with one file each
+ok   round trip: the wide tree again at 1 job(s)
+ok   round trip: the wide tree again at 8 job(s)
+ok   a small folder is one archive (the folders and files together)
+ok   folder, file and a root that did not exist all come back
+ok   a one-archive checkpoint from 1.12 restores exactly
+ok   and left the heavy folder alone
+ok   the seal of a version-2 checkpoint still uses its own fingerprint
+ok   a missing archive part is reported, not silently skipped
+ok   and the folder is put back as the command left it
+ok   a file that cannot be read fails the snapshot (nothing is promised that cannot be undone)
+ok   and leaves no checkpoint behind
+ok   a folder that cannot be listed fails the snapshot
+ok   and leaves nothing behind
+ok   the size limit still refuses a big folder
+ALL PASSED
+   (info) 2400 files; emulated storage: 0.19 ms per directory entry, 1.26 ms per open
+   (info, emulated) 1.12.5 flow: 6434 ms before the command + 1050 ms after = 7484 ms
+   (info, emulated) new flow, 1 job(s): 5522 ms before + 1092 ms after = 6614 ms  (1.1x faster than 1.12.5)
+   (info, emulated) new flow, 2 job(s): 2719 ms before + 627 ms after = 3346 ms  (2.2x faster than 1.12.5)
+   (info, emulated) new flow, 4 job(s): 1491 ms before + 398 ms after = 1889 ms  (4.0x faster than 1.12.5)
+   (info, emulated) new flow, 8 job(s): 927 ms before + 295 ms after = 1222 ms  (6.1x faster than 1.12.5)
+ok   one job is already faster than before (one walk instead of three; the copying itself is serial)
+ok   four jobs are at least 2.5 times faster than 1.12.5
+ok   eight jobs are at least 3 times faster than 1.12.5
+ok   more jobs never make it slower
+ALL PASSED
+ok   a full walk sees every file
+   (info) a full walk of 72000 files takes 452 ms here
+ok   an interrupted walk stops with InterruptedException
+ok   and quickly, well before a full walk would end
+ok   cancelling a read tool returns at once
+   (info) old form: Stop returned after 233 ms (the walk ran on regardless)
+ok   the old form really does run on after Stop (what this fix is for)
+   (info) old form: 541 more files opened in the 600 ms after Stop
+ok   after Stop the search opens no more than a handful of files
+ok   the old form kept going far longer
+
+ALL PASSED
+ALL PASSED (ordered matches, bounded lookahead, symlink containment)
+   (info) tree: 626 files
+ok   the tree has files in many folders
+ok   the one-at-a-time walk matches the independent listing
+ok   the parallel walk returns exactly the same files in the same order
+ok   nothing from a symlinked folder, file, loop or from skipped folders
+ok   the symlink targets were not touched
+ok   every limit returns the same prefix as the full walk
+ok   size, date and a readable stream come with each file
+ok   20 overlapping parallel walks all agree
+   (info, emulated 0.3 ms per entry, 2400 files, 2 walk threads) serial 1039 ms, parallel 538 ms, 1.9x
+ok   the emulated-slow walk gives the same files
+ok   and finishes faster than the serial one
+ok   an interrupted parallel walk throws InterruptedException
+ok   within 150 ms of the interrupt
+ok   and the look-ahead listings stop too
+ok   the walker still works after a Stop
+ok   a folder removed between walks is simply absent
+ALL PASSED
+app/src/main/kotlin/com/aurora/agent/service/Termux.kt:351:29: warning: 'constructor(p0: String!): URL' is deprecated. Deprecated in Java.
+                val conn = (URL("$BASE/run").openConnection() as HttpURLConnection).apply {
+                            ^^^
+app/src/main/kotlin/com/aurora/agent/service/Termux.kt:398:25: warning: 'constructor(p0: String!): URL' is deprecated. Deprecated in Java.
+            val conn = (URL("$BASE/health").openConnection() as HttpURLConnection).apply {
+                        ^^^
+app/src/main/kotlin/com/aurora/agent/service/Termux.kt:515:29: warning: 'constructor(p0: String!): URL' is deprecated. Deprecated in Java.
+                val conn = (URL("$BASE/kill").openConnection() as HttpURLConnection).apply {
+                            ^^^
+app/src/main/kotlin/com/aurora/agent/service/Termux.kt:533:25: warning: 'constructor(p0: String!): URL' is deprecated. Deprecated in Java.
+            val conn = (URL(BASE + path).openConnection() as HttpURLConnection).apply {
+                        ^^^
+backend-tests/termux/TermuxUpdateTest.kt:28:13: warning: 'constructor(p0: String!): URL' is deprecated. Deprecated in Java.
+    val c = URL("http://127.0.0.1:8732/health").openConnection() as HttpURLConnection
+            ^^^
+backend-tests/termux/TermuxUpdateTest.kt:36:13: warning: 'constructor(p0: String!): URL' is deprecated. Deprecated in Java.
+    val c = URL("http://127.0.0.1:8732/run").openConnection() as HttpURLConnection
+            ^^^
+backend-tests/termux/TermuxUpdateTest.kt:177:39: warning: 'constructor(p0: String!): URL' is deprecated. Deprecated in Java.
+        runCatching { rawRun("true"); URL("http://127.0.0.1:8732/shutdown").openConnection().let { (it as HttpURLConnection).apply { requestMethod = "POST"; doOutput = true; setRequestProperty("X-Aurora-Token", token); outputStream.write("{}".toByteArray()); responseCode } } }
+                                      ^^^
+ok   ten commands all ran through the bridge
+ok   the bridge saw ten commands
+ok   and answered one health request
+ok   health() always asks the bridge
+ok   after the trust expires one more health request is made
+ok   a stopped bridge is noticed on the very next command
+ok   no output is invented
+ok   after the bridge returns the command runs
+ok   and a fresh health request was made
+ok   the command ran exactly once
+ok   a bridge that just stopped falls through to the intent route
+ok   the intent route started the command once
+ok   nothing reached the stopped bridge
+ok   Termux missing gives its message
+
+ALL PASSED
+ok   burst (4 slots) lets four commands run at once
+ok   balanced (3 slots) lets three
+ok   gentle (2 slots) lets two
+ok   a single slot runs one at a time
+ok   the smallest share still never exceeds the gate (12)
+ok   mixed command sizes finish (no deadlock) and never exceed 12 permits
+ok   a cancelled waiter returns its partial permits: the whole gate is free again
+ok   a whole-gate command runs before the stream of small ones ends
+ok   burst: every core is announced to build tools
+ok   balanced: six jobs, nice 2
+ok   gentle: two jobs, nice 10
+ok   settings the user already made are kept
+ok   ripgrep is told the thread count through a config file
+ok   an own ripgrep config is not overridden
+ok   a different plan writes its own config file, not the old one
+ok   burst leaves the priority alone (and so do its children)
+ok   balanced lowers it by 2, and a child process inherits that
+ok   gentle lowers it by 10
+ok   only the gentle prelude touches disk priority
+ok   output of the command is exactly its own
+ok   exit status is preserved
+ok   the command still sees the shell's own variables
+ok   running the prelude twice (nested wrappers) is harmless
+ok   with renice missing from PATH nothing is printed and the command still runs
+ok   a prelude with an unset-variable guard survives set -u
+ALL PASSED
+ok   setup runs to the end
+ok   a phone without Node asks for the LTS package, with the other missing tools
+ok   python is not reinstalled when it is there
+ok   the bridge is started
+ok   the bridge file is the shipped one
+ok   the Python session helper is written
+ok   aurora-py is on the PATH and runnable
+ok   the token is saved and private
+ok   autostart is set up once
+ok   external apps are allowed
+ok   with Node present the package list no longer has it
+ok   autostart is still there once
+ok   the properties line is not doubled
+ok   nothing missing: nothing installed
+
+ALL PASSED
+ok   LATEST equals the VERSION inside the shipped bridge
+ok   the previous bridge (v3) is serving
+     emulated slow profile (0.8 s of profile scripts): v3 took 3235 ms for 4 commands
+ok   health() reports the old version once
+ok   the old bridge is replaced by the new one without anyone pasting a command
+     update took 2460 ms
+ok   it is a different process
+ok   the new bridge file is in place
+ok   the previous bridge was kept as bridge.py.prev
+ok   the Python session helper was installed
+ok   aurora-py is on the PATH
+ok   no side files are left behind
+ok   the token is untouched
+ok   a current bridge is left alone
+ok   a command sees what the login profile exports
+ok   the bridge reports that it caches the environment
+     emulated slow profile: v4 took 27 ms for the same 4 commands (v3: 3235 ms)
+ok   with a slow profile the commands are several times faster than v3
+ok   a command is not a login shell any more
+ok   PATH from the profile reaches the command
+ok   a changed profile is picked up by the next command
+ok   exit codes come through
+ok   aurora-py keeps its variables between runner calls
+ok   ifIdle declines while a command runs
+ok   and runs once it is quiet
+ok   the gate is fully released afterwards
+ok   a script with a syntax error is rejected
+ok   nothing was replaced
+ok   the running bridge is the same process
+ok   the update command itself reports success
+ok   the bridge file is put back
+ok   the old bridge never stopped serving
+ok   the update command reports success
+ok   a bridge is serving again, started from the restored file
+ok   the file on disk is the working one
+ok   and it runs commands
+ok   an old bridge gets one update command
+ok   the refusal is remembered for these scripts
+ok   later health checks don't send it again
+
+ALL PASSED
+ok   name is stable
+ok   name is safe
+ok   name of odd ids differs
+ok   empty ids still give a name
+ok   bad name rejected
+ok   bad name rejected (injection)
+ok   launch returns started
+ok   check waits until done
+ok   stdout kept
+ok   stderr kept
+ok   exit code kept
+ok   meta kept
+ok   cleanup removes the folder
+ok   launch of a long job returns fast
+ok   long job is running
+ok   stop answers
+ok   stop is quick
+ok   stopped job is no longer running
+ok   stopped marker
+ok   stopped job leaves nothing behind
+ok   limit job starts
+ok   limit job ends
+ok   time limit gives 124
+ok   stubborn job starts
+ok   stubborn job stopped within 15s
+ok   stubborn job is done
+ok   tricky starts
+ok   tricky done
+ok   tricky output exact
+ok   odd folder starts
+ok   odd folder done
+ok   odd folder used
+ok   missing folder starts
+ok   missing folder done
+ok   missing folder error
+ok   killed job starts
+ok   killed runner is gone
+ok   big job starts
+ok   big job done
+ok   big output is cut with a note
+ok   restart job starts
+ok   result is waiting after the 'restart'
+ok   poll test job starts
+ok   a running job reads as running with no cat or grep
+ok   stop works with no cat or grep
+ok   a stopped job reads as done with no cat or grep
+ok   a zombie runner is not 'running'
+ok   a zombie is told apart from a live process by the same script
+ok   parse running
+ok   parse nothing
+ok   parse unknown word
+total time 16974 ms
+ALL OK
+ok   screen on, cool, charged: balanced
+ok   balanced leaves one core to the UI (6 of 8 jobs, cap 6)
+ok   balanced is only slightly nice (+2), not +10
+ok   balanced allows three commands at once
+ok   screen off: burst
+ok   burst uses every core at normal priority
+ok   burst allows four commands at once
+ok   a warm phone is gentle
+ok   gentle is nice +10, a third of the cores (min 2), two commands
+ok   gentle thread priority is the background one
+ok   battery saver is gentle
+ok   low memory is gentle
+ok   a low battery (10%) not charging is gentle
+ok   a low battery while charging is not
+ok   15% is not low
+ok   Max speed on a busy screen-on phone is burst
+ok   Max speed overrides battery saver and a low battery
+ok   Max speed overrides a warm phone
+ok   Gentle stays gentle with the screen off
+ok   a hot phone (severe) is always gentle, mode AUTO
+ok   a critical phone is always gentle, mode AUTO
+ok   an almost empty battery (3%) is always gentle, mode AUTO
+ok   an almost empty battery on the charger is not a hard limit, mode AUTO
+ok   a hot phone (severe) is always gentle, mode MAX
+ok   a critical phone is always gentle, mode MAX
+ok   an almost empty battery (3%) is always gentle, mode MAX
+ok   an almost empty battery on the charger is not a hard limit, mode MAX
+ok   a hot phone (severe) is always gentle, mode GENTLE
+ok   a critical phone is always gentle, mode GENTLE
+ok   an almost empty battery (3%) is always gentle, mode GENTLE
+ok   an almost empty battery on the charger is not a hard limit, mode GENTLE
+ok   with nothing known the plan is the plain balanced one
+ok   unknown battery and thermal with the screen off is burst
+ok   burst on a busy phone halves the width
+ok   gentle is not halved again
+ok   plans are sane for all core counts and modes
+ok   a one-core phone never gets two workers
+ok   permits per command: 4 slots -> 3
+ok   3 slots -> 4
+ok   2 slots -> 6
+ok   1 slot -> all 12
+ok   0 or negative slots count as one
+ok   a silly slot count still takes one permit
+ok   slots x permits never exceeds the gate
+ok   a plan is reused within its lifetime
+ok   so a changed phone state is not seen yet
+ok   invalidate() makes the next plan fresh
+ok   and picks up a changed mode
+ok   asking for the plan is cheap (under 2 microseconds)
+ok   a failing sampler falls back to a usable plan
+ok   PerfMode parsing
+ALL PASSED
+ok   write creates missing parent folders
+ok   stat file
+ok   stat folder
+ok   stat root is a folder
+ok   stat missing is null
+ok   stat below a file is null, not an error
+ok   modified time is reported
+ok   read whole file
+ok   read with limit
+ok   read limit larger than file
+ok   read known=true skips the stat but reads the same
+ok   overwrite truncates a longer file
+ok   binary round trip (300 KB)
+ok   empty file round trip
+ok   odd file names round trip
+ok   listing returns every odd name exactly
+ok   createEmpty makes an empty file
+ok   createEmpty refuses an existing file and keeps it
+ok   mkdir makes nested folders
+ok   mkdir on an existing folder is fine
+ok   mkdir over a file is refused
+ok   read missing
+ok   read a folder
+ok   write over a folder
+ok   write below a file
+ok   ensureParent on the root
+ok   ensureParent missing folder is named
+ok   ensureParent create makes it
+ok   list missing folder
+ok   '..' is refused even if a caller forgot to resolve it
+ok   '.' is refused
+ok   a name with a slash is refused
+ok   a name with NUL is refused
+ok   an empty name is refused
+ok   a 300-byte name is refused in plain words
+ok   a 255-byte name works
+ok   name length is counted in bytes, not characters
+ok   stat of a link says so
+ok   stat below a folder link is refused
+ok   read below a folder link is refused
+ok   read of a file link is refused
+ok   read of a file link with known=true still can't follow it
+ok   openRead of a file link is refused
+ok   write through a file link is refused
+ok   write through a folder link is refused
+ok   write through a dangling link is refused and creates nothing outside
+ok   write below a nested link to the parent folder is refused
+ok   mkdir through a link is refused
+ok   list of a folder link is refused
+ok   move of a link is refused
+ok   move into a folder link is refused
+ok   listing leaves links out
+ok   outside folder untouched so far
+ok   delete removes a link itself, never what it points to
+ok   delete of a folder holding a link to outside removes the link, not the target
+ok   delete below a folder link is refused
+ok   a folder replaced by a link between two tool calls is caught by the next call
+ok   outside folder untouched at the end
+ok   move creates the target's folders and moves the file
+ok   move a folder with its content
+ok   a moved folder isn't remembered at its old place
+ok   a file can be created at the old place after the move
+ok   move onto an existing file is refused and nothing changes
+ok   move onto an existing folder is refused
+ok   move of a missing file
+ok   move the root is refused
+ok   rename in place
+ok   move below a file is refused
+ok   isCaseRename: same entry, different case
+ok   isCaseRename: not when equal
+ok   isCaseRename: not when the names differ by more than case
+ok   isCaseRename: not when it is a different file that merely looks alike
+ok   isCaseRename: not for different depth
+ok   copyThenDelete moves a file
+ok   copyThenDelete refuses folders in plain words
+ok   copyThenDelete won't overwrite
+ok   delete a file
+ok   delete a folder tree
+ok   a deleted folder isn't remembered
+ok   delete missing
+ok   delete the root is refused
+ok   a file that reports size 0 but has content is read in full (procfs)
+ok   …and honours the limit
+ok   an appended file is read to its current end
+ok   listing: 2440 entries, links left out
+ok   listing: parallel result identical to serial
+ok   listing: types and sizes right
+info listing 2441 entries at 190 µs per stat (emulated): serial 743 ms, parallel 179 ms
+ok   listing: overlapping the per-entry cost is clearly faster (emulated storage)
+ok   a small folder isn't split across threads (no pool overhead)
+ok   interrupted listing stops
+ok   interrupted listing thread ended
+ALL OK
+ok   picker mode reports itself
+ok   direct mode reports itself
+ok   both modes give identical answers for 38 observations
+ok   both modes leave identical files (20 entries)
+ok   node ids are paths below the root; the root's is empty
+ok   a path through a link out of the workspace can't be named
+ok   a link as the last name can't be read
+ok   writing to a link is refused and the target stays
+ok   a listing doesn't show links
+ok   parentOf(create) can't build folders through a link
+ok   trash restore can't go through a link
+ok   a pipe is listed as a non-folder
+ok   reading a pipe is refused at once, not blocked
+ok   writing to a pipe is refused at once
+ok   mime types come from the extension, case-insensitively
+ok   files without a usable extension are octet-stream
+ok   a folder is a directory node
+ok   a file that is a folder's name part can't be entered
+ok   isCaseRename through WorkspaceFs
+ok   picker mode never claims a case rename (it compares names exactly)
+ok   without All files access the picker path is used
+ok   with the permission but a folder that isn't on this storage the picker path is used
+ok   a cloud provider never gets direct access
+ok   realPathOf: primary
+ok   realPathOf: SD card
+ok   realPathOf: whole volume
+ok   realPathOf: other providers
+info edit_file on a path 7 deep, 400 entries beside every folder: picker path = 7 provider queries scanning 2807 entries + 2 opens; direct path = 7 stats + open/read + open/write
+info write_file (existing file) on the same path: picker path = 7 provider queries scanning 2807 entries + 2 opens; direct path = 7 stats + open/read + open/write
+ok   picker path needs a whole-folder query per path step
+ok   direct path gives the same result as the picker path for that request
+ok   a record is saved as not applied
+ok   its backup is saved too
+ok   markApplied flips applied
+ok   markApplied keeps every other field
+ok   markApplied leaves the backup intact
+ok   list still sees one record
+ok   markApplied on a missing record is an error, not silence
+ok   remove clears record, backup and marker
+ok   a record without backup can be applied
+ok   losing the marker leaves the record valid and not applied
+info markApplied with a 2 MB backup, median of 20 on this computer: now 0.408 ms, before 3.489 ms
+ok   markApplied no longer re-reads the backup (faster than the old record rewrite)
+ALL OK
+ok   the screen parses
+ok   its size comes from the root
+ok   it is not cut
+ok   the app in front is not the system bar
+ok   XML entities are decoded
+ok   numeric entities are decoded too
+ok   a password field's text is dropped at once
+ok   children know their parent
+ok   an error message is not a screen
+ok   empty output is not a screen
+ok   a dump cut off in the middle of a tag still gives what came before
+ok   a dump without its closing tag is marked as cut
+     | Screen 1080x2220 ? com.android.settings ? 14 of 14 items
+     | "12:30"  (110,40)
+     | "Navigate up"  button  (75,175)
+     | "Settings"  (350,175)
+     | "Search settings"  button  (975,175)
+     | (no label)  list  scrolls  (540,1200)  id=list
+     | "Network & internet / Wi-Fi, mobile network, hotspot"  view  tap  (540,410)
+     | "Connected devices / Bluetooth, pairing"  view  tap  (540,630)
+     | "Airplane mode"  view  tap  (540,850)
+     | (no label)  toggle  off  (970,850)  id=switch_widget
+     | "Tom & Jerry's "Zoo" <beta>"  (540,1030)
+     | "Search apps"  input  focused  (540,1150)
+     | (no label)  input  password  (540,1270)  id=pw
+     | "Reset"  button  disabled  (300,1450)
+     | "Reset"  button  (750,1450)
+ok   the header names size, app and count
+ok   a container's label is made from what is inside it
+ok   the words inside it are not listed a second time
+ok   an icon button is named by its description
+ok   the switch shows its state, and its id when it has no label
+ok   the row around the switch is named by its text
+ok   a plain text is listed with its position
+ok   an input shows that it is one and that it has focus
+ok   a password field is marked and its text is not there
+ok   a disabled button is marked
+ok   a list says that it scrolls and does not borrow its rows' words
+ok   things off the screen are left out
+ok   things without any area are left out
+ok   the status bar clock is still readable
+ok   the line limit is respected and said
+ok   a cut dump is said to be cut
+ok   an empty screen says so
+ok   the filter makes the dump much smaller
+ok   and the filtered dump reads the same
+ok   including disabled
+ok   and checkable/checked
+ok   text matches ignore case and give every match in screen order
+ok   exact matches come before partial ones
+ok   a partial match works
+ok   a description is found as text too
+ok   desc: looks at descriptions only
+ok   id: matches the short name
+ok   id: matches the full name
+ok   nothing matches nothing
+ok   hidden (zero-size) things are not found
+ok   a password field can't be found by what was typed
+ok   a text inside a row is tapped through the row
+ok   a tappable item is tapped itself
+ok   a text with nothing tappable around it is tapped itself
+ok   a clickable that fills the screen is not used as the target
+ok   tap X Y is a point
+ok   tap words looks for text
+ok   tap id: with #2 picks the second
+ok   quotes are removed
+ok   a single number is a calculator key, not a point
+ok   long and desc: combine
+ok   long X Y is a long press at a point
+ok   swipe has a default time
+ok   swipe time is limited
+ok   scroll has a direction and a count
+ok   scroll count is limited
+ok   type keeps the rest of the line as it is
+ok   key names and numbers work
+ok   open_app takes a package
+ok   wait takes seconds
+ok   wait is limited to ten seconds
+ok   wait_for has text and a time
+ok   wait_for defaults to ten seconds
+ok   a url keeps its text
+ok   an unknown verb is explained
+ok   the message names the step
+ok   a bad key is explained
+ok   a bad package is explained
+ok   a javascript url is refused
+ok   a file url is refused
+ok   a url with a space is refused
+ok   negative coordinates are refused
+ok   too many steps are refused
+ok   an empty tap is refused
+ok   nothing is run when one step is bad
+ok   tap
+ok   long press is a swipe on the spot
+ok   scroll down moves the finger up
+ok   scroll up moves the finger down
+ok   scroll right moves the finger left
+ok   keys
+ok   open app
+ok   open url is quoted
+ok   typing writes spaces as %s and quotes the rest
+ok   a newline becomes the Enter key
+ok   a trailing newline presses Enter
+ok   non-ASCII can't be typed and says what to do
+ok   %s can't be typed and says so
+ok   wm size is read
+ok   an override size wins
+ok   no size gives null
+ok   a hostile text arrives as plain characters
+ok   a hostile url arrives as plain characters
+ok   battery
+ok   notify quotes its texts
+ok   notify has a default title
+ok   notify needs text
+ok   vibrate defaults and limits
+ok   torch needs on or off
+ok   brightness takes auto or 0-255
+ok   volume_set names the stream
+ok   sensors without a name lists them
+ok   clipboard_get is personal
+ok   clipboard_set is an effect
+ok   contacts, sms and call log are personal
+ok   sms_list limits the count
+ok   sending a message is its own risk
+ok   sms_send checks the number
+ok   sms_send needs a text
+ok   a photo is personal and writes a file
+ok   a ~ path becomes $HOME
+ok   a path with .. is refused
+ok   a relative path is refused
+ok   an unknown action lists the known ones
+ok   every action name builds or explains itself
+ok   the command is wrapped in a time limit
+ok   a missing command is explained
+ok   a silent timeout is explained
+ok   a normal failure has no hint
+ok   a hostile toast text arrives as plain characters
+ok   the catalog has node first
+ok   ids are unique
+ok   every id fits the report format
+ok   no ids means all
+ok   ids pick in catalog order
+ok   an unknown id is refused with the list
+ok   the script has no unexpanded markers
+ok   the script parses in bash
+ok   the whole catalog script parses in bash
+ok   check only reports node and ffmpeg missing
+ok   and runs no installer
+ok   install puts node in
+ok   a failed package is reported with the reason
+ok   the package lists are refreshed once
+ok   node is installed with the LTS package
+ok   a second run finds node installed and leaves it alone
+ok   the report is read back
+
+ALL PASSED
+ok   three tools
+ok   actions is an array of strings
+ok   phone requires its action
+ok   the descriptions are short enough to carry on every request
+ok   the app's tool catalog knows them
+ok   installing gets a long time limit
+ok   screen_ui gets at least a minute
+ok   screen_ui follows the command rules in every mode
+ok   screen_ui with steps follows them too
+ok   battery never asks
+ok   a notification follows the file-edit rules
+ok   the clipboard always asks
+ok   contacts and messages always ask
+ok   a photo asks, and is blocked in read-only
+ok   sending a message asks even in full auto
+ok   and is blocked in read-only
+ok   a malformed phone call is not a way around asking: it simply fails when run
+ok   checking tools needs no approval
+ok   installing follows the command rules
+ok   no actions: one look, nothing pressed
+ok   the screen is in the result
+ok   there is no Steps section without steps
+ok   the summary says what happened
+ok   without Shizuku nothing is run and the way out is named
+ok   blind steps run as ONE shell call
+ok   with the settle pauses in between
+ok   and no look was asked for
+ok   each step is reported
+ok   success is not an error
+ok   open, wait, tap by text, wait for the next screen
+ok   the app is opened with monkey
+ok   the tap lands on the centre of the matched row
+ok   the new screen is what comes back
+ok   the tap is reported with what was hit
+ok   the finished wait does not cause one more dump than needed
+ok   a missing target fails the call
+ok   and says what is on the screen instead
+ok   the step after it did not run
+ok   #2 taps the second match
+ok   without #n the first one is used and the others are mentioned
+ok   a match number that is too high is explained
+ok   scroll asks wm size once and builds its gestures from it
+ok   a double scroll is two gestures
+ok   untypable text stops the group before the first tap
+ok   a bad step means nothing is run
+ok   wait_for gives up after its time
+ok   an unreadable screen is tried twice, then explained
+ok   a missing app is explained and nothing follows
+ok   a shell failure is shown with its reason
+ok   a link is opened through am with quotes
+ok   the approval card lists the steps in order
+ok   and says that a bare call reads the screen
+ok   running summaries
+ok   battery is read through Termux with a time limit
+ok   an action with no output says what it did
+ok   a missing termux-api is explained with the fix
+ok   a silent Termux:API is explained
+ok   a stopped bridge is reported as it is
+ok   very long output is cut and says so
+ok   an unknown action lists the known ones
+ok   the approval card for a message shows who and what
+ok   check only: reports and says how to install
+ok   the script it sent only checks
+ok   install: reports what happened
+ok   a failure makes the result an error
+ok   a clean install is not an error and names what came in
+ok   running out of time says what wasn't reached and how to recover
+ok   an unknown tool never reaches a shell
+ok   no tools means all, and all present is a clean answer
+ok   the approval card shows the install command
+ok   undo has nothing to do
+
+ALL PASSED
+exit=0

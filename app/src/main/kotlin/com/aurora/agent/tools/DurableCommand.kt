@@ -61,7 +61,7 @@ class DurableCommand(private val app: Context, private val safety: ExecSafety) {
     ): ToolResult {
         val meta = Meta(command, timeoutSec, prepared.checkpointId, prepared.note, inHome, prepared.readOnly)
         val started = try {
-            TermuxRunner.run(app, TermuxJobs.launch(name, command, dir ?: TermuxRunner.HOME, timeoutSec, meta.toJson()), null, 30)
+            TermuxRunner.control(app, TermuxJobs.launch(name, command, dir ?: TermuxRunner.HOME, timeoutSec, meta.toJson()), null, 30)
         } catch (t: Throwable) {
             withContext(NonCancellable) { safety.finish(prepared) }
             throw t
@@ -76,7 +76,7 @@ class DurableCommand(private val app: Context, private val safety: ExecSafety) {
 
     /** Waits for a job that was started earlier (before Aurora was restarted). */
     suspend fun resume(name: String): ToolResult {
-        val meta = Meta.parse(TermuxRunner.run(app, TermuxJobs.meta(name), null, 20).stdout)
+        val meta = Meta.parse(TermuxRunner.control(app, TermuxJobs.meta(name), null, 20).stdout)
         return await(name, meta)
     }
 
@@ -84,7 +84,7 @@ class DurableCommand(private val app: Context, private val safety: ExecSafety) {
         var trouble = 0
         try {
             while (true) {
-                val r = TermuxRunner.run(app, TermuxJobs.check(name, CHECK_SECONDS), null, CHECK_SECONDS + 20)
+                val r = TermuxRunner.control(app, TermuxJobs.check(name, CHECK_SECONDS), null, CHECK_SECONDS + 20)
                 val status = if (r.error == null) TermuxJobs.parseStatus(r.stdout) else null
                 when (status) {
                     TermuxJobs.Status.RUNNING -> trouble = 0
@@ -110,20 +110,20 @@ class DurableCommand(private val app: Context, private val safety: ExecSafety) {
         } catch (e: CancellationException) {
             // Stop (or deleting the chat): end the command too, and seal what it changed so Undo still works.
             withContext(NonCancellable) {
-                runCatching { TermuxRunner.run(app, TermuxJobs.stop(name), null, 40) }
+                runCatching { TermuxRunner.control(app, TermuxJobs.stop(name), null, 40) }
                 runCatching { safety.finishId(meta.checkpoint, meta.note, meta.readOnly) }
-                runCatching { TermuxRunner.run(app, TermuxJobs.cleanup(name), null, 20) }
+                runCatching { TermuxRunner.control(app, TermuxJobs.cleanup(name), null, 20) }
             }
             throw e
         }
     }
 
     private suspend fun collect(name: String, meta: Meta, ended: Boolean): ToolResult {
-        val r: TermuxResult = withContext(NonCancellable) { TermuxRunner.run(app, TermuxJobs.read(name), null, 60) }
+        val r: TermuxResult = withContext(NonCancellable) { TermuxRunner.control(app, TermuxJobs.read(name), null, 60) }
         val stopped = ended && (r.exitCode ?: -1) in STOP_CODES &&
-            TermuxJobs.parseStatus(withContext(NonCancellable) { TermuxRunner.run(app, TermuxJobs.wasStopped(name), null, 20) }.stdout) == TermuxJobs.Status.STOPPED
+            TermuxJobs.parseStatus(withContext(NonCancellable) { TermuxRunner.control(app, TermuxJobs.wasStopped(name), null, 20) }.stdout) == TermuxJobs.Status.STOPPED
         val finished = withContext(NonCancellable) { safety.finishId(meta.checkpoint, meta.note, meta.readOnly) }
-        withContext(NonCancellable) { runCatching { TermuxRunner.run(app, TermuxJobs.cleanup(name), null, 20) } }
+        withContext(NonCancellable) { runCatching { TermuxRunner.control(app, TermuxJobs.cleanup(name), null, 20) } }
 
         val code = if (ended) r.exitCode else null
         val sb = StringBuilder()

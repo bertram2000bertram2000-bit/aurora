@@ -111,7 +111,7 @@ fun main() = runBlocking<Unit> {
         ok("the old form kept going far longer", grewOld > grewNew + 20, "old $grewOld vs new $grewNew")
     }
 
-    root.deleteRecursively()
+    deleteTree(root)
     println(if (failures == 0) "\nALL PASSED" else "\n$failures FAILED")
     kotlin.system.exitProcess(if (failures == 0) 0 else 1)
 }

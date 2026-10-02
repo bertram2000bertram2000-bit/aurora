@@ -1,0 +1,12 @@
+PASS stdout/stderr/exit status and hidden process marker
+PASS cwd with spaces and apostrophe
+PASS both pipes drained with bounded output
+PASS cancellation arriving before startup
+PASS timeout kills ordinary descendants
+PASS Stop kills active process group
+PASS background children cleaned up on shell exit
+PASS invalid working directory rejected before launch
+PASS failed startup removes registry entry
+PASS NUL command rejected
+10 backend regressions passed
+exit=0

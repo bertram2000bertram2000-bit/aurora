@@ -63,6 +63,8 @@ class SettingsViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setSearxngUrl(url: String) = store.setSearxngUrl(url)
 
+    fun setPerfMode(mode: com.aurora.agent.service.PerfMode) = store.setPerfMode(mode)
+
     fun refreshModels(providerId: String) {
         viewModelScope.launch { repo.refresh(providerId) }
     }

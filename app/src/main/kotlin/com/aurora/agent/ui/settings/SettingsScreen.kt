@@ -181,6 +181,8 @@ fun SettingsScreen(onBack: () -> Unit, onOpenUsage: () -> Unit, onOpenDebug: () 
 
             SectionLabel("Tools & terminal", Modifier.padding(start = 4.dp, top = 12.dp))
             ToolsCard(settings, onTimeouts = vm::setTimeouts)
+            SectionLabel("Performance", Modifier.padding(start = 4.dp, top = 12.dp))
+            PerformanceCard(settings.perfMode, vm::setPerfMode)
             SectionLabel("Device access", Modifier.padding(start = 4.dp, top = 12.dp))
             DeviceAccessCard()
             WebSearchCard(settings.nativeWebSearch, vm::setNativeWebSearch)
@@ -610,6 +612,58 @@ private fun BehaviourCard(
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
             colors = fieldColors(),
             modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
+
+/** How hard Aurora may work the phone: Auto follows the phone's state, Max speed uses everything that is safe, Gentle holds back. */
+@Composable
+private fun PerformanceCard(mode: String, onMode: (com.aurora.agent.service.PerfMode) -> Unit) {
+    val current = com.aurora.agent.service.PerfMode.parse(mode)
+    var now by remember { mutableStateOf<com.aurora.agent.service.Plan?>(null) }
+    LaunchedEffect(mode) {
+        now = null
+        now = withContext(Dispatchers.IO) { com.aurora.agent.service.Governor.invalidate(); com.aurora.agent.service.Governor.current() }
+    }
+    val options = listOf(
+        Triple(com.aurora.agent.service.PerfMode.AUTO, "Auto", "Full speed when the screen is off, quick but polite while you use the phone, gentle when it is hot or low on battery."),
+        Triple(com.aurora.agent.service.PerfMode.MAX, "Max speed", "Always use every core at normal priority, even with the screen on or battery saver."),
+        Triple(com.aurora.agent.service.PerfMode.GENTLE, "Gentle", "Always hold back: fewer threads, low priority. Slowest, coolest."),
+    )
+    Column(
+        Modifier.fillMaxWidth().glass(RoundedCornerShape(20.dp), tint = 0.5f).padding(16.dp).animateContentSize(),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text("Speed and heat", style = MaterialTheme.typography.bodyLarge, color = Aurora.Ink)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            for ((m, label, _) in options) {
+                val selected = m == current
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (selected) Aurora.Magenta.copy(alpha = 0.35f) else Color.White.copy(alpha = 0.06f))
+                        .clickable { onMode(m) }
+                        .padding(vertical = 10.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(label, style = MaterialTheme.typography.labelLarge, color = if (selected) Aurora.Ink else Aurora.InkDim)
+                }
+            }
+        }
+        Text(options.first { it.first == current }.third, style = MaterialTheme.typography.bodySmall, color = Aurora.InkDim)
+        val p = now
+        Text(
+            if (p == null) "Checking the phone…"
+            else "Right now: ${p.tier.label}, ${p.jobs} parallel jobs (${p.reason}).",
+            style = MaterialTheme.typography.bodySmall,
+            color = Aurora.InkFaint,
+        )
+        Text(
+            "This covers terminal commands, builds, file search and checkpoints. Whatever the setting, Aurora always holds back " +
+                "when the phone is very hot or the battery is almost empty and not charging.",
+            style = MaterialTheme.typography.bodySmall,
+            color = Aurora.InkFaint,
         )
     }
 }

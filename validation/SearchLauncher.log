@@ -1,0 +1,12 @@
+PASS: bare call does nothing
+PASS: unknown argument is rejected
+PASS: lean settings are valid YAML and keep the user values
+PASS: start holds no wake lock, starts the idle watcher
+PASS: lean settings are applied once
+PASS: use keeps search running
+PASS: idle search stops by itself
+PASS: starts again on demand
+PASS: an already running search is adopted and gets the idle timer
+PASS: other settings are kept; a custom engine list is untouched
+ALL OK
+exit=0

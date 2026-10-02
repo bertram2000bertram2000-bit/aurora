@@ -16,6 +16,8 @@ private fun check(name: String, command: String, expect: Verdict, cwd: String? =
 }
 
 fun main() {
+    check("copy target option retains working tree", "cp --target-directory=dest source.txt", Verdict.ALLOW, roots = listOf(WS))
+    check("copy backup option retains working tree", "cp -b source.txt dest.txt", Verdict.ALLOW, roots = listOf(WS))
     // ---- never allowed
     check("rm home", "rm -rf ~", Verdict.BLOCK)
     check("rm home glob", "rm -rf ~/*", Verdict.BLOCK)
@@ -93,12 +95,12 @@ fun main() {
     check("python script in workspace", "python3 main.py", Verdict.ALLOW, roots = listOf(WS))
     check("redirect creates file", "echo hi > out.txt", Verdict.ALLOW, cwd = HOME, roots = listOf("$HOME/out.txt"))
     check("redirect to null", "make 2>/dev/null", Verdict.ALLOW, cwd = HOME, roots = emptyList(), mutating = true)
-    check("rm in workspace", "rm -rf build dist", Verdict.ALLOW, roots = listOf(WS))
+    check("rm in workspace", "rm -rf build dist", Verdict.ALLOW, roots = listOf("$WS/build", "$WS/dist"))
     check("pip install", "pip install requests", Verdict.ALLOW, roots = listOf(WS))
     check("cp two", "cp ~/a.txt ~/b.txt", Verdict.ALLOW, cwd = HOME, roots = listOf("$HOME/a.txt", "$HOME/b.txt"))
     check("sd card file", "rm /sdcard/Download/old.zip", Verdict.ALLOW, cwd = HOME, roots = listOf("/storage/emulated/0/Download/old.zip"))
     check("storage link", "rm ~/storage/downloads/old.zip", Verdict.ALLOW, cwd = HOME, roots = listOf("/storage/emulated/0/Download/old.zip"))
-    check("cd then rm", "cd ~/proj && rm -rf build", Verdict.ALLOW, cwd = HOME, roots = listOf("$HOME/proj"))
+    check("cd then rm", "cd ~/proj && rm -rf build", Verdict.ALLOW, cwd = HOME, roots = listOf("$HOME/proj/build"))
     check("mkdir git init", "mkdir -p ~/projects/new && cd ~/projects/new && git init", Verdict.ALLOW, cwd = HOME, roots = listOf("$HOME/projects/new"))
     check("ffmpeg", "ffmpeg -i in.mp4 out.mp3", Verdict.ALLOW, roots = listOf(WS))
     check("heredoc python writes sdcard", "python3 - <<'EOF'\nopen('/sdcard/Download/x.txt','w').write('hi')\nEOF", Verdict.ALLOW, cwd = HOME, roots = listOf("/storage/emulated/0/Download/x.txt"))
@@ -109,7 +111,7 @@ fun main() {
     check("extra paths", "python3 job.py", Verdict.ALLOW, cwd = HOME, roots = listOf("$HOME/job.py", "$HOME/data"), extra = listOf("~/data"))
     check("extra broad", "python3 job.py", Verdict.ASK, cwd = HOME, extra = listOf("~"))
     check("tmp ok", "echo x > /tmp/a", Verdict.ALLOW, cwd = HOME, roots = listOf("/tmp/a"))
-    check("pwd var in rm", "rm -rf \$PWD/build", Verdict.ALLOW, roots = listOf(WS))
+    check("pwd var in rm", "rm -rf \$PWD/build", Verdict.ALLOW, roots = listOf("$WS/build"))
     check("subshell rm broad", "echo go; (rm -rf ~)", Verdict.BLOCK)
     check("backtick rm", "echo `rm -rf ~`", Verdict.BLOCK)
 

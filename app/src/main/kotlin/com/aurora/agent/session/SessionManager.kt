@@ -95,6 +95,9 @@ class SessionManager(
     }
     internal fun systemTools(): com.aurora.agent.tools.SystemTools = system
 
+    /** The Shizuku shell and the Termux shell behind screen_ui, phone and ensure_tools. */
+    internal val phoneBackend: com.aurora.agent.tools.PhoneBackend by lazy { com.aurora.agent.tools.AndroidPhoneBackend(app) }
+
     /** Recovery remains reachable even if the original chat is gone or another folder is active. */
     internal suspend fun restoreFile(workspaceId: String, undoId: String): String {
         if (workspaceId == DeviceTools.UNDO_SCOPE) return device.undo(undoId)

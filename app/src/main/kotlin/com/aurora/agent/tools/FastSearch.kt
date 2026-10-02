@@ -1,9 +1,14 @@
 package com.aurora.agent.tools
 
 import android.os.Environment
+import com.aurora.agent.service.Governor
 import java.io.File
 import java.io.InputStream
+import java.util.ArrayDeque
 import java.util.concurrent.Callable
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.atomic.AtomicInteger
@@ -43,26 +48,107 @@ object DirectFiles {
         return f.takeIf { p == rootPath || p.startsWith("$rootPath/") }
     }
 
-    /** All files under [dir] in a stable order, skipping build and VCS folders. */
-    fun walk(dir: File, limit: Int): List<FoundFile> {
-        val out = ArrayList<FoundFile>()
-        // One stat per entry (type, size and date together). Sorting by File.isDirectory instead would stat
-        // every entry again on each comparison, which is very slow on shared storage.
-        class Kid(val file: File, val dir: Boolean, val size: Long, val modified: Long, val lname: String)
-        fun go(d: File, prefix: String) {
-            // Stop interrupts the thread; a walk over a big tree on shared storage must notice, not run to the end.
+    /** Test hook: pretend each directory entry takes this long to stat, to emulate slow shared storage. */
+    @Volatile internal var statDelayNanos = 0L
+
+    private class Kid(val file: File, val dir: Boolean, val size: Long, val modified: Long, val lname: String)
+
+    /**
+     * One directory's entries, directories first, then by lower-case name (then by exact name, so the order never depends on what the storage returns); symlinks are dropped (no cycles, nothing
+     * outside the granted folder). One stat per entry gives type, size and date together. Sorting by File.isDirectory
+     * instead would stat every entry again on each comparison, which is very slow on shared storage.
+     */
+    private fun listKids(d: File): List<Kid> {
+        // Stop interrupts the thread; a walk over a big tree on shared storage must notice, not run to the end.
+        if (Thread.currentThread().isInterrupted) throw InterruptedException()
+        val raw = d.listFiles() ?: return emptyList()
+        val delay = statDelayNanos
+        return raw.mapNotNull { f ->
             if (Thread.currentThread().isInterrupted) throw InterruptedException()
-            val raw = d.listFiles() ?: return
-            val kids = raw.mapNotNull { f ->
-                if (Thread.currentThread().isInterrupted) throw InterruptedException()
-                val at = try {
-                    java.nio.file.Files.readAttributes(f.toPath(), java.nio.file.attribute.BasicFileAttributes::class.java)
-                } catch (e: Exception) {
-                    null
-                }
-                if (at != null) Kid(f, at.isDirectory, at.size(), at.lastModifiedTime().toMillis(), f.name.lowercase())
-                else Kid(f, f.isDirectory, f.length(), f.lastModified(), f.name.lowercase())
-            }.sortedWith(compareBy<Kid>({ !it.dir }, { it.lname }))
+            if (delay > 0) java.util.concurrent.locks.LockSupport.parkNanos(delay)
+            val at = try {
+                java.nio.file.Files.readAttributes(f.toPath(), java.nio.file.attribute.BasicFileAttributes::class.java, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+            } catch (e: Exception) {
+                null
+            }
+            if (at == null || at.isSymbolicLink) null
+            else Kid(f, at.isDirectory, at.size(), at.lastModifiedTime().toMillis(), f.name.lowercase())
+        }.sortedWith(compareBy<Kid>({ !it.dir }, { it.lname }, { it.file.name }))
+    }
+
+    /** Threads that list directories ahead of the walk. Idle ones cost nothing. */
+    private val walkPool: ExecutorService = Executors.newFixedThreadPool(Runtime.getRuntime().availableProcessors().coerceIn(2, 8)) { r ->
+        Thread(r, "aurora-walk").apply { isDaemon = true }
+    }
+
+    /**
+     * Lists directories on worker threads before the walk needs them. The walk itself still visits everything in
+     * the same depth-first order as before, so the result is identical; only the waiting for storage overlaps.
+     * Look-ahead is bounded, and whatever was listed but not used is cancelled when the walk ends.
+     */
+    private class Lister(private val maxAhead: Int, private val priority: Int) {
+        private val tasks = ConcurrentHashMap<String, Future<List<Kid>>>()
+        private val ahead = AtomicInteger()
+
+        private fun key(d: File) = d.path
+
+        /** Starts listing [d] in the background unless that is already under way or enough listings are waiting. */
+        fun prefetch(d: File) {
+            if (ahead.get() >= maxAhead || tasks.containsKey(key(d))) return
+            ahead.incrementAndGet()
+            val fut = try {
+                walkPool.submit(Callable {
+                    setPriority()
+                    val kids = listKids(d)
+                    // Keep the pipeline full: start on this directory's own subfolders without waiting for the walk to arrive.
+                    for (k in kids) if (k.dir && k.file.name !in WorkspaceFs.SKIP_DIRS) prefetch(k.file)
+                    kids
+                })
+            } catch (e: java.util.concurrent.RejectedExecutionException) {
+                ahead.decrementAndGet()
+                return
+            }
+            if (tasks.putIfAbsent(key(d), fut) != null) { fut.cancel(true); ahead.decrementAndGet() }
+        }
+
+        /** A pool thread keeps the priority it was last given, so every listing sets its own. */
+        private fun setPriority() {
+            runCatching { android.os.Process.setThreadPriority(priority) }
+        }
+
+        /** The entries of [d]: from a listing already made, or made now. */
+        fun take(d: File): List<Kid> {
+            val fut = tasks.remove(key(d)) ?: return listKids(d)
+            ahead.decrementAndGet()
+            return try {
+                fut.get()
+            } catch (e: ExecutionException) {
+                val c = e.cause
+                if (c is InterruptedException) throw c
+                emptyList()
+            } catch (e: java.util.concurrent.CancellationException) {
+                listKids(d)
+            }
+        }
+
+        fun close() {
+            tasks.values.forEach { it.cancel(true) }
+            tasks.clear()
+        }
+    }
+
+    /**
+     * All files under [dir] in a stable order, skipping build and VCS folders. Directory listings are fetched in
+     * parallel (see [Lister]) according to the [Governor]'s plan; the order and the contents never depend on it.
+     */
+    fun walk(dir: File, limit: Int): List<FoundFile> {
+        val plan = Governor.current()
+        val lister = if (plan.jobs >= 2) Lister(maxAhead = plan.jobs * 24, priority = plan.threadPriority) else null
+        val out = ArrayList<FoundFile>()
+        fun go(d: File, prefix: String) {
+            if (Thread.currentThread().isInterrupted) throw InterruptedException()
+            val kids = lister?.take(d) ?: listKids(d)
+            if (lister != null) for (k in kids) if (k.dir && k.file.name !in WorkspaceFs.SKIP_DIRS) lister.prefetch(k.file)
             for (k in kids) {
                 if (out.size >= limit) return
                 val c = k.file
@@ -73,7 +159,11 @@ object DirectFiles {
                 }
             }
         }
-        go(dir, "")
+        try {
+            go(dir, "")
+        } finally {
+            lister?.close()
+        }
         return out
     }
 }
@@ -84,7 +174,8 @@ object DirectFiles {
  * modification date still match. Bounded to about [BUDGET_CHARS] characters.
  */
 object SearchCache {
-    private const val BUDGET_CHARS = 16_000_000L
+    private const val BUDGET_CHARS = 4_000_000L
+    private const val MAX_ENTRIES = 2048
     private class Item(val size: Long, val modified: Long, val text: String?)
 
     private val map = LinkedHashMap<String, Item>(256, 0.75f, true)
@@ -104,7 +195,7 @@ object SearchCache {
         map[f.key] = Item(f.size, f.modified, text)
         chars += text?.length ?: 0
         val iter = map.entries.iterator()
-        while (chars > BUDGET_CHARS && iter.hasNext()) {
+        while ((chars > BUDGET_CHARS || map.size > MAX_ENTRIES) && iter.hasNext()) {
             val e = iter.next()
             chars -= e.value.text?.length ?: 0
             iter.remove()
@@ -120,12 +211,12 @@ object SearchCache {
 
 /** Searches file contents on several threads at once, using the cache, in a stable output order. */
 object ParallelSearch {
-    // Background priority: a search must never make the screen stutter, even on a busy phone.
-    private val pool = Executors.newFixedThreadPool(4) { r ->
-        Thread({
-            runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND) }
-            r.run()
-        }, "aurora-search").apply { isDaemon = true }
+    // The pool is as big as the phone can use; how many of its threads one search keeps busy, and at what
+    // priority, comes from the Governor's plan for that search (see GovernorPolicy): all cores when nobody is
+    // using the phone, fewer and lower when it is hot, low on battery or its screen is in use.
+    private val maxWorkers = Runtime.getRuntime().availableProcessors().coerceIn(2, 8)
+    private val pool = Executors.newFixedThreadPool(maxWorkers) { r ->
+        Thread(r, "aurora-search").apply { isDaemon = true }
     }
 
     /** Files that are never text: not even opened by a normal search. (The binary search still reads them.) */
@@ -147,34 +238,49 @@ object ParallelSearch {
             val name = f.path.substringAfterLast('/')
             regex?.containsMatchIn(name) ?: name.lowercase().contains(needle)
         }.map { prefix + it.path }
-        val found = AtomicInteger(0)
-        val tasks: List<Future<List<String>>> = files.map { f ->
-            pool.submit(
-                Callable {
-                    if (found.get() >= maxHits || Thread.currentThread().isInterrupted) return@Callable emptyList<String>()
-                    val text = textOf(f, maxBytes) ?: return@Callable emptyList<String>()
-                    val hits = matchLines(text, needle, regex, prefix + f.path, maxHits)
-                    found.addAndGet(hits.size)
-                    hits
-                },
-            )
+        val (lines, consumed) = bounded(files, maxHits) { f ->
+            val text = textOf(f, maxBytes)
+            if (text == null) emptyList() else matchLines(text, needle, regex, prefix + f.path, maxHits)
         }
+        return Result(nameHits, lines, consumed, consumed < files.size || lines.size >= maxHits)
+    }
+
+    /** At most two tasks per worker are outstanding per search, regardless of tree size.
+     * Consume in file order: later fast files cannot steal the match budget from earlier slow ones. */
+    private fun bounded(files: List<FoundFile>, maxHits: Int, scan: (FoundFile) -> List<String>): Pair<List<String>, Int> {
+        val pending = ArrayDeque<Future<List<String>>>()
         val lines = ArrayList<String>()
-        var stopped = false
+        val plan = Governor.current()
+        val width = plan.jobs.coerceIn(1, maxWorkers)
+        val priority = plan.threadPriority
+        var submitted = 0
+        var consumed = 0
+        fun fill() {
+            while (submitted < files.size && pending.size < width * 2) {
+                if (Thread.currentThread().isInterrupted) throw InterruptedException()
+                val file = files[submitted++]
+                pending.addLast(pool.submit(Callable {
+                    if (Thread.currentThread().isInterrupted) throw InterruptedException()
+                    // A pool thread keeps the priority it was last given, so every task sets the plan's.
+                    runCatching { android.os.Process.setThreadPriority(priority) }
+                    scan(file)
+                }))
+            }
+        }
         try {
-            for (t in tasks) {
-                if (lines.size >= maxHits) {
-                    stopped = true
-                    break
-                }
-                val hits = t.get()
-                val room = maxHits - lines.size
-                lines += if (hits.size > room) hits.take(room) else hits
+            fill()
+            while (pending.isNotEmpty() && lines.size < maxHits) {
+                // Leave the awaited task in the deque until complete, so Stop cancels it too.
+                val hits = pending.first.get()
+                pending.removeFirst()
+                consumed++
+                lines += hits.take(maxHits - lines.size)
+                if (lines.size < maxHits) fill()
             }
         } finally {
-            tasks.forEach { it.cancel(true) }
+            pending.forEach { it.cancel(true) }
         }
-        return Result(nameHits, lines, files.size, stopped || lines.size >= maxHits)
+        return lines to consumed
     }
 
     /**
@@ -185,33 +291,13 @@ object ParallelSearch {
      */
     fun runBinary(files: List<FoundFile>, query: String, regex: Regex?, maxBytes: Long, maxHits: Int, prefix: String): Result {
         val needle = query.lowercase()
-        val found = AtomicInteger(0)
         val candidates = files.filter { it.size in 1..maxBytes }
-        val tasks: List<Future<List<String>>> = candidates.map { f ->
-            pool.submit(
-                Callable {
-                    if (found.get() >= maxHits || Thread.currentThread().isInterrupted) return@Callable emptyList<String>()
-                    val hits = runCatching { scanBinary(f.open, needle, regex, prefix + f.path, maxHits) }.getOrDefault(emptyList())
-                    found.addAndGet(hits.size)
-                    hits
-                },
-            )
+        val (lines, consumed) = bounded(candidates, maxHits) { f ->
+            try { scanBinary(f.open, needle, regex, prefix + f.path, maxHits) }
+            catch (e: InterruptedException) { throw e }
+            catch (e: java.io.IOException) { emptyList() }
         }
-        val lines = ArrayList<String>()
-        var stopped = false
-        try {
-            for (t in tasks) {
-                if (lines.size >= maxHits) {
-                    stopped = true
-                    break
-                }
-                val hits = t.get()
-                lines += if (hits.size > maxHits - lines.size) hits.take(maxHits - lines.size) else hits
-            }
-        } finally {
-            tasks.forEach { it.cancel(true) }
-        }
-        return Result(emptyList(), lines, candidates.size, stopped || lines.size >= maxHits)
+        return Result(emptyList(), lines, consumed, consumed < candidates.size || lines.size >= maxHits)
     }
 
     internal fun scanBinary(open: () -> InputStream, needle: String, regex: Regex?, path: String, maxHits: Int): List<String> {
@@ -273,25 +359,34 @@ object ParallelSearch {
             return null
         }
         // Look at the first 8 KB before reading the rest, so a binary file costs one small read, not a whole one.
-        val bytes: ByteArray? = runCatching {
+        val bytes: ByteArray? = try {
             f.open().use { input ->
-                val head = ByteArray(8000)
+                val head = ByteArray(minOf(8000L, maxBytes + 1).toInt())
                 var got = 0
                 while (got < head.size) {
+                    if (Thread.currentThread().isInterrupted) throw InterruptedException()
                     val r = input.read(head, got, head.size - got)
                     if (r < 0) break
                     got += r
                 }
-                var binary = false
-                for (i in 0 until got) {
-                    if (head[i] == 0.toByte()) {
-                        binary = true
-                        break
+                if ((0 until got).any { head[it] == 0.toByte() }) null
+                else {
+                    val out = java.io.ByteArrayOutputStream(got)
+                    out.write(head, 0, got)
+                    val chunk = ByteArray(16 * 1024)
+                    while (out.size() <= maxBytes) {
+                        if (Thread.currentThread().isInterrupted) throw InterruptedException()
+                        val n = input.read(chunk, 0, minOf(chunk.size.toLong(), maxBytes + 1 - out.size()).toInt())
+                        if (n < 0) break
+                        out.write(chunk, 0, n)
                     }
+                    // A growing file must not defeat the stat-based size cap or poison the cache.
+                    if (out.size() > maxBytes) return null
+                    out.toByteArray()
                 }
-                if (binary) null else if (got < head.size) head.copyOf(got) else head + input.readBytes()
             }
-        }.getOrNull()
+        } catch (e: InterruptedException) { throw e }
+          catch (e: java.io.IOException) { return null }
         val text = bytes?.toString(Charsets.UTF_8)?.replace("\r\n", "\n")
         SearchCache.put(f, text)
         return text

@@ -11,9 +11,16 @@ import com.aurora.agent.model.newId
 import com.aurora.agent.provider.DebugLog
 import kotlinx.coroutines.CompletableDeferred
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
@@ -74,7 +81,55 @@ object TermuxRunner {
      * intent if that permission is granted. Cancelling the coroutine (Stop, or the app's own time
      * limit) kills the command and everything it started.
      */
+    private val gate = Semaphore(GovernorPolicy.GATE_PERMITS)
+    private val gateEntry = Mutex()
+
+    /**
+     * How many foreground commands run at once follows the [Governor] plan (two when the phone needs protecting, up
+     * to four when it is idle). Each command takes a share of [GovernorPolicy.GATE_PERMITS]. Permits are collected under
+     * one lock, so two commands can never each hold part of what the other needs.
+     */
+    internal suspend fun <T> inSlot(permits: Int, block: suspend () -> T): T {
+        var held = 0
+        try {
+            gateEntry.withLock { repeat(permits) { gate.acquire(); held++ } }
+            return block()
+        } finally {
+            repeat(held) { gate.release() }
+        }
+    }
+
+    /**
+     * Runs [block] only if no foreground command is running or waiting right now, and keeps new ones from starting until it is
+     * done; null if the phone is busy. Used for things that restart the bridge, which would cut a running command short.
+     */
+    internal suspend fun <T> ifIdle(block: suspend () -> T): T? {
+        var held = 0
+        try {
+            gateEntry.withLock {
+                repeat(GovernorPolicy.GATE_PERMITS) {
+                    if (!gate.tryAcquire()) return null
+                    held++
+                }
+            }
+            return block()
+        } finally {
+            repeat(held) { gate.release() }
+        }
+    }
+
     suspend fun run(context: Context, command: String, workdir: String?, timeoutSec: Int): TermuxResult {
+        val plan = Governor.current()
+        return inSlot(GovernorPolicy.permitsFor(plan.commandSlots)) {
+            runPrepared(context, PerformanceShell.wrap(command, plan), workdir, timeoutSec)
+        }
+    }
+
+    /** Job status/Stop must remain responsive when both command slots are occupied. Internal scripts only. */
+    internal suspend fun control(context: Context, command: String, workdir: String?, timeoutSec: Int): TermuxResult =
+        runPrepared(context, PerformanceShell.wrap(command), workdir, timeoutSec)
+
+    private suspend fun runPrepared(context: Context, command: String, workdir: String?, timeoutSec: Int): TermuxResult {
         if (TermuxBridge.reachable(context)) {
             val r = TermuxBridge.run(context, command, workdir, timeoutSec)
             // Connection refused means the bridge stopped since the last check and nothing was sent, so the
@@ -189,7 +244,7 @@ class TermuxResultReceiver : BroadcastReceiver() {
 }
 
 /** What the bridge reports about itself. */
-data class BridgeHealth(val version: Int, val storage: Boolean)
+data class BridgeHealth(val version: Int, val storage: Boolean, val envCache: Boolean = false, val cores: Int = 0)
 
 /**
  * The Aurora bridge: a small Python server the setup command installs in Termux. It listens on
@@ -200,6 +255,9 @@ data class BridgeHealth(val version: Int, val storage: Boolean)
 object TermuxBridge {
     private const val PORT = 8732
     private const val BASE = "http://127.0.0.1:8732"
+
+    /** The bridge version this app ships: the VERSION inside [SCRIPT] (a test keeps the two equal). Older running bridges are replaced. */
+    const val LATEST = 4
 
     private fun prefs(context: Context) = context.getSharedPreferences("aurora_termux", Context.MODE_PRIVATE)
 
@@ -216,14 +274,30 @@ object TermuxBridge {
     /** True once the bridge has answered at least once, so errors can say "open Termux" instead of "set up". */
     fun everSeen(context: Context): Boolean = prefs(context).getBoolean("seen", false)
 
+    /** The files the bridge needs, written by a heredoc each; [suffix] makes them side files for an update. */
+    private fun filesCommand(suffix: String, files: List<Pair<String, String>>): String = buildString {
+        append("mkdir -p ~/.aurora ~/.termux\n")
+        files.forEachIndexed { i, (name, text) ->
+            val tag = "AURORA_EOF_$i"
+            append("cat > ~/.aurora/").append(name).append(suffix).append(" <<'").append(tag).append("'\n")
+            append(text)
+            if (!text.endsWith("\n")) append("\n")
+            append(tag).append("\n")
+        }
+    }
+
+    /** `aurora-py`, the persistent Python session, on the PATH. */
+    private val WRAPPER = ("P=\"§{PREFIX:-§HOME/.local}\"; mkdir -p \"§P/bin\" && " +
+        "printf '#!%s/bin/sh\\nexec python \"§HOME/.aurora/pysession.py\" \"§@\"\\n' \"§P\" > \"§P/bin/aurora-py\" && chmod 755 \"§P/bin/aurora-py\"\n").replace('§', '$')
+
     /** The one-time command for Termux: storage access, Python, the bridge, and autostart. */
     fun setupCommand(context: Context): String = buildString {
-        append("mkdir -p ~/.aurora ~/.termux && cat > ~/.aurora/bridge.py <<'AURORA_EOF'\n")
-        append(SCRIPT)
-        if (!SCRIPT.endsWith("\n")) append("\n")
-        append("AURORA_EOF\n")
+        append(filesCommand("", listOf("bridge.py" to SCRIPT, "pysession.py" to TermuxScripts.PYSESSION)))
+        append(WRAPPER)
         append("echo '").append(token(context)).append("' > ~/.aurora/token && chmod 600 ~/.aurora/token\n")
-        append("(command -v python >/dev/null || pkg install -y python) && ")
+        append("missing=(); for tool in python node rg fd jq; do command -v \"\$tool\" >/dev/null 2>&1 || { case \"\$tool\" in rg) missing+=(ripgrep);; node) missing+=(nodejs-lts);; *) missing+=(\"\$tool\");; esac; }; done; ")
+        append("[ \"\${#missing[@]}\" = 0 ] || pkg install -y \"\${missing[@]}\"\n")
+        append("command -v python >/dev/null && ")
         append("(grep -q '^allow-external-apps' ~/.termux/termux.properties 2>/dev/null || echo 'allow-external-apps = true' >> ~/.termux/termux.properties)\n")
         append("grep -q 'aurora/bridge.py' ~/.bashrc 2>/dev/null || echo '(nohup python ~/.aurora/bridge.py >/dev/null 2>&1 &)' >> ~/.bashrc\n")
         append("(nohup python ~/.aurora/bridge.py >/dev/null 2>&1 &)\n")
@@ -231,6 +305,38 @@ object TermuxBridge {
         append("termux-wake-unlock 2>/dev/null; [ -d ~/storage ] || termux-setup-storage\n")
         append("sleep 1 && echo 'Aurora bridge is running. Go back to Aurora and tap Test.'\n")
     }
+
+    /**
+     * Replaces a running, older bridge (and the Python session helper) with this app's, through that bridge. The new files go in
+     * next to the old ones and are checked for syntax first; the old bridge is kept as bridge.py.prev. The swap itself is done by a
+     * separate watchdog script, started detached after this command has returned: it starts the new bridge and, if that doesn't
+     * answer as [expect], puts the old one back. The watchdog is not part of the bridge file, so it works even when the new bridge
+     * is broken. The token, the autostart line and everything else stay as they were.
+     */
+    internal fun updateCommand(
+        bridge: String = SCRIPT,
+        pysession: String = TermuxScripts.PYSESSION,
+        swap: String = TermuxScripts.SWAP,
+        expect: Int = LATEST,
+    ): String = buildString {
+        append(filesCommand(".new", listOf("bridge.py" to bridge, "pysession.py" to pysession, "swap.py" to swap)))
+        append(UPDATE_CHECK)
+        append(WRAPPER)
+        append(DETACH_SWAP).append(' ').append(expect).append('\n')
+        append("echo AURORA_BRIDGE_UPDATED\n")
+    }
+
+    /** Starts the watchdog in a session of its own, so it outlives this command and nothing that stops the command reaches it. */
+    private const val DETACH_SWAP = "python -c 'import subprocess,sys; subprocess.Popen([sys.executable, sys.argv[1], sys.argv[2]], " +
+        "stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)' ~/.aurora/swap.py"
+
+    private val UPDATE_CHECK = """
+        for f in bridge pysession swap; do
+          python -c 'import sys; compile(open(sys.argv[1]).read(), sys.argv[1], "exec")' ~/.aurora/§f.py.new || { rm -f ~/.aurora/bridge.py.new ~/.aurora/pysession.py.new ~/.aurora/swap.py.new; echo AURORA_BRIDGE_UPDATE_REJECTED §f; exit 1; }
+        done
+        if [ -f ~/.aurora/bridge.py ]; then cp -f ~/.aurora/bridge.py ~/.aurora/bridge.py.prev; fi
+        mv -f ~/.aurora/pysession.py.new ~/.aurora/pysession.py && mv -f ~/.aurora/swap.py.new ~/.aurora/swap.py && mv -f ~/.aurora/bridge.py.new ~/.aurora/bridge.py || { echo AURORA_BRIDGE_UPDATE_FAILED; exit 1; }
+    """.trimIndent().replace('§', '$') + "\n"
 
     /**
      * Older setup commands took a permanent Termux wake lock, which stopped the phone from sleeping
@@ -284,7 +390,10 @@ object TermuxBridge {
         h
     }
 
-    private fun healthRequest(context: Context): BridgeHealth? =
+    private fun healthRequest(context: Context): BridgeHealth? = healthRequestRaw(context)?.also { updateIfOlder(context, it) }
+
+    /** Asks the bridge; does not start an update (the update itself uses this to watch for the new bridge). */
+    private fun healthRequestRaw(context: Context): BridgeHealth? =
         runCatching {
             val conn = (URL("$BASE/health").openConnection() as HttpURLConnection).apply {
                 connectTimeout = 800
@@ -296,11 +405,79 @@ object TermuxBridge {
                 val o = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
                 prefs(context).edit().putBoolean("seen", true).apply()
                 releaseOldWakeLock(context)
-                BridgeHealth(o.optInt("version", 1), o.optBoolean("storage", false))
+                BridgeHealth(o.optInt("version", 1), o.optBoolean("storage", false), o.optBoolean("envCache", false), o.optInt("cores", 0))
             } finally {
                 conn.disconnect()
             }
         }.getOrNull()
+
+    // ---------------------------------------------------------------- keeping the bridge current
+
+    private val updater = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val updating = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /** Identifies the shipped scripts, so an update that was refused (or rolled back) once isn't tried again for the same ones. */
+    private val scriptId: String by lazy {
+        java.security.MessageDigest.getInstance("SHA-256").digest((SCRIPT + TermuxScripts.PYSESSION).toByteArray())
+            .take(6).joinToString("") { "%02x".format(it) }
+    }
+
+    /**
+     * A bridge older than this app's is replaced, in the background and without anyone re-pasting the setup command. It waits for
+     * a moment when no command is running (the swap restarts the bridge) and holds new ones back until the new bridge answers.
+     */
+    private fun updateIfOlder(context: Context, h: BridgeHealth) {
+        if (h.version >= LATEST) return
+        if (prefs(context).getString("bridgeUpdateRefused", null) == scriptId) return
+        if (!updating.compareAndSet(false, true)) return
+        updater.launch {
+            try {
+                repeat(UPDATE_WAITS) {
+                    val outcome = TermuxRunner.ifIdle { updateOnce(context) }
+                    if (outcome != null) return@launch
+                    delay(UPDATE_WAIT_MS)
+                }
+                DebugLog.info("termux", "Bridge update postponed: commands kept running")
+            } finally {
+                updating.set(false)
+            }
+        }
+    }
+
+    private const val UPDATE_WAITS = 30
+    private const val UPDATE_WAIT_MS = 20_000L
+
+    /** One update attempt. Gives up for good on a refusal or a rollback, so a script that can't run isn't tried over and over. */
+    private suspend fun updateOnce(context: Context): String {
+        val r = try {
+            run(context, updateCommand(), null, 90)
+        } catch (e: Exception) {
+            DebugLog.warn("termux", "Bridge update couldn't be sent", listOf("error" to (e.message ?: e.javaClass.simpleName)))
+            return "unsent"
+        }
+        fun refuse(why: String): String {
+            prefs(context).edit().putString("bridgeUpdateRefused", scriptId).apply()
+            DebugLog.warn("termux", "Bridge update not applied", listOf("reason" to why), (r.stdout + r.stderr).take(600))
+            return "refused"
+        }
+        if (r.stdout.contains("AURORA_BRIDGE_UPDATE_REJECTED") || r.stdout.contains("AURORA_BRIDGE_UPDATE_FAILED")) return refuse("the new files didn't check out")
+        if (!r.stdout.contains("AURORA_BRIDGE_UPDATED")) {
+            DebugLog.warn("termux", "Bridge update didn't run", listOf("exit" to r.exitCode.toString()), (r.error ?: r.stderr).take(300))
+            return "unsent"
+        }
+        // The swap happens a moment after the command returned; wait for the new bridge to answer (or for the old one to be put back).
+        val until = System.nanoTime() + 45_000_000_000L
+        var h: BridgeHealth? = null
+        while (System.nanoTime() < until) {
+            delay(800)
+            h = healthRequestRaw(context)
+            if (h != null && h.version >= LATEST) break
+        }
+        if (h == null || h.version < LATEST) return refuse("the new bridge didn't start; the previous one was put back")
+        trustFor30s()
+        DebugLog.info("termux", "Bridge updated to version ${h.version}")
+        return "ok"
+    }
 
     suspend fun run(context: Context, command: String, workdir: String?, timeoutSec: Int): TermuxResult {
         val id = newId()
@@ -380,19 +557,72 @@ object TermuxBridge {
             }.start()
         }
 
-    private val SCRIPT = """
+    internal val SCRIPT = """
 # Aurora bridge: lets the Aurora app run shell commands in Termux over localhost.
 # Only answers requests carrying the token from ~/.aurora/token. Listens on 127.0.0.1 only.
-import json, os, signal, subprocess, sys, threading, time, urllib.request
+import glob, json, os, selectors, shlex, signal, subprocess, sys, threading, time, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PORT = int(os.environ.get("AURORA_BRIDGE_PORT", "8732"))
 HOME = os.path.expanduser("~")
 TOKEN_FILE = os.path.join(HOME, ".aurora", "token")
-VERSION = 2
+VERSION = 4
 LIMIT = 400_000
 PROCS = {}
 LOCK = threading.Lock()
+
+# Commands used to start as "bash -lc": a login shell that first runs every profile script, for every single command.
+# The environment such a shell hands to a command is the same each time, so it is captured once and reused for as
+# long as the profile files stay unchanged; the commands then start as plain "bash -c". If the capture fails, the
+# login shell is used exactly as before.
+ENV = {"env": None, "sig": None, "at": 0.0, "failed": 0.0}
+ENV_LOCK = threading.Lock()
+ENV_MAX_AGE = 1800
+ENV_DROP = {"_", "SHLVL", "PWD", "OLDPWD"}
+ENV_DUMP = "import os,sys; sys.stdout.buffer.write(b'\\0'.join(k + b'=' + v for k, v in os.environb.items()))"
+
+
+def profile_signature():
+    prefix = os.environ.get("PREFIX", "")
+    files = [os.path.join(prefix, "etc", "profile"), os.path.join(prefix, "etc", "bash.bashrc")]
+    files += sorted(glob.glob(os.path.join(prefix, "etc", "profile.d", "*")))
+    files += [os.path.join(HOME, n) for n in (".profile", ".bash_profile", ".bash_login", ".bashrc")]
+    sig = []
+    for f in files:
+        try:
+            st = os.stat(f)
+            sig.append((f, st.st_mtime_ns, st.st_size))
+        except OSError:
+            sig.append((f, 0, 0))
+    return tuple(sig)
+
+
+def login_env():
+    sig = profile_signature()
+    now = time.monotonic()
+    with ENV_LOCK:
+        if ENV["env"] is not None and ENV["sig"] == sig and now - ENV["at"] < ENV_MAX_AGE:
+            return ENV["env"]
+        if ENV["env"] is None and ENV["failed"] and now - ENV["failed"] < 60 and ENV["sig"] == sig:
+            return None
+        env = None
+        try:
+            r = subprocess.run(["bash", "-lc", "exec " + shlex.quote(sys.executable) + " -c " + shlex.quote(ENV_DUMP)],
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, timeout=30)
+            if r.returncode == 0:
+                env = {}
+                for item in r.stdout.split(b"\0"):
+                    if b"=" in item:
+                        k, v = item.split(b"=", 1)
+                        k = k.decode("utf-8", "surrogateescape")
+                        if k and k not in ENV_DROP:
+                            env[k] = v.decode("utf-8", "surrogateescape")
+                if "PATH" not in env or "HOME" not in env:
+                    env = None
+        except Exception:
+            env = None
+        ENV.update(env=env, sig=sig, at=now, failed=0.0 if env else now)
+        return env
 
 
 def token():
@@ -403,11 +633,47 @@ def token():
         return ""
 
 
-def clip(b):
-    s = b.decode("utf-8", "replace")
-    if len(s) > LIMIT:
-        return s[:LIMIT] + "\n... (" + str(len(s)) + " characters, truncated)", True
-    return s, False
+def capture(p, limit):
+    # Drain both pipes continuously but retain only a bounded prefix. communicate() used to keep
+    # every output byte in RAM before clipping it, enough to kill a 5.5 GB phone on verbose jobs.
+    buffers = [bytearray(), bytearray()]
+    truncated = [False, False]
+    deadline = time.monotonic() + limit
+    timed_out = False
+    with selectors.DefaultSelector() as sel:
+        for i, stream in enumerate((p.stdout, p.stderr)):
+            os.set_blocking(stream.fileno(), False)
+            sel.register(stream, selectors.EVENT_READ, i)
+        while sel.get_map():
+            now = time.monotonic()
+            if not timed_out and now >= deadline:
+                timed_out = True
+                stop(p)
+            if timed_out and now >= deadline + 4:
+                break
+            for key, _ in sel.select(0.1):
+                try:
+                    chunk = os.read(key.fileobj.fileno(), 65536)
+                except BlockingIOError:
+                    continue
+                if not chunk:
+                    sel.unregister(key.fileobj)
+                    continue
+                i = key.data
+                room = max(0, LIMIT - len(buffers[i]))
+                buffers[i].extend(chunk[:room])
+                truncated[i] = truncated[i] or len(chunk) > room
+    for stream in (p.stdout, p.stderr):
+        stream.close()
+    try:
+        p.wait(timeout=max(0.1, deadline - time.monotonic()) if not timed_out else 1)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        stop(p)
+        p.wait(timeout=5)
+    output = [bytes(b).decode("utf-8", "replace") + ("\n... (output truncated)" if t else "")
+              for b, t in zip(buffers, truncated)]
+    return output[0], output[1], any(truncated), timed_out
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -436,7 +702,9 @@ class Handler(BaseHTTPRequestHandler):
         if not self.authorized():
             return self.reply(401, {"error": "bad token"})
         if self.path == "/health":
-            return self.reply(200, {"ok": True, "version": VERSION, "home": HOME,
+            return self.reply(200, {"ok": True, "version": VERSION, "home": HOME, "pid": os.getpid(),
+                                    "envCache": ENV["env"] is not None, "cores": os.cpu_count(),
+                                    "python": sys.version.split()[0],
                                     "storage": os.path.isdir("/storage/emulated/0") and os.access("/storage/emulated/0", os.R_OK)})
         self.reply(404, {"error": "not found"})
 
@@ -466,26 +734,21 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, {"exit": None, "stdout": "", "stderr": "",
                                     "error": "Folder " + cwd + " isn't reachable from Termux. Run termux-setup-storage in Termux and allow storage access."})
         try:
-            p = subprocess.Popen(["bash", "-lc", cmd], cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            env = login_env()
+            argv = ["bash", "-c", cmd] if env is not None else ["bash", "-lc", cmd]
+            p = subprocess.Popen(argv, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
                                  stdin=subprocess.DEVNULL, start_new_session=True)
         except Exception as e:
             return self.reply(200, {"exit": None, "stdout": "", "stderr": "", "error": "Couldn't start bash: " + str(e)})
         with LOCK:
             PROCS[rid] = p
-        timed_out = False
         try:
-            out, err = p.communicate(timeout=limit)
-        except subprocess.TimeoutExpired:
-            timed_out = True
-            stop(p)
-            out, err = p.communicate()
+            so, se, truncated, timed_out = capture(p, limit)
         finally:
             with LOCK:
                 PROCS.pop(rid, None)
-        so, t1 = clip(out)
-        se, t2 = clip(err)
         code = 124 if timed_out else p.returncode
-        self.reply(200, {"exit": code, "stdout": so, "stderr": se, "truncated": t1 or t2, "timedOut": timed_out})
+        self.reply(200, {"exit": code, "stdout": so, "stderr": se, "truncated": truncated, "timedOut": timed_out})
 
     def kill(self, rid):
         with LOCK:

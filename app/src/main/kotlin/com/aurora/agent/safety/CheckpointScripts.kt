@@ -54,26 +54,113 @@ object CheckpointScripts {
 
     private const val COMMON = """
         set -u
+        export TMPDIR="§{TMPDIR:-§{PREFIX:-/data/data/com.termux/files/usr}/tmp}"
+        mkdir -p -- "§TMPDIR" 2>/dev/null
         CPROOT="§{AURORA_CP_ROOT:-§HOME/.aurora/checkpoints}"
-        # Walking a big folder is background work: lowest priority, so the screen and the command itself are not slowed.
-        NICE=(env); command -v nice >/dev/null 2>&1 && NICE=(nice -n 10)
+        # Priority is not set here: the command's own wrapper (Aurora's performance governor) has already decided how
+        # hard the phone may be pushed, and everything started below inherits it.
+        NICE=(env)
         # Dependency, cache and build-output folders inside a saved folder are regenerable and can be huge:
         # they are neither saved nor restored nor fingerprinted, and a revert leaves them where they are.
-        HX=(); for h in node_modules .gradle build __pycache__ .venv venv .cache .pytest_cache .mypy_cache .next .dart_tool; do
+        HX=(); for h in node_modules .gradle build __pycache__ .venv venv .cache .pytest_cache .mypy_cache .next .dart_tool .trash .aurora-trash; do
           if [ "§{#HX[@]}" = 0 ]; then HX=(-name "§h"); else HX+=(-o -name "§h"); fi
         done
-        fp() {
+        # How many finds / tars may run at once (the governor sets AURORA_JOBS: all cores when the phone is idle, fewer when it is not).
+        J="§{AURORA_JOBS:-4}"; case "§J" in ''|*[!0-9]*) J=4;; esac
+        [ "§J" -lt 1 ] && J=1; [ "§J" -gt 8 ] && J=8
+        # Fingerprints of versions 1 and 2 (one find, newline-separated), kept so checkpoints made before 1.13 can still be checked.
+        fp1() {
           if [ -e "§1" ] || [ -L "§1" ]; then
-            find "§1" \( -type d \( "§{HX[@]}" \) ! -samefile "§1" -prune \) -o \( -type d -printf '%P\td\n' \) -o \( -printf '%P\t%y\t%s\t%Ts\t%l\n' \) 2>/dev/null | LC_ALL=C sort | sha256sum | cut -d' ' -f1
+            local fmt='%P\t%y\t%s\t%Ts\t%l\n'
+            [ "§{FP_VERSION:-1}" = 2 ] && fmt='%P\t%y\t%s\t%T@\t%l\t%m\n'
+            find "§1" \( -type d \( "§{HX[@]}" \) ! -samefile "§1" -prune \) -o \( -type d -printf '%P\td\n' \) -o \( -printf "§fmt" \) 2>/dev/null | LC_ALL=C sort | sha256sum | cut -d' ' -f1
           else
             echo absent
           fi
         }
+        # walk ROOT DIR LISTS: one pass over a folder (not a symlink), by several finds at once when it is wide enough.
+        #   DIR/fp     the version-3 fingerprint (records end in NUL, so no file name can confuse it)
+        #   DIR/rc     0, 1 when something could not be read, or 124 when a find ran out of time (AURORA_WALK_TIMEOUT seconds; 0 = no limit)
+        #   with LISTS=1 also DIR/dirs and DIR/files (NUL-separated names for tar -C ROOT) and DIR/kb (apparent KB of the files)
+        # The top levels are listed first; once there are enough folders (or five levels) every deeper folder is a job. The
+        # result is the same however it is split: it is sorted afterwards.
+        walk() {
+          ( cd -- "§1" || exit 1; walk_in "§2" "§{3:-0}" )
+        }
+        walk_in() {
+          local W="§1" lists="§2" T="§{AURORA_WALK_TIMEOUT:-0}"
+          local FF='\t%y\t%s\t%T@\t%l\t%m\0'
+          mkdir -p -- "§W"; : > "§W/x.kb"; : > "§W/x.fp"; : > "§W/x.dl"; : > "§W/x.fl"
+          scan() {
+            local tag="§1" depth="§2"; shift 2
+            local extra=() dl=() fl=()
+            [ "§depth" = 1 ] && extra=(-maxdepth 1)
+            if [ "§lists" = 1 ]; then dl=(-fprint0 "§W/§tag.dl"); fl=(-fprint0 "§W/§tag.fl" -fprintf "§W/§tag.kb" '%s\n'); fi
+            timeout "§T" find "§@" -mindepth 1 "§{extra[@]}" \( -type d \( "§{HX[@]}" \) -prune \) -o \
+              \( -type d -fprint0 "§W/§tag.next" -fprintf "§W/§tag.fp" '%p\td\0' "§{dl[@]}" \) -o \
+              \( ! -type d -fprintf "§W/§tag.fp" "%p§FF" "§{fl[@]}" \) 2>/dev/null
+            echo "§?" > "§W/§tag.rc"
+          }
+          local leaves=() kids=() frontier=(.) level=0
+          if [ "§J" -le 1 ]; then
+            leaves=(.)
+          else
+            while :; do
+              scan "L§level" 1 "§{frontier[@]}"
+              mapfile -d '' -t kids < "§W/L§level.next"
+              [ "§{#kids[@]}" -eq 0 ] && break
+              level=§((level+1))
+              if [ "§{#kids[@]}" -ge §((J*3)) ] || [ "§level" -ge 5 ]; then leaves=("§{kids[@]}"); break; fi
+              frontier=("§{kids[@]}")
+            done
+          fi
+          if [ "§{#leaves[@]}" -gt 0 ]; then
+            local groups=§((J*2)); [ "§groups" -gt "§{#leaves[@]}" ] && groups="§{#leaves[@]}"
+            local per=§(( (§{#leaves[@]} + 399) / 400 )); [ "§per" -gt "§groups" ] && groups="§per"
+            [ "§J" -le 1 ] && groups=1
+            local k i grp
+            for ((k=0; k<groups; k++)); do
+              grp=(); for ((i=k; i<§{#leaves[@]}; i+=groups)); do grp+=("§{leaves[i]}"); done
+              while [ "§(jobs -rp | wc -l)" -ge "§J" ]; do wait -n 2>/dev/null || true; done
+              scan "S§k" 0 "§{grp[@]}" &
+            done
+            wait
+          fi
+          local rc=0 f v
+          for f in "§W"/*.rc; do
+            [ -e "§f" ] || continue
+            v="§(cat "§f")"
+            if [ "§v" = 124 ]; then rc=124; elif [ "§v" != 0 ] && [ "§rc" != 124 ]; then rc=1; fi
+          done
+          echo "§rc" > "§W/rc"
+          { printf '\td\0'; cat "§W"/*.fp | cut -z -b3-; } | LC_ALL=C sort -z | sha256sum | cut -d' ' -f1 > "§W/fp"
+          if [ "§lists" = 1 ]; then
+            # Folders in reverse name order: every folder comes after everything inside it, so when tar sets a folder's
+            # permissions and times (its last act on it) nothing is created in it afterwards.
+            { printf '.\0'; cat "§W"/*.dl; } | LC_ALL=C sort -z -r > "§W/dirs"
+            cat "§W"/*.fl > "§W/files"
+            cat "§W"/*.kb | awk '{s+=§1} END{printf "%d\n", (s+1023)/1024}' > "§W/kb"
+          fi
+        }
+        # Version-3 fingerprint of a root of any kind.
+        fp3() {
+          local W
+          if [ -d "§1" ] && [ ! -L "§1" ]; then
+            W="§(mktemp -d "§TMPDIR/aurora-walk.XXXXXX")" || return 1
+            walk "§1" "§W" 0
+            cat "§W/fp"; rm -rf -- "§W"
+          elif [ -e "§1" ] || [ -L "§1" ]; then
+            find "§1" -maxdepth 0 -printf '\t%y\t%s\t%T@\t%l\t%m\0' 2>/dev/null | LC_ALL=C sort -z | sha256sum | cut -d' ' -f1
+          else
+            echo absent
+          fi
+        }
+        fp() { if [ "§{FP_VERSION:-1}" -ge 3 ]; then fp3 "§1"; else fp1 "§1"; fi; }
     """
 
     fun snapshot(id: String, roots: List<String>, cwd: String?, command: String, limits: Limits = Limits(), mode: Mode = Mode.FULL): String {
         require(validId(id)) { "bad checkpoint id" }
-        val rootList = roots.joinToString(" ") { shq(it) }
+        val rootList = CommandGuard.collapse(roots).joinToString(" ") { shq(it) }
         val info = command.lineSequence().firstOrNull().orEmpty().replace('\t', ' ').take(300)
         return fix(
             COMMON + """
@@ -87,7 +174,7 @@ object CheckpointScripts {
             fail() { echo "AURORA:§1"; rm -rf -- "§CP"; exit "§2"; }
             [ -n "§CPROOT" ] || fail "ERR no checkpoint folder" 90
             mkdir -p -- "§CPROOT" "§CP" || fail "ERR cannot create the checkpoint folder" 90
-            DX=(); TX=(); for h in node_modules .gradle build __pycache__ .venv venv .cache .pytest_cache .mypy_cache .next .dart_tool; do DX+=("--exclude=§h"); TX+=("--exclude=*/§h"); done
+            DX=(); TX=(); for h in node_modules .gradle build __pycache__ .venv venv .cache .pytest_cache .mypy_cache .next .dart_tool .trash .aurora-trash; do DX+=("--exclude=*/§h"); TX+=("--exclude=*/§h"); done
             cnt=0
             for root in $rootList; do
               cnt=§((cnt+1))
@@ -102,7 +189,7 @@ object CheckpointScripts {
               psum=0
               for root in $rootList; do
                 if [ -e "§root" ] || [ -L "§root" ]; then
-                  pkb=§(timeout 3 "§{NICE[@]}" du -sk "§{DX[@]}" -- "§root" 2>/dev/null | tail -n 1 | cut -f1)
+                  pkb=§(timeout 3 "§{NICE[@]}" du -sk --apparent-size "§{DX[@]}" -- "§root" 2>/dev/null | tail -n 1 | cut -f1)
                   if [ -z "§pkb" ]; then watch=1; break; fi
                   psum=§((psum+pkb))
                   if [ "§psum" -gt "§SMALLKB" ]; then watch=1; break; fi
@@ -118,25 +205,86 @@ object CheckpointScripts {
               echo "AURORA:WATCH §cnt"
               exit 0
             fi
+            # A write through a file symlink changes its target. A link-only archive would promise false Undo.
+            for root in $rootList; do
+              if [ -L "§root" ]; then
+                target=§(readlink -f -- "§root" 2>/dev/null); covered=0
+                for saved in $rootList; do
+                  [ "§saved" = "§root" ] && continue
+                  case "§target" in "§saved"|"§saved"/*) covered=1;; esac
+                done
+                [ "§covered" = 1 ] || fail "ERR symbolic-link target is not covered: §root; include its resolved target in backup_paths" 95
+              fi
+            done
             : > "§CP/meta"; : > "§CP/before"
+            FP_VERSION=3; printf '3\n' > "§CP/fp-version"
+            # pack_dir N ROOT WK: saves a folder as tar files that revert unpacks into ROOT. The lists come from the walk, so
+            # nothing is walked twice. A wide folder is archived by several tars at once (file opens on shared storage are
+            # slow one by one and parallel when there are many). Folders go last, so their permissions and times are applied
+            # after what is inside them.
+            pack_dir() {
+              local n="§1" root="§2" W="§3" nf k i part p rc=0 pids=()
+              nf="§(tr -cd '\0' < "§W/files" | wc -c)"
+              k=1
+              if [ "§nf" -gt 400 ]; then k=§(( (nf + 199) / 200 )); [ "§k" -gt "§J" ] && k="§J"; fi
+              rm -f "§CP"/tar§n.*err
+              if [ "§k" -le 1 ]; then
+                tar --format=pax -C "§root" --null --no-recursion -T "§W/files" -T "§W/dirs" -cpf "§CP/r§n.tar" 2>"§CP/tar§n.err" || rc=§?
+                printf '0\n' > "§CP/dl§n"
+                return "§rc"
+              fi
+              split -t '\0' -n "l/§k" "§W/files" "§W/part." || return 1
+              # The folders' own archive is made alongside the others.
+              tar --format=pax -C "§root" --null --no-recursion -T "§W/dirs" -cpf "§CP/r§n.tar" 2>"§CP/tar§n.err" &
+              pids+=("§!")
+              i=0
+              for part in "§W"/part.*; do
+                i=§((i+1))
+                tar --format=pax -C "§root" --null --no-recursion -T "§part" -cpf "§CP/r§n.p§i.tar" 2>"§CP/tar§n.§i.err" &
+                pids+=("§!")
+              done
+              for p in "§{pids[@]}"; do wait "§p" || rc=§?; done
+              printf '%s\n' "§i" > "§CP/dl§n"
+              return "§rc"
+            }
             total=0; n=0
             for root in $rootList; do
               n=§((n+1))
+              fpv=absent
               if [ -e "§root" ] || [ -L "§root" ]; then
-                kb=§(du -sk "§{DX[@]}" -- "§root" 2>/dev/null | tail -n 1 | cut -f1); kb=§{kb:-0}
+                parent=§(dirname -- "§root"); name=§(basename -- "§root")
+                isdir=0; if [ -d "§root" ] && [ ! -L "§root" ]; then isdir=1; fi
+                if [ "§isdir" = 1 ]; then
+                  # One pass over the folder gives its size, its fingerprint and the list of what to save.
+                  WK="§CP/walk§n"
+                  AURORA_WALK_TIMEOUT=30 walk "§root" "§WK" 1
+                  wrc="§(cat "§WK/rc" 2>/dev/null)"
+                  if [ "§wrc" != 0 ]; then fail "ERR could not measure §root within 30 seconds or read all entries; use a narrower backup path" 94; fi
+                  kb="§(cat "§WK/kb" 2>/dev/null)"
+                else
+                  # Apparent bytes, not FUSE allocation blocks. Bound each estimate; a failed walk is not zero bytes.
+                  kb=§(set -o pipefail; cd -- "§parent" || exit 1; timeout 20 "§{NICE[@]}" du -sk --apparent-size "§{DX[@]}" -- "§name" 2>"§CP/size.err" | tail -n 1 | cut -f1); rc=§?
+                  if [ "§rc" != 0 ]; then fail "ERR could not measure §root within 20 seconds or read all entries; use a narrower backup path: §(head -c 200 "§CP/size.err" | tr '\n\t' '  ')" 94; fi
+                fi
+                case "§kb" in ''|*[!0-9]*) fail "ERR invalid size for §root" 94;; esac
                 total=§((total+kb))
                 if [ "§total" -gt "§MAXTOTAL" ]; then fail "TOOBIG §root (§{kb} KB; limit §{MAXTOTAL} KB in total)" 91; fi
                 free=§(df -k -- "§CPROOT" 2>/dev/null | awk 'NR==2{print §4}')
                 if [ -n "§free" ] && [ "§free" -lt §((total*2+204800)) ]; then fail "NOSPACE only §{free} KB free" 92; fi
-                parent=§(dirname -- "§root"); name=§(basename -- "§root")
-                tar -C "§parent" -cpf "§CP/r§n.tar" "§{TX[@]}" -- "§name" 2>"§CP/tar§n.err"; rc=§?
-                if [ "§rc" -gt 1 ]; then fail "ERR tar failed for §root: §(head -c 300 "§CP/tar§n.err" | tr '\n\t' '  ')" 93; fi
-                rm -f "§CP/tar§n.err"
+                if [ "§isdir" = 1 ]; then
+                  pack_dir "§n" "§root" "§WK"; rc=§?
+                  fpv="§(cat "§WK/fp")"; rm -rf -- "§WK"
+                else
+                  tar --format=pax -C "§parent" -cpf "§CP/r§n.tar" "§{TX[@]}" -- "§name" 2>"§CP/tar§n.err"; rc=§?
+                  fpv="§(fp "§root")"
+                fi
+                if [ "§rc" != 0 ]; then fail "ERR incomplete snapshot; tar failed for §root: §(cat "§CP"/tar§n.*err 2>/dev/null | head -c 300 | tr '\n\t' '  ')" 93; fi
+                rm -f "§CP"/tar§n.*err
                 printf 'present\t%s\n' "§root" >> "§CP/meta"
               else
                 printf 'absent\t%s\n' "§root" >> "§CP/meta"
               fi
-              printf 'fp\t%s\t%s\n' "§root" "§(fp "§root")" >> "§CP/before"
+              printf 'fp\t%s\t%s\n' "§root" "§fpv" >> "§CP/before"
             done
             printf 'time\t%s\ncwd\t%s\ncmd\t%s\n' "§(date +%s)" ${shq(cwd.orEmpty())} ${shq(info)} > "§CP/info"
             # Keep the store bounded: oldest checkpoints go first (and what their reverts moved aside).
@@ -163,6 +311,7 @@ object CheckpointScripts {
             ID=${shq(id)}
             CP="§CPROOT/§ID"
             TAB="§(printf '\t')"
+            FP_VERSION=1; [ -f "§CP/fp-version" ] && read -r FP_VERSION < "§CP/fp-version"
             if [ -f "§CP/watch" ]; then
               [ -f "§CP/mark" ] || { echo "AURORA:MISSING"; exit 80; }
               found=0; unverified=0
@@ -211,6 +360,7 @@ object CheckpointScripts {
             FORCE=${if (force) 1 else 0}
             CP="§CPROOT/§ID"
             TAB="§(printf '\t')"
+            FP_VERSION=1; [ -f "§CP/fp-version" ] && read -r FP_VERSION < "§CP/fp-version"
             [ -f "§CP/meta" ] || { echo "AURORA:MISSING"; exit 80; }
             if [ -f "§CP/reverted" ]; then echo "AURORA:ALREADY"; exit 0; fi
             if [ "§FORCE" != 1 ] && [ -f "§CP/after" ]; then
@@ -239,8 +389,22 @@ object CheckpointScripts {
                 printf '%s\n' "§aside" >> "§CP/replaced"
               fi
               if [ "§state" = present ]; then
-                mkdir -p -- "§parent"
-                tar -C "§parent" -xpf "§CP/r§i.tar" --no-same-owner 2>"§CP/untar§i.err"; rc=§?
+                if [ -f "§CP/dl§i" ]; then
+                  # A folder saved by version 1.13 or later: the tars hold its contents, so unpack them into a fresh folder.
+                  # Every part must be there; the one with the folders in it comes last.
+                  chunks=§(head -n 1 "§CP/dl§i"); rc=0; k=1
+                  while [ "§k" -le "§chunks" ]; do [ -f "§CP/r§i.p§k.tar" ] || rc=3; k=§((k+1)); done
+                  [ -f "§CP/r§i.tar" ] || rc=3
+                  if [ "§rc" = 0 ]; then
+                    mkdir -p -- "§root"
+                    { k=1; while [ "§k" -le "§chunks" ]; do cat -- "§CP/r§i.p§k.tar"; k=§((k+1)); done; cat -- "§CP/r§i.tar"; } | tar -C "§root" -xpif - --no-same-owner 2>"§CP/untar§i.err"; rc=§?
+                  else
+                    echo "part of the saved archive is missing" > "§CP/untar§i.err"
+                  fi
+                else
+                  mkdir -p -- "§parent"
+                  tar -C "§parent" -xpf "§CP/r§i.tar" --no-same-owner 2>"§CP/untar§i.err"; rc=§?
+                fi
                 if [ "§rc" -gt 1 ]; then
                   rm -rf -- "§root"; [ -n "§aside" ] && mv -- "§aside" "§root"
                   echo "AURORA:ERR could not restore §root: §(head -c 300 "§CP/untar§i.err" | tr '\n\t' '  ')"; fail=1; continue

@@ -147,6 +147,6 @@ fun main() {
     ok("parse unknown word", TermuxJobs.parseStatus("AURORA_JOB banana") == null)
 
     println("total time ${System.currentTimeMillis() - t0} ms")
-    home.deleteRecursively()
+    deleteTree(home)
     if (failures > 0) { println("$failures FAILED"); System.exit(1) } else println("ALL OK")
 }

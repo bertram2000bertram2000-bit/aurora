@@ -30,7 +30,13 @@ class MainActivity : ComponentActivity() {
         AgentService.cancelApproval(this)
     }
 
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        com.aurora.agent.tools.SearchCache.clear()
+    }
+
     override fun onStop() {
+        com.aurora.agent.tools.SearchCache.clear()
         AgentService.appVisible = false
         super.onStop()
     }

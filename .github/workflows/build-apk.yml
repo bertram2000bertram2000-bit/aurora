@@ -44,6 +44,18 @@ jobs:
       - name: Test search setup and restore
         run: python3 backend-tests/search_setup_test.py
 
+      - name: Test checkpoint, command, search and bridge regressions
+        run: bash backend-tests/run-kotlin.sh
+
+      - name: Test bounded command output
+        run: python3 backend-tests/bridge_memory_test.py
+
+      - name: Test persistent Python session (aurora-py)
+        run: python3 backend-tests/pysession_test.py
+
+      - name: Test search launcher
+        run: python3 backend-tests/search_launcher_test.py
+
       - name: Build release APK
         env:
           AURORA_SEED_OPENROUTER: ${{ secrets.AURORA_SEED_OPENROUTER }}

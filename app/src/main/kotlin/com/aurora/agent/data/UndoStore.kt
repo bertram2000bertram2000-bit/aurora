@@ -63,7 +63,11 @@ class UndoStore(context: Context) {
                 trashPath = if (o.has("trash")) o.getString("trash") else null,
                 time = o.optLong("time", meta.lastModified()),
                 afterHash = if (o.has("afterHash")) o.getString("afterHash") else null,
-                applied = o.optBoolean("applied", true),
+                // The record is written (and synced) before the change, as "not applied". Once the change has
+                // gone through, an empty "<id>.ok" file says so; that is one cheap create instead of
+                // re-reading the backup and rewriting + syncing the record. Losing it in a power cut
+                // leaves "not applied", which only makes undo more tolerant (it also accepts the original bytes).
+                applied = o.optBoolean("applied", true) || File(d, "$id.ok").exists(),
             )
             val bin = File(d, "$id.bin")
             rec to (if (bin.exists() || File(bin.path + ".bak").exists()) AtomicFile(bin).readFully() else null)
@@ -75,12 +79,15 @@ class UndoStore(context: Context) {
         val d = dir(workspaceId)
         AtomicFile(File(d, "$id.json")).delete()
         AtomicFile(File(d, "$id.bin")).delete()
+        File(d, "$id.ok").delete()
     }
 
     @Synchronized
     fun markApplied(workspaceId: String, id: String) {
-        val (record, _) = get(workspaceId, id) ?: error("Undo record is missing; original backup retained if present.")
-        put(record.copy(applied = true), null)
+        val d = dir(workspaceId)
+        val meta = File(d, "$id.json")
+        if (!meta.exists() && !File(meta.path + ".bak").exists()) error("Undo record is missing; original backup retained if present.")
+        File(d, "$id.ok").createNewFile()
     }
 
     @Synchronized

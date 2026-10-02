@@ -390,7 +390,10 @@ class WorkspaceTools(
         val depth = a.optInt("depth", 1).coerceIn(1, 4)
         val lines = ArrayList<String>()
         fun walk(d: Node, prefix: String, level: Int) {
-            val kids = fs.children(d).sortedWith(compareBy<Node>({ !it.isDirectory }, { it.name.lowercase() }))
+            // Lower-case each name once (not on every comparison); the exact name settles ties so the order is stable.
+            val kids = fs.children(d).map { it to it.name.lowercase() }
+                .sortedWith(compareBy({ !it.first.isDirectory }, { it.second }, { it.first.name }))
+                .map { it.first }
             for (c in kids) {
                 if (lines.size >= MAX_LIST) return
                 if (c.isDirectory) {
@@ -407,7 +410,7 @@ class WorkspaceTools(
         } else {
             lines.joinToString("\n") + (if (lines.size >= MAX_LIST) "\n… stopped after $MAX_LIST entries" else "")
         }
-        return ToolResult(output = out, summary = "Listed ${lines.size} entries in ${fs.display(segs)}")
+        return ToolResult(output = out, summary = "Listed ${lines.size} entries in ${fs.display(segs)}" + fastTag(fs))
     }
 
     private fun readFile(fs: WorkspaceFs, a: JSONObject): ToolResult {
@@ -422,12 +425,17 @@ class WorkspaceTools(
         if (start > all.size) throw ToolError("The file has only ${all.size} lines.")
         val end = (start - 1 + max).coerceAtMost(all.size)
         val body = StringBuilder()
-        for (i in start - 1 until end) body.append(String.format(Locale.US, "%6d\t", i + 1)).append(all[i]).append('\n')
+        for (i in start - 1 until end) {
+            // Right-aligned line number; String.format per line is slow on a phone for a 2,000-line read.
+            val n = (i + 1).toString()
+            for (pad in n.length until 6) body.append(' ')
+            body.append(n).append('\t').append(all[i]).append('\n')
+        }
         if (end < all.size) body.append("… ${all.size - end} more lines. Use start_line=${end + 1} to continue.\n")
         if (doc.size > MAX_READ_BYTES) {
             body.append("… file is ${formatBytes(doc.size)}; only the first ${formatBytes(MAX_READ_BYTES.toLong())} were read.\n")
         }
-        return ToolResult(output = body.toString(), summary = "Read ${fs.display(segs)} (lines $start–$end of ${all.size})")
+        return ToolResult(output = body.toString(), summary = "Read ${fs.display(segs)} (lines $start–$end of ${all.size})" + fastTag(fs))
     }
 
     private fun findFiles(fs: WorkspaceFs, a: JSONObject): ToolResult {
@@ -544,14 +552,13 @@ class WorkspaceTools(
         val bytes = content.toByteArray(Charsets.UTF_8)
         undoStore.put(UndoRecord(undoId, workspace.id, "write", fs.display(segs), existed = previous != null,
             afterHash = UndoStore.hash(bytes), applied = false), previous)
-        val doc = existing ?: fs.createFile(parent, name)
-        fs.writeBytes(doc, bytes)
+        fs.writeFile(parent, name, bytes)
         undoStore.markApplied(workspace.id, undoId)
         val diff = lineDiff(previous?.let { decode(it) }.orEmpty(), content)
         val verb = if (previous == null) "Created" else "Wrote"
         return ToolResult(
             output = "$verb ${fs.display(segs)} (${content.length} characters).",
-            summary = "$verb ${fs.display(segs)} ${diffStats(diff)}",
+            summary = "$verb ${fs.display(segs)} ${diffStats(diff)}" + fastTag(fs),
             diff = diff,
             undoId = undoId,
         )
@@ -576,7 +583,7 @@ class WorkspaceTools(
         val count = a.optJSONArray("edits")?.length() ?: 1
         return ToolResult(
             output = "Edited ${fs.display(segs)}" + (if (count > 1) " ($count edits)." else "."),
-            summary = "Edited ${fs.display(segs)} ${diffStats(diff)}",
+            summary = "Edited ${fs.display(segs)} ${diffStats(diff)}" + fastTag(fs),
             diff = diff,
             undoId = undoId,
         )
@@ -590,7 +597,7 @@ class WorkspaceTools(
         if (from.isEmpty() || to.isEmpty()) throw ToolError("Can't move the workspace root.")
         if (to.size > from.size && to.subList(0, from.size) == from) throw ToolError("Can't move a folder into itself.")
         val doc = fs.require(from)
-        if (fs.find(to) != null) throw ToolError("\"${fs.display(to)}\" already exists.")
+        if (fs.find(to) != null && !fs.isCaseRename(from, to)) throw ToolError("\"${fs.display(to)}\" already exists.")
         val fromDir = fs.parentOf(from, create = false)
         val toDir = fs.parentOf(to, create = true)
         val undoId = newId()
@@ -778,9 +785,7 @@ class WorkspaceTools(
         }
         val message = when (rec.action) {
             "write" -> if (rec.existed && backup != null) {
-                val parent = fs.parentOf(segs, create = true)
-                val doc = fs.child(parent, segs.last()) ?: fs.createFile(parent, segs.last())
-                fs.writeBytes(doc, backup)
+                fs.writeFile(fs.parentOf(segs, create = true), segs.last(), backup)
                 "Restored the previous ${fs.display(segs)}."
             } else {
                 val doc = fs.find(segs)
@@ -797,7 +802,7 @@ class WorkspaceTools(
             "move" -> {
                 val fromSegs = fs.segments(rec.fromPath ?: throw ToolError("Original location unknown."))
                 val doc = fs.find(segs) ?: throw ToolError("${fs.display(segs)} is gone.")
-                if (fs.find(fromSegs) != null) throw ToolError("Something already exists at ${fs.display(fromSegs)}.")
+                if (fs.find(fromSegs) != null && !fs.isCaseRename(segs, fromSegs)) throw ToolError("Something already exists at ${fs.display(fromSegs)}.")
                 fs.move(doc, fs.parentOf(segs, create = false), fs.parentOf(fromSegs, create = true), fromSegs.last())
                 "Moved ${fs.display(segs)} back to ${fs.display(fromSegs)}."
             }
@@ -819,6 +824,9 @@ class WorkspaceTools(
     private fun guardInternal(segs: List<String>) {
         if (segs.firstOrNull() == WorkspaceFs.TRASH) throw ToolError("The .trash folder is managed by Aurora and can't be modified.")
     }
+
+    /** Shown in the tool's summary line when files were reached directly. */
+    private fun fastTag(fs: WorkspaceFs): String = if (fs.isDirect) " · fast" else ""
 
     private fun stamp(): String = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
 

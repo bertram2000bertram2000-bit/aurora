@@ -100,7 +100,7 @@ fun main() {
     val nm = File(proj, "node_modules")
     val hid3 = CheckpointScripts.newId()
     CheckpointScripts.parse(sh(CheckpointScripts.snapshot(hid3, listOf(nm.path), proj.path, "rm -rf node_modules")))
-    ok("a heavy folder named as a root is saved", sh("tar -tf '${File(base, "cp/$hid3/r1.tar").path}'").contains("node_modules/pkg/i.js"))
+    ok("a heavy folder named as a root is saved", sh("tar -tf '${File(base, "cp/$hid3/r1.tar").path}'").contains("pkg/i.js"))
     sh("rm -rf '${nm.path}'")
     CheckpointScripts.parse(sh(CheckpointScripts.seal(hid3)))
     val hr3 = CheckpointScripts.parse(sh(CheckpointScripts.revert(hid3, false)))
@@ -174,6 +174,7 @@ fun main() {
     // 9c. every kind of change is noticed
     fun changed(name: String, mutate: String, expect: (CheckpointScripts.Reply) -> Boolean) {
         val (i, sn) = watch(listOf(rw.path))
+        Thread.sleep(50) // distinguish marker and mutation even on coarse-clock host filesystems
         sh("cd '${rw.path}' && $mutate")
         val sl = CheckpointScripts.parse(sh(CheckpointScripts.seal(i)))
         ok("watch notices: $name", sn.watching && sl.touchedCount > 0 && !sl.unchanged && expect(sl), sl.lines.toString())
@@ -235,7 +236,7 @@ fun main() {
     val (fid, fsn) = watch(listOf(rw.path), CheckpointScripts.Mode.FULL)
     ok("FULL mode always saves", fsn.ok && !fsn.watching && File(base, "cp/$fid/r1.tar").exists(), fsn.lines.toString())
 
-    base.deleteRecursively()
+    deleteTree(base)
     println(if (failures == 0) "\nALL PASSED" else "\n$failures FAILED")
     kotlin.system.exitProcess(if (failures == 0) 0 else 1)
 }

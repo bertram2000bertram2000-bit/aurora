@@ -32,7 +32,7 @@ object ToolCatalog {
         "edit_file", "write_file" -> ToolKind.WRITE
         "delete_file", "move_file" -> ToolKind.DESTRUCTIVE
         "web_fetch", "web_search" -> ToolKind.NETWORK
-        "run_command", "run_system_command", "system_setting", "system_recovery", "system_screenshot" -> ToolKind.EXEC
+        "run_command", "run_system_command", "system_setting", "system_recovery", "system_screenshot", "screen_ui", "ensure_tools" -> ToolKind.EXEC
         "device_write", "device_edit", "device_delete" -> ToolKind.STRICT
         "get_location", "find_places", "show_route" -> ToolKind.LOCATION
         else -> ToolKind.READ
@@ -155,6 +155,8 @@ fun timeoutFor(name: String, args: String, s: Settings, background: Boolean): In
         "ask_user", "connector_install" -> ToolCatalog.ASK_DEFAULT_TIMEOUT_SEC
         "connector_call", "connector_request" -> maxOf(s.toolTimeoutSec, 120)
         "web_search" -> maxOf(s.toolTimeoutSec, 150)
+        "screen_ui" -> maxOf(s.toolTimeoutSec, 60)
+        "ensure_tools" -> maxOf(s.commandTimeoutSec, 600)
         "job_output" -> maxOf(s.toolTimeoutSec, 75)
         else -> s.toolTimeoutSec
     }

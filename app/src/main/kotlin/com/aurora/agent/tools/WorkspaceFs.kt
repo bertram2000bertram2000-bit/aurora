@@ -4,7 +4,9 @@ import android.content.ContentResolver
 import android.content.Context
 import android.net.Uri
 import android.provider.DocumentsContract
+import android.webkit.MimeTypeMap
 import com.aurora.agent.model.Workspace
+import java.io.File
 
 /** One file or folder in the workspace, with everything the tools need from a single query. */
 data class Node(
@@ -23,26 +25,74 @@ data class Node(
  *
  * Every path from the model goes through [segments], which resolves "." and ".." and rejects
  * anything that would leave the workspace root. Files are only reached by walking down from the
- * tree Android granted for this one folder, so nothing outside it can be named.
+ * folder the user granted, so nothing outside it can be named.
  *
- * Speed: a folder's children are fetched with one query returning id, name, type, size and date
- * together, and cached for the lifetime of this object (one tool call). Android's DocumentFile
- * would issue separate queries for each of those per child, and re-list the folder for every
- * path step, which is many times slower on big folders. Writes invalidate what they touch.
+ * Two ways to reach the files, same behaviour:
+ *  - Direct (when Android's "All files access" is granted and the folder is on local storage): plain
+ *    file calls through [DirectStore]. A read is a stat per new folder level plus open/read/close,
+ *    a write the same plus one open; symbolic links are never followed. Several times faster, and
+ *    far more for big folders and deep paths.
+ *  - Picker grant (Storage Access Framework): a folder's children are fetched with one query
+ *    returning id, name, type, size and date together, and cached for the lifetime of this object
+ *    (one tool call). Android's DocumentFile would issue separate queries for each of those per
+ *    child, and re-list the folder for every path step. Writes invalidate what they touch.
  * Blocking IO throughout; callers run it on Dispatchers.IO.
+ *
+ * [directRoot] is where direct access points. It defaults to the workspace's own folder when the
+ * permission allows it; tests pass their own.
  */
-class WorkspaceFs(context: Context, val workspace: Workspace) {
+class WorkspaceFs(
+    context: Context,
+    val workspace: Workspace,
+    directRoot: File? = DirectFiles.root(realPathOf(workspace.treeUri)),
+) {
+    private val direct: DirectStore? = directRoot?.let { DirectStore(it) }
     private val resolver: ContentResolver = context.contentResolver
     private val treeUri: Uri = Uri.parse(workspace.treeUri)
     private val cache = HashMap<String, List<Node>>()
 
-    val root: Node = try {
-        Node(DocumentsContract.getTreeDocumentId(treeUri), workspace.name, DocumentsContract.Document.MIME_TYPE_DIR, 0L, 0L)
-    } catch (e: Exception) {
-        throw ToolError("The workspace folder can't be opened. Re-add it from the folder menu.")
+    /** True when files are reached directly instead of through the folder picker's grant. */
+    val isDirect: Boolean get() = direct != null
+
+    val root: Node = if (direct != null) {
+        // In direct mode a node's id is its path below the workspace root ("" is the root itself).
+        Node("", workspace.name, DocumentsContract.Document.MIME_TYPE_DIR, 0L, 0L)
+    } else {
+        try {
+            Node(DocumentsContract.getTreeDocumentId(treeUri), workspace.name, DocumentsContract.Document.MIME_TYPE_DIR, 0L, 0L)
+        } catch (e: Exception) {
+            throw ToolError("The workspace folder can't be opened. Re-add it from the folder menu.")
+        }
     }
 
-    fun uriOf(node: Node): Uri = DocumentsContract.buildDocumentUriUsingTree(treeUri, node.docId)
+    private fun uriOf(node: Node): Uri = DocumentsContract.buildDocumentUriUsingTree(treeUri, node.docId)
+
+    // ---------------------------------------------------------------- direct-mode nodes
+
+    private fun segsOf(node: Node): List<String> = if (node.docId.isEmpty()) emptyList() else node.docId.split('/')
+
+    private fun idUnder(parentId: String, name: String) = if (parentId.isEmpty()) name else "$parentId/$name"
+
+    private fun nodeOf(id: String, e: DirectStore.Entry): Node = Node(
+        id,
+        e.name,
+        when (e.kind) {
+            DirectStore.Kind.DIR -> DocumentsContract.Document.MIME_TYPE_DIR
+            DirectStore.Kind.OTHER -> SPECIAL_MIME
+            DirectStore.Kind.FILE -> mimeOf(e.name)
+        },
+        e.size,
+        e.modified,
+    )
+
+    private fun mimeOf(name: String): String {
+        val dot = name.lastIndexOf('.')
+        if (dot <= 0 || dot == name.length - 1) return OCTET
+        return MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substring(dot + 1).lowercase()) ?: OCTET
+    }
+
+    private fun dirNode(segs: List<String>): Node =
+        if (segs.isEmpty()) root else Node(segs.joinToString("/"), segs.last(), DocumentsContract.Document.MIME_TYPE_DIR, 0L, 0L)
 
     // ---------------------------------------------------------------- paths
 
@@ -73,8 +123,12 @@ class WorkspaceFs(context: Context, val workspace: Workspace) {
 
     // ---------------------------------------------------------------- listing
 
-    /** Children of [dir] in one query, cached. */
+    /** Children of [dir]: one query (picker grant, cached) or one listing with parallel stats (direct). */
     fun children(dir: Node): List<Node> {
+        if (direct != null) {
+            val entries = direct.list(segsOf(dir))
+            return entries.map { nodeOf(idUnder(dir.docId, it.name), it) }
+        }
         cache[dir.docId]?.let { return it }
         val uri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, dir.docId)
         val out = ArrayList<Node>()
@@ -97,9 +151,16 @@ class WorkspaceFs(context: Context, val workspace: Workspace) {
         return out
     }
 
-    fun child(dir: Node, name: String): Node? = children(dir).firstOrNull { it.name == name }
+    fun child(dir: Node, name: String): Node? {
+        if (direct != null) return find(segsOf(dir) + name)
+        return children(dir).firstOrNull { it.name == name }
+    }
 
     fun find(segs: List<String>): Node? {
+        if (direct != null) {
+            val e = direct.stat(segs) ?: return null
+            return if (segs.isEmpty()) root else nodeOf(segs.joinToString("/"), e)
+        }
         var cur = root
         for (s in segs) {
             if (!cur.isDirectory) return null
@@ -114,6 +175,10 @@ class WorkspaceFs(context: Context, val workspace: Workspace) {
     /** Parent folder of [segs], created along the way if [create]. */
     fun parentOf(segs: List<String>, create: Boolean): Node {
         if (segs.isEmpty()) throw ToolError("That's the workspace root, not a file.")
+        if (direct != null) {
+            direct.ensureParent(segs, create)
+            return dirNode(segs.dropLast(1))
+        }
         var cur = root
         for (s in segs.dropLast(1)) {
             val next = child(cur, s)
@@ -127,9 +192,20 @@ class WorkspaceFs(context: Context, val workspace: Workspace) {
         return cur
     }
 
+    /**
+     * True when [from] and [to] are the same thing differing only in letter case. Shared storage ignores
+     * case, so it reports the new name as "already there" although renaming it is what was asked.
+     */
+    fun isCaseRename(from: List<String>, to: List<String>): Boolean = direct?.isCaseRename(from, to) ?: false
+
     // ---------------------------------------------------------------- content
 
     fun readBytes(node: Node, limit: Int = Int.MAX_VALUE): ByteArray {
+        if (direct != null) {
+            if (node.isDirectory) throw ToolError("\"${node.name}\" is a folder.")
+            if (node.mime == SPECIAL_MIME) throw ToolError("\"${node.name}\" isn't a regular file (it's a device, pipe or socket).")
+            return direct.read(segsOf(node), limit, known = true)
+        }
         val input = resolver.openInputStream(uriOf(node)) ?: throw ToolError("Couldn't open \"${node.name}\".")
         return input.use { stream ->
             if (limit == Int.MAX_VALUE) {
@@ -147,20 +223,50 @@ class WorkspaceFs(context: Context, val workspace: Workspace) {
         }
     }
 
-    fun open(node: Node): java.io.InputStream =
-        resolver.openInputStream(uriOf(node)) ?: throw ToolError("Couldn't open \"${node.name}\".")
+    fun open(node: Node): java.io.InputStream {
+        if (direct != null) return direct.openRead(segsOf(node))
+        return resolver.openInputStream(uriOf(node)) ?: throw ToolError("Couldn't open \"${node.name}\".")
+    }
 
     fun writeBytes(node: Node, bytes: ByteArray) {
+        if (direct != null) {
+            direct.write(segsOf(node), bytes)
+            return
+        }
         val out = resolver.openOutputStream(uriOf(node), "wt") ?: throw ToolError("Couldn't write \"${node.name}\".")
         out.use { it.write(bytes) }
+        cache.clear() // a folder listing made before this write would still show the old size and date
+    }
+
+    /** Creates [name] in [parent], or replaces its content if it exists, in one step (one open when direct). */
+    fun writeFile(parent: Node, name: String, bytes: ByteArray) {
+        if (direct != null) {
+            direct.write(segsOf(parent) + name, bytes)
+            return
+        }
+        writeBytes(child(parent, name) ?: createFile(parent, name), bytes)
     }
 
     // ---------------------------------------------------------------- changes
 
     /** octet-stream stops the storage provider from appending its own extension to the name. */
-    fun createFile(parent: Node, name: String): Node = create(parent, "application/octet-stream", name)
+    fun createFile(parent: Node, name: String): Node {
+        if (direct != null) {
+            val segs = segsOf(parent) + name
+            direct.createEmpty(segs)
+            return Node(segs.joinToString("/"), name, OCTET, 0L, System.currentTimeMillis())
+        }
+        return create(parent, OCTET, name)
+    }
 
-    fun createDirectory(parent: Node, name: String): Node = create(parent, DocumentsContract.Document.MIME_TYPE_DIR, name)
+    fun createDirectory(parent: Node, name: String): Node {
+        if (direct != null) {
+            val segs = segsOf(parent) + name
+            direct.mkdir(segs)
+            return dirNode(segs)
+        }
+        return create(parent, DocumentsContract.Document.MIME_TYPE_DIR, name)
+    }
 
     private fun create(parent: Node, mime: String, name: String): Node {
         val uri = try {
@@ -173,6 +279,10 @@ class WorkspaceFs(context: Context, val workspace: Workspace) {
     }
 
     fun delete(parent: Node, node: Node) {
+        if (direct != null) {
+            direct.delete(segsOf(node))
+            return
+        }
         val ok = try {
             DocumentsContract.deleteDocument(resolver, uriOf(node))
         } catch (e: Exception) {
@@ -185,6 +295,10 @@ class WorkspaceFs(context: Context, val workspace: Workspace) {
 
     /** Moves [node] into [targetDir] and renames it to [newName] if given. */
     fun move(node: Node, fromDir: Node, targetDir: Node, newName: String?) {
+        if (direct != null) {
+            direct.move(segsOf(node), segsOf(targetDir) + (newName ?: node.name))
+            return
+        }
         var uri = uriOf(node)
         if (fromDir.docId != targetDir.docId) {
             val moved: Uri? = try {
@@ -231,6 +345,9 @@ class WorkspaceFs(context: Context, val workspace: Workspace) {
 
     companion object {
         const val TRASH = ".trash"
+        private const val OCTET = "application/octet-stream"
+        /** A device, pipe or socket in direct mode: listed, never read. */
+        private const val SPECIAL_MIME = "application/x-aurora-special"
         private val DRIVE = Regex("^[a-zA-Z]:")
         val SKIP_DIRS = setOf(".git", "node_modules", "build", ".gradle", ".idea", TRASH)
 

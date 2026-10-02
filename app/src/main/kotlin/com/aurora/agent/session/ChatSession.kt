@@ -292,6 +292,7 @@ class ChatSession internal constructor(
         approvals.values.forEach { it.complete(false) }
         questions.values.forEach { it.complete(null) }
         workScope.cancel()
+        saves.close() // drain the newest queued state, then release the writer
     }
 
     // ---------------------------------------------------------------- rewind: edit, resend, revert
@@ -517,6 +518,7 @@ class ChatSession internal constructor(
         if (workspace() == null) parts += TerminalTools(mgr.app, jobs, id) { mgr.settings() }
         parts += device
         parts += mgr.systemTools()
+        parts += com.aurora.agent.tools.PhoneTools(mgr.phoneBackend) { mgr.settings() }
         parts += com.aurora.agent.tools.SafetyTools(mgr.app) { workspace()?.let { com.aurora.agent.tools.WorkspaceFs.realPathOf(it.treeUri) } }
         parts += mgr.locationTools()
         parts += ArtifactTools(mgr.artifacts, id)
@@ -1193,13 +1195,17 @@ class ChatSession internal constructor(
         maybeWake()
     }
 
-    internal fun persist() {
-        val s = _state.value
-        if (s.messages.isEmpty()) return
-        val prefix = if (s.parentChatId != null) "↳ " else ""
-        mgr.scope.launch(Dispatchers.IO) {
+    private val saves = kotlinx.coroutines.channels.Channel<ChatUiState>(kotlinx.coroutines.channels.Channel.CONFLATED)
+    private val saveWorker = mgr.scope.launch(Dispatchers.IO) {
+        for (s in saves) {
+            val prefix = if (s.parentChatId != null) "↳ " else ""
             runCatching { mgr.chatStore.save(s.chatId, s.workspaceId, s.messages, prefix, s.parentChatId, s.projectId) }
         }
+    }
+
+    internal fun persist() {
+        val s = _state.value
+        if (s.messages.isNotEmpty()) saves.trySend(s)
     }
 
     // ---------------------------------------------------------------- state helpers
@@ -1342,14 +1348,22 @@ class ChatSession internal constructor(
         }
 
     /** A placeholder card while a big tool call (an artifact, a long file) is still being written. */
-    private fun showWriting(messageId: String, ev: ModelEvent.ToolCallProgress, batch: Int) = editBlocks(messageId) { blocks ->
-        val id = "writing_${ev.index}"
-        val size = if (ev.chars >= 10_240) "${ev.chars / 1024} KB" else String.format(java.util.Locale.US, "%.1f KB", ev.chars / 1024.0)
-        val summary = "Writing… $size"
-        if (blocks.any { it.id == id }) {
-            blocks.map { b -> if (b is ToolBlock && b.id == id) b.copy(summary = summary) else b }
-        } else {
-            blocks.closeThinking() + ToolBlock(id = id, name = ev.name, args = "", batch = batch, summary = summary, startedAt = now())
+    private val writingUpdates = HashMap<String, Long>()
+    private fun showWriting(messageId: String, ev: ModelEvent.ToolCallProgress, batch: Int) {
+        val key = "$messageId:${ev.index}"
+        val t = now()
+        if (t - (writingUpdates[key] ?: 0L) < FLUSH_MS) return
+        if (writingUpdates.size > 64) writingUpdates.clear()
+        writingUpdates[key] = t
+        editBlocks(messageId) { blocks ->
+            val id = "writing_${ev.index}"
+            val size = if (ev.chars >= 10_240) "${ev.chars / 1024} KB" else String.format(java.util.Locale.US, "%.1f KB", ev.chars / 1024.0)
+            val summary = "Writing… $size"
+            if (blocks.any { it.id == id }) {
+                blocks.map { b -> if (b is ToolBlock && b.id == id) b.copy(summary = summary) else b }
+            } else {
+                blocks.closeThinking() + ToolBlock(id = id, name = ev.name, args = "", batch = batch, summary = summary, startedAt = now())
+            }
         }
     }
 
@@ -1412,7 +1426,7 @@ class ChatSession internal constructor(
     internal companion object {
         const val MAX_STEPS = 60
         const val MAX_RETRIES = 8
-        const val FLUSH_MS = 40L
+        const val FLUSH_MS = 80L
         const val COMMAND_GRACE_MS = 10_000L
         const val CHECKPOINT_GRACE_MS = 150_000L
         const val MAX_JOB_OUTPUT = 20_000

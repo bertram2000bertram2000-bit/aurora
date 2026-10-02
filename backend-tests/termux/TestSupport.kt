@@ -34,13 +34,15 @@ internal class FakeBridge {
     val runs = AtomicInteger()
     /** What the fake bridge answers as a command's standard output. */
     @Volatile var runStdout = "ok"
+    /** The version the fake bridge reports; by default the app's own, so no update is started. */
+    @Volatile var version = com.aurora.agent.service.TermuxBridge.LATEST
     private var server: HttpServer? = null
 
     fun start() {
         val s = HttpServer.create(InetSocketAddress("127.0.0.1", 8732), 0)
         s.createContext("/health") { ex ->
             health.incrementAndGet()
-            val b = """{"ok":true,"version":2,"home":"/h","storage":true}""".toByteArray()
+            val b = """{"ok":true,"version":$version,"home":"/h","storage":true}""".toByteArray()
             ex.sendResponseHeaders(200, b.size.toLong()); ex.responseBody.use { it.write(b) }
         }
         s.createContext("/run") { ex ->
