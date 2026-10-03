@@ -5,6 +5,7 @@ import com.aurora.agent.model.AttachmentKind
 import com.aurora.agent.model.ChatMessage
 import com.aurora.agent.model.ModelEvent
 import com.aurora.agent.model.ModelInfo
+import com.aurora.agent.model.ReasoningLevel
 import com.aurora.agent.model.Usage
 import com.aurora.agent.model.modelKeyOf
 import com.aurora.agent.model.newId
@@ -81,9 +82,17 @@ class GeminiProvider(
             }
             body.put("tools", JSONArray().put(JSONObject().put("functionDeclarations", decls)))
         }
-        if (settings.showThinking && model.reasoning != false) {
-            body.put("generationConfig", JSONObject().put("thinkingConfig", JSONObject().put("includeThoughts", true)))
+        // Reasoning level (Settings, or the chip above the message box). Auto sends what it always did: includeThoughts only.
+        var reasoningPlan = Reasoning.gemini(settings.reasoning, model)
+        fun applyReasoning(plan: Reasoning.GeminiPlan) {
+            body.remove("generationConfig")
+            val thinking = JSONObject()
+            if (settings.showThinking && model.reasoning != false) thinking.put("includeThoughts", true)
+            plan.level?.let { thinking.put("thinkingLevel", it) }
+            plan.budget?.let { thinking.put("thinkingBudget", it) }
+            if (thinking.length() > 0) body.put("generationConfig", JSONObject().put("thinkingConfig", thinking))
         }
+        applyReasoning(reasoningPlan)
 
         val headers = HashMap<String, String>()
         if (!apiKey.isNullOrBlank()) {
@@ -95,7 +104,19 @@ class GeminiProvider(
 
         var usage: Usage? = null
         val url = "$baseUrl/models/${model.id}:streamGenerateContent?alt=sse"
-        Http.postSse(url, headers, JsonBody(body.toString(), blobs), "$providerId · ${model.id}").collect { line ->
+        withReasoningFallback(
+            open = { Http.postSse(url, headers, JsonBody(body.toString(), blobs), "$providerId · ${model.id}") },
+            refused = { settings.reasoning != ReasoningLevel.AUTO && it is ApiException && Reasoning.refusesReasoning(it.code, it.message.orEmpty()) },
+            lower = {
+                val next = Reasoning.lowerGemini(reasoningPlan)
+                if (next != null) {
+                    DebugLog.warn("reasoning", "Reasoning level refused · $providerId · ${model.id}", listOf("sent" to reasoningPlan.toString(), "retry" to next.toString()))
+                    reasoningPlan = next
+                    applyReasoning(next)
+                }
+                next != null
+            },
+        ).collect { line ->
             val data = sseData(line) ?: return@collect
             if (data.isEmpty()) return@collect
             val obj = runCatching { JSONObject(data) }.getOrNull() ?: return@collect

@@ -203,6 +203,7 @@ fun SettingsScreen(onBack: () -> Unit, onOpenUsage: () -> Unit, onOpenDebug: () 
             )
 
             SectionLabel("Model behaviour", Modifier.padding(start = 4.dp, top = 12.dp))
+            ReasoningCard(settings.reasoning, settings.selectedModel, vm::setReasoning)
             BehaviourCard(
                 settings,
                 onShowThinking = vm::setShowThinking,
@@ -662,6 +663,62 @@ private fun PerformanceCard(mode: String, onMode: (com.aurora.agent.service.Perf
         Text(
             "This covers terminal commands, builds, file search and checkpoints. Whatever the setting, Aurora always holds back " +
                 "when the phone is very hot or the battery is almost empty and not charging.",
+            style = MaterialTheme.typography.bodySmall,
+            color = Aurora.InkFaint,
+        )
+    }
+}
+
+/**
+ * How hard models think. The same setting as the Reasoning chip above the message box. Auto leaves each model at its own default;
+ * the other levels are sent in the form each provider uses (effort, thinking level or budget).
+ */
+@Composable
+private fun ReasoningCard(
+    level: com.aurora.agent.model.ReasoningLevel,
+    model: com.aurora.agent.model.ModelInfo?,
+    onLevel: (com.aurora.agent.model.ReasoningLevel) -> Unit,
+) {
+    val rows = com.aurora.agent.model.ReasoningLevel.entries.chunked(4)
+    Column(
+        Modifier.fillMaxWidth().glass(RoundedCornerShape(20.dp), tint = 0.5f).padding(16.dp).animateContentSize(),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text("Reasoning level", style = MaterialTheme.typography.bodyLarge, color = Aurora.Ink)
+        for (row in rows) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                for (l in row) {
+                    val selected = l == level
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (selected) Aurora.Magenta.copy(alpha = 0.35f) else Color.White.copy(alpha = 0.06f))
+                            .clickable { onLevel(l) }
+                            .padding(vertical = 10.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(l.label, style = MaterialTheme.typography.labelLarge, color = if (selected) Aurora.Ink else Aurora.InkDim)
+                    }
+                }
+                // Keeps the last row's buttons the same width as the rows above it.
+                repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
+            }
+        }
+        Text(level.blurb + ".", style = MaterialTheme.typography.bodySmall, color = Aurora.InkDim)
+        Text(
+            com.aurora.agent.provider.Reasoning.describe(
+                level,
+                model,
+                model?.providerId,
+                model?.let { m -> Providers.byId(m.providerId)?.let { com.aurora.agent.model.apiFormatFor(it, m) } },
+            ),
+            style = MaterialTheme.typography.bodySmall,
+            color = Aurora.InkFaint,
+        )
+        Text(
+            "Applies from the next message, for every model. A level a model does not accept is lowered one step and tried again " +
+                "(see the Debug log). Claude thinks only when Show thinking is on or a level is chosen here.",
             style = MaterialTheme.typography.bodySmall,
             color = Aurora.InkFaint,
         )

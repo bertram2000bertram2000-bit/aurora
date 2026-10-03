@@ -3,4 +3,4 @@ PASS: dependency build failure leaves active files intact; retry reuses partial 
 PASS: activation saves a restore point; restore preserves later shell edits
 PASS: concurrent setup is rejected before package changes
 PASS: stale PID does not terminate an unrelated process
-exit=0
+exit status: 0

@@ -1,5 +1,3 @@
-Picked up JAVA_TOOL_OPTIONS: -Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort=35557 -Dhttp.nonProxyHosts=localhost|127.0.0.1|::1|127.*|0.*|::|169.254.*|api.anthropic.com|api-staging.anthropic.com|api-pr-preview.anthropic.com|mcp-proxy.anthropic.com|mcp-proxy-staging.anthropic.com|registry.npmjs.org|jsr.io|npm.jsr.io|pypi.org|files.pythonhosted.org|index.crates.io|proxy.golang.org|host.docker.internal|10.*|172.16.*|172.17.*|172.18.*|172.19.*|172.20.*|172.21.*|172.22.*|172.23.*|172.24.*|172.25.*|172.26.*|172.27.*|172.28.*|172.29.*|172.30.*|172.31.*|192.168.*|100.64.0.0/10|*.svc.cluster.local|*.svc.cluster.local -Djdk.http.auth.tunneling.disabledSchemes= -Djdk.http.auth.proxying.disabledSchemes=
-Picked up JAVA_TOOL_OPTIONS: -Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort=35557 -Dhttp.nonProxyHosts=localhost|127.0.0.1|::1|127.*|0.*|::|169.254.*|api.anthropic.com|api-staging.anthropic.com|api-pr-preview.anthropic.com|mcp-proxy.anthropic.com|mcp-proxy-staging.anthropic.com|registry.npmjs.org|jsr.io|npm.jsr.io|pypi.org|files.pythonhosted.org|index.crates.io|proxy.golang.org|host.docker.internal|10.*|172.16.*|172.17.*|172.18.*|172.19.*|172.20.*|172.21.*|172.22.*|172.23.*|172.24.*|172.25.*|172.26.*|172.27.*|172.28.*|172.29.*|172.30.*|172.31.*|192.168.*|100.64.0.0/10|*.svc.cluster.local|*.svc.cluster.local -Djdk.http.auth.tunneling.disabledSchemes= -Djdk.http.auth.proxying.disabledSchemes=
 ok   copy target option retains working tree
 ok   copy backup option retains working tree
 ok   rm home
@@ -134,7 +132,6 @@ ok   a wrapped read is still a read
 ok   sudo with options still asks, and the command after it is read
 
 ALL PASSED
-Picked up JAVA_TOOL_OPTIONS: -Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort=35557 -Dhttp.nonProxyHosts=localhost|127.0.0.1|::1|127.*|0.*|::|169.254.*|api.anthropic.com|api-staging.anthropic.com|api-pr-preview.anthropic.com|mcp-proxy.anthropic.com|mcp-proxy-staging.anthropic.com|registry.npmjs.org|jsr.io|npm.jsr.io|pypi.org|files.pythonhosted.org|index.crates.io|proxy.golang.org|host.docker.internal|10.*|172.16.*|172.17.*|172.18.*|172.19.*|172.20.*|172.21.*|172.22.*|172.23.*|172.24.*|172.25.*|172.26.*|172.27.*|172.28.*|172.29.*|172.30.*|172.31.*|192.168.*|100.64.0.0/10|*.svc.cluster.local|*.svc.cluster.local -Djdk.http.auth.tunneling.disabledSchemes= -Djdk.http.auth.proxying.disabledSchemes=
 ok   READ   grep -r foo . 2>/dev/null
 ok   READ   ls -la > /dev/null 2>&1
 ok   READ   ls > /dev/stderr
@@ -355,7 +352,6 @@ ok   find -exec curl -d asks
 ok   find ~ -exec rm -rf is blocked
 
 ALL PASSED
-Picked up JAVA_TOOL_OPTIONS: -Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort=35557 -Dhttp.nonProxyHosts=localhost|127.0.0.1|::1|127.*|0.*|::|169.254.*|api.anthropic.com|api-staging.anthropic.com|api-pr-preview.anthropic.com|mcp-proxy.anthropic.com|mcp-proxy-staging.anthropic.com|registry.npmjs.org|jsr.io|npm.jsr.io|pypi.org|files.pythonhosted.org|index.crates.io|proxy.golang.org|host.docker.internal|10.*|172.16.*|172.17.*|172.18.*|172.19.*|172.20.*|172.21.*|172.22.*|172.23.*|172.24.*|172.25.*|172.26.*|172.27.*|172.28.*|172.29.*|172.30.*|172.31.*|192.168.*|100.64.0.0/10|*.svc.cluster.local|*.svc.cluster.local -Djdk.http.auth.tunneling.disabledSchemes= -Djdk.http.auth.proxying.disabledSchemes=
 ok   id valid
 ok   snapshot ok
 ok   seal sees change
@@ -427,7 +423,6 @@ ok   a walk that cannot start is never reported as unchanged
 ok   and the checkpoint is kept
 
 ALL PASSED
-Picked up JAVA_TOOL_OPTIONS: -Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort=35557 -Dhttp.nonProxyHosts=localhost|127.0.0.1|::1|127.*|0.*|::|169.254.*|api.anthropic.com|api-staging.anthropic.com|api-pr-preview.anthropic.com|mcp-proxy.anthropic.com|mcp-proxy-staging.anthropic.com|registry.npmjs.org|jsr.io|npm.jsr.io|pypi.org|files.pythonhosted.org|index.crates.io|proxy.golang.org|host.docker.internal|10.*|172.16.*|172.17.*|172.18.*|172.19.*|172.20.*|172.21.*|172.22.*|172.23.*|172.24.*|172.25.*|172.26.*|172.27.*|172.28.*|172.29.*|172.30.*|172.31.*|192.168.*|100.64.0.0/10|*.svc.cluster.local|*.svc.cluster.local -Djdk.http.auth.tunneling.disabledSchemes= -Djdk.http.auth.proxying.disabledSchemes=
 ok no checkpoint/scans: grep -r before .
 ok no checkpoint/scans: du -sh .
 ok no checkpoint/scans: find . -type f
@@ -449,7 +444,6 @@ ok quoted path never invents EMHQ sibling
 ok checkpoint work serialized
 ok seal work serialized
 ALL PASSED (20 checks)
-Picked up JAVA_TOOL_OPTIONS: -Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort=35557 -Dhttp.nonProxyHosts=localhost|127.0.0.1|::1|127.*|0.*|::|169.254.*|api.anthropic.com|api-staging.anthropic.com|api-pr-preview.anthropic.com|mcp-proxy.anthropic.com|mcp-proxy-staging.anthropic.com|registry.npmjs.org|jsr.io|npm.jsr.io|pypi.org|files.pythonhosted.org|index.crates.io|proxy.golang.org|host.docker.internal|10.*|172.16.*|172.17.*|172.18.*|172.19.*|172.20.*|172.21.*|172.22.*|172.23.*|172.24.*|172.25.*|172.26.*|172.27.*|172.28.*|172.29.*|172.30.*|172.31.*|192.168.*|100.64.0.0/10|*.svc.cluster.local|*.svc.cluster.local -Djdk.http.auth.tunneling.disabledSchemes= -Djdk.http.auth.proxying.disabledSchemes=
 ok   recursive grep is recognised: grep -rnI --include=*.java 'jp.co.ponos' sources/
 ok   recursive grep is recognised: grep -R TODO .
 ok   recursive grep is recognised: grep -nr foo src
@@ -499,10 +493,8 @@ ok   it is a single bracketed line
 ok   and short enough to be cheap
 ok   the same command always gives the same hint
 ALL PASSED
-Picked up JAVA_TOOL_OPTIONS: -Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort=35557 -Dhttp.nonProxyHosts=localhost|127.0.0.1|::1|127.*|0.*|::|169.254.*|api.anthropic.com|api-staging.anthropic.com|api-pr-preview.anthropic.com|mcp-proxy.anthropic.com|mcp-proxy-staging.anthropic.com|registry.npmjs.org|jsr.io|npm.jsr.io|pypi.org|files.pythonhosted.org|index.crates.io|proxy.golang.org|host.docker.internal|10.*|172.16.*|172.17.*|172.18.*|172.19.*|172.20.*|172.21.*|172.22.*|172.23.*|172.24.*|172.25.*|172.26.*|172.27.*|172.28.*|172.29.*|172.30.*|172.31.*|192.168.*|100.64.0.0/10|*.svc.cluster.local|*.svc.cluster.local -Djdk.http.auth.tunneling.disabledSchemes= -Djdk.http.auth.proxying.disabledSchemes=
 ALL PASSED (apparent bytes, root deduplication, trash, same-size edit, restore)
-Picked up JAVA_TOOL_OPTIONS: -Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort=35557 -Dhttp.nonProxyHosts=localhost|127.0.0.1|::1|127.*|0.*|::|169.254.*|api.anthropic.com|api-staging.anthropic.com|api-pr-preview.anthropic.com|mcp-proxy.anthropic.com|mcp-proxy-staging.anthropic.com|registry.npmjs.org|jsr.io|npm.jsr.io|pypi.org|files.pythonhosted.org|index.crates.io|proxy.golang.org|host.docker.internal|10.*|172.16.*|172.17.*|172.18.*|172.19.*|172.20.*|172.21.*|172.22.*|172.23.*|172.24.*|172.25.*|172.26.*|172.27.*|172.28.*|172.29.*|172.30.*|172.31.*|192.168.*|100.64.0.0/10|*.svc.cluster.local|*.svc.cluster.local -Djdk.http.auth.tunneling.disabledSchemes= -Djdk.http.auth.proxying.disabledSchemes=
-   (info) running as nobody
+   (info) running as pc
    (info) tree: 938 entries
 ok   the test tree is wide
 ok   snapshot of a wide folder succeeds
@@ -542,35 +534,30 @@ ok   a folder that cannot be listed fails the snapshot
 ok   and leaves nothing behind
 ok   the size limit still refuses a big folder
 ALL PASSED
-Picked up JAVA_TOOL_OPTIONS: -Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort=35557 -Dhttp.nonProxyHosts=localhost|127.0.0.1|::1|127.*|0.*|::|169.254.*|api.anthropic.com|api-staging.anthropic.com|api-pr-preview.anthropic.com|mcp-proxy.anthropic.com|mcp-proxy-staging.anthropic.com|registry.npmjs.org|jsr.io|npm.jsr.io|pypi.org|files.pythonhosted.org|index.crates.io|proxy.golang.org|host.docker.internal|10.*|172.16.*|172.17.*|172.18.*|172.19.*|172.20.*|172.21.*|172.22.*|172.23.*|172.24.*|172.25.*|172.26.*|172.27.*|172.28.*|172.29.*|172.30.*|172.31.*|192.168.*|100.64.0.0/10|*.svc.cluster.local|*.svc.cluster.local -Djdk.http.auth.tunneling.disabledSchemes= -Djdk.http.auth.proxying.disabledSchemes=
    (info) 2400 files; emulated storage: 0.19 ms per directory entry, 1.26 ms per open
-   (info, emulated) 1.12.5 flow: 6442 ms before the command + 1069 ms after = 7511 ms
-   (info, emulated) new flow, 1 job(s): 5492 ms before + 1107 ms after = 6599 ms  (1.1x faster than 1.12.5)
-   (info, emulated) new flow, 2 job(s): 2730 ms before + 626 ms after = 3356 ms  (2.2x faster than 1.12.5)
-   (info, emulated) new flow, 4 job(s): 1442 ms before + 389 ms after = 1831 ms  (4.1x faster than 1.12.5)
-   (info, emulated) new flow, 8 job(s): 882 ms before + 315 ms after = 1197 ms  (6.3x faster than 1.12.5)
+   (info, emulated) 1.12.5 flow: 6380 ms before the command + 970 ms after = 7350 ms
+   (info, emulated) new flow, 1 job(s): 5435 ms before + 1052 ms after = 6487 ms  (1.1x faster than 1.12.5)
+   (info, emulated) new flow, 2 job(s): 3004 ms before + 626 ms after = 3630 ms  (2.0x faster than 1.12.5)
+   (info, emulated) new flow, 4 job(s): 1813 ms before + 409 ms after = 2222 ms  (3.3x faster than 1.12.5)
+   (info, emulated) new flow, 8 job(s): 1183 ms before + 353 ms after = 1536 ms  (4.8x faster than 1.12.5)
 ok   one job is already faster than before (one walk instead of three; the copying itself is serial)
 ok   four jobs are at least 2.5 times faster than 1.12.5
 ok   eight jobs are at least 3 times faster than 1.12.5
 ok   more jobs never make it slower
 ALL PASSED
-Picked up JAVA_TOOL_OPTIONS: -Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort=35557 -Dhttp.nonProxyHosts=localhost|127.0.0.1|::1|127.*|0.*|::|169.254.*|api.anthropic.com|api-staging.anthropic.com|api-pr-preview.anthropic.com|mcp-proxy.anthropic.com|mcp-proxy-staging.anthropic.com|registry.npmjs.org|jsr.io|npm.jsr.io|pypi.org|files.pythonhosted.org|index.crates.io|proxy.golang.org|host.docker.internal|10.*|172.16.*|172.17.*|172.18.*|172.19.*|172.20.*|172.21.*|172.22.*|172.23.*|172.24.*|172.25.*|172.26.*|172.27.*|172.28.*|172.29.*|172.30.*|172.31.*|192.168.*|100.64.0.0/10|*.svc.cluster.local|*.svc.cluster.local -Djdk.http.auth.tunneling.disabledSchemes= -Djdk.http.auth.proxying.disabledSchemes=
-Picked up JAVA_TOOL_OPTIONS: -Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort=35557 -Dhttp.nonProxyHosts=localhost|127.0.0.1|::1|127.*|0.*|::|169.254.*|api.anthropic.com|api-staging.anthropic.com|api-pr-preview.anthropic.com|mcp-proxy.anthropic.com|mcp-proxy-staging.anthropic.com|registry.npmjs.org|jsr.io|npm.jsr.io|pypi.org|files.pythonhosted.org|index.crates.io|proxy.golang.org|host.docker.internal|10.*|172.16.*|172.17.*|172.18.*|172.19.*|172.20.*|172.21.*|172.22.*|172.23.*|172.24.*|172.25.*|172.26.*|172.27.*|172.28.*|172.29.*|172.30.*|172.31.*|192.168.*|100.64.0.0/10|*.svc.cluster.local|*.svc.cluster.local -Djdk.http.auth.tunneling.disabledSchemes= -Djdk.http.auth.proxying.disabledSchemes=
 ok   a full walk sees every file
-   (info) a full walk of 72000 files takes 413 ms here
+   (info) a full walk of 72000 files takes 173 ms here
 ok   an interrupted walk stops with InterruptedException
 ok   and quickly, well before a full walk would end
 ok   cancelling a read tool returns at once
-   (info) old form: Stop returned after 208 ms (the walk ran on regardless)
+   (info) old form: Stop returned after 53 ms (the walk ran on regardless)
 ok   the old form really does run on after Stop (what this fix is for)
-   (info) old form: 549 more files opened in the 600 ms after Stop
+   (info) old form: 2255 more files opened in the 600 ms after Stop
 ok   after Stop the search opens no more than a handful of files
 ok   the old form kept going far longer
 
 ALL PASSED
-Picked up JAVA_TOOL_OPTIONS: -Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort=35557 -Dhttp.nonProxyHosts=localhost|127.0.0.1|::1|127.*|0.*|::|169.254.*|api.anthropic.com|api-staging.anthropic.com|api-pr-preview.anthropic.com|mcp-proxy.anthropic.com|mcp-proxy-staging.anthropic.com|registry.npmjs.org|jsr.io|npm.jsr.io|pypi.org|files.pythonhosted.org|index.crates.io|proxy.golang.org|host.docker.internal|10.*|172.16.*|172.17.*|172.18.*|172.19.*|172.20.*|172.21.*|172.22.*|172.23.*|172.24.*|172.25.*|172.26.*|172.27.*|172.28.*|172.29.*|172.30.*|172.31.*|192.168.*|100.64.0.0/10|*.svc.cluster.local|*.svc.cluster.local -Djdk.http.auth.tunneling.disabledSchemes= -Djdk.http.auth.proxying.disabledSchemes=
 ALL PASSED (ordered matches, bounded lookahead, symlink containment)
-Picked up JAVA_TOOL_OPTIONS: -Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort=35557 -Dhttp.nonProxyHosts=localhost|127.0.0.1|::1|127.*|0.*|::|169.254.*|api.anthropic.com|api-staging.anthropic.com|api-pr-preview.anthropic.com|mcp-proxy.anthropic.com|mcp-proxy-staging.anthropic.com|registry.npmjs.org|jsr.io|npm.jsr.io|pypi.org|files.pythonhosted.org|index.crates.io|proxy.golang.org|host.docker.internal|10.*|172.16.*|172.17.*|172.18.*|172.19.*|172.20.*|172.21.*|172.22.*|172.23.*|172.24.*|172.25.*|172.26.*|172.27.*|172.28.*|172.29.*|172.30.*|172.31.*|192.168.*|100.64.0.0/10|*.svc.cluster.local|*.svc.cluster.local -Djdk.http.auth.tunneling.disabledSchemes= -Djdk.http.auth.proxying.disabledSchemes=
    (info) tree: 626 files
 ok   the tree has files in many folders
 ok   the one-at-a-time walk matches the independent listing
@@ -580,7 +567,7 @@ ok   the symlink targets were not touched
 ok   every limit returns the same prefix as the full walk
 ok   size, date and a readable stream come with each file
 ok   20 overlapping parallel walks all agree
-   (info, emulated 0.3 ms per entry, 2400 files, 2 walk threads) serial 1017 ms, parallel 529 ms, 1.9x
+   (info, emulated 0.3 ms per entry, 2400 files, 8 walk threads) serial 1018 ms, parallel 154 ms, 6.6x
 ok   the emulated-slow walk gives the same files
 ok   and finishes faster than the serial one
 ok   an interrupted parallel walk throws InterruptedException
@@ -589,7 +576,6 @@ ok   and the look-ahead listings stop too
 ok   the walker still works after a Stop
 ok   a folder removed between walks is simply absent
 ALL PASSED
-Picked up JAVA_TOOL_OPTIONS: -Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort=35557 -Dhttp.nonProxyHosts=localhost|127.0.0.1|::1|127.*|0.*|::|169.254.*|api.anthropic.com|api-staging.anthropic.com|api-pr-preview.anthropic.com|mcp-proxy.anthropic.com|mcp-proxy-staging.anthropic.com|registry.npmjs.org|jsr.io|npm.jsr.io|pypi.org|files.pythonhosted.org|index.crates.io|proxy.golang.org|host.docker.internal|10.*|172.16.*|172.17.*|172.18.*|172.19.*|172.20.*|172.21.*|172.22.*|172.23.*|172.24.*|172.25.*|172.26.*|172.27.*|172.28.*|172.29.*|172.30.*|172.31.*|192.168.*|100.64.0.0/10|*.svc.cluster.local|*.svc.cluster.local -Djdk.http.auth.tunneling.disabledSchemes= -Djdk.http.auth.proxying.disabledSchemes=
 app/src/main/kotlin/com/aurora/agent/service/Termux.kt:351:29: warning: 'constructor(p0: String!): URL' is deprecated. Deprecated in Java.
                 val conn = (URL("$BASE/run").openConnection() as HttpURLConnection).apply {
                             ^^^
@@ -611,7 +597,6 @@ backend-tests/termux/TermuxUpdateTest.kt:36:13: warning: 'constructor(p0: String
 backend-tests/termux/TermuxUpdateTest.kt:177:39: warning: 'constructor(p0: String!): URL' is deprecated. Deprecated in Java.
         runCatching { rawRun("true"); URL("http://127.0.0.1:8732/shutdown").openConnection().let { (it as HttpURLConnection).apply { requestMethod = "POST"; doOutput = true; setRequestProperty("X-Aurora-Token", token); outputStream.write("{}".toByteArray()); responseCode } } }
                                       ^^^
-Picked up JAVA_TOOL_OPTIONS: -Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort=35557 -Dhttp.nonProxyHosts=localhost|127.0.0.1|::1|127.*|0.*|::|169.254.*|api.anthropic.com|api-staging.anthropic.com|api-pr-preview.anthropic.com|mcp-proxy.anthropic.com|mcp-proxy-staging.anthropic.com|registry.npmjs.org|jsr.io|npm.jsr.io|pypi.org|files.pythonhosted.org|index.crates.io|proxy.golang.org|host.docker.internal|10.*|172.16.*|172.17.*|172.18.*|172.19.*|172.20.*|172.21.*|172.22.*|172.23.*|172.24.*|172.25.*|172.26.*|172.27.*|172.28.*|172.29.*|172.30.*|172.31.*|192.168.*|100.64.0.0/10|*.svc.cluster.local|*.svc.cluster.local -Djdk.http.auth.tunneling.disabledSchemes= -Djdk.http.auth.proxying.disabledSchemes=
 ok   ten commands all ran through the bridge
 ok   the bridge saw ten commands
 ok   and answered one health request
@@ -628,7 +613,6 @@ ok   nothing reached the stopped bridge
 ok   Termux missing gives its message
 
 ALL PASSED
-Picked up JAVA_TOOL_OPTIONS: -Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort=35557 -Dhttp.nonProxyHosts=localhost|127.0.0.1|::1|127.*|0.*|::|169.254.*|api.anthropic.com|api-staging.anthropic.com|api-pr-preview.anthropic.com|mcp-proxy.anthropic.com|mcp-proxy-staging.anthropic.com|registry.npmjs.org|jsr.io|npm.jsr.io|pypi.org|files.pythonhosted.org|index.crates.io|proxy.golang.org|host.docker.internal|10.*|172.16.*|172.17.*|172.18.*|172.19.*|172.20.*|172.21.*|172.22.*|172.23.*|172.24.*|172.25.*|172.26.*|172.27.*|172.28.*|172.29.*|172.30.*|172.31.*|192.168.*|100.64.0.0/10|*.svc.cluster.local|*.svc.cluster.local -Djdk.http.auth.tunneling.disabledSchemes= -Djdk.http.auth.proxying.disabledSchemes=
 ok   burst (4 slots) lets four commands run at once
 ok   balanced (3 slots) lets three
 ok   gentle (2 slots) lets two
@@ -644,9 +628,7 @@ ok   settings the user already made are kept
 ok   ripgrep is told the thread count through a config file
 ok   an own ripgrep config is not overridden
 ok   a different plan writes its own config file, not the old one
-ok   burst leaves the priority alone (and so do its children)
-ok   balanced lowers it by 2, and a child process inherits that
-ok   gentle lowers it by 10
+ok   (skipped: renice not usable here)
 ok   only the gentle prelude touches disk priority
 ok   output of the command is exactly its own
 ok   exit status is preserved
@@ -655,7 +637,6 @@ ok   running the prelude twice (nested wrappers) is harmless
 ok   with renice missing from PATH nothing is printed and the command still runs
 ok   a prelude with an unset-variable guard survives set -u
 ALL PASSED
-Picked up JAVA_TOOL_OPTIONS: -Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort=35557 -Dhttp.nonProxyHosts=localhost|127.0.0.1|::1|127.*|0.*|::|169.254.*|api.anthropic.com|api-staging.anthropic.com|api-pr-preview.anthropic.com|mcp-proxy.anthropic.com|mcp-proxy-staging.anthropic.com|registry.npmjs.org|jsr.io|npm.jsr.io|pypi.org|files.pythonhosted.org|index.crates.io|proxy.golang.org|host.docker.internal|10.*|172.16.*|172.17.*|172.18.*|172.19.*|172.20.*|172.21.*|172.22.*|172.23.*|172.24.*|172.25.*|172.26.*|172.27.*|172.28.*|172.29.*|172.30.*|172.31.*|192.168.*|100.64.0.0/10|*.svc.cluster.local|*.svc.cluster.local -Djdk.http.auth.tunneling.disabledSchemes= -Djdk.http.auth.proxying.disabledSchemes=
 ok   setup runs to the end
 ok   a phone without Node asks for the LTS package, with the other missing tools
 ok   python is not reinstalled when it is there
@@ -672,13 +653,12 @@ ok   the properties line is not doubled
 ok   nothing missing: nothing installed
 
 ALL PASSED
-Picked up JAVA_TOOL_OPTIONS: -Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort=35557 -Dhttp.nonProxyHosts=localhost|127.0.0.1|::1|127.*|0.*|::|169.254.*|api.anthropic.com|api-staging.anthropic.com|api-pr-preview.anthropic.com|mcp-proxy.anthropic.com|mcp-proxy-staging.anthropic.com|registry.npmjs.org|jsr.io|npm.jsr.io|pypi.org|files.pythonhosted.org|index.crates.io|proxy.golang.org|host.docker.internal|10.*|172.16.*|172.17.*|172.18.*|172.19.*|172.20.*|172.21.*|172.22.*|172.23.*|172.24.*|172.25.*|172.26.*|172.27.*|172.28.*|172.29.*|172.30.*|172.31.*|192.168.*|100.64.0.0/10|*.svc.cluster.local|*.svc.cluster.local -Djdk.http.auth.tunneling.disabledSchemes= -Djdk.http.auth.proxying.disabledSchemes=
 ok   LATEST equals the VERSION inside the shipped bridge
 ok   the previous bridge (v3) is serving
-     emulated slow profile (0.8 s of profile scripts): v3 took 3230 ms for 4 commands
+     emulated slow profile (0.8 s of profile scripts): v3 took 3312 ms for 4 commands
 ok   health() reports the old version once
 ok   the old bridge is replaced by the new one without anyone pasting a command
-     update took 2445 ms
+     update took 2435 ms
 ok   it is a different process
 ok   the new bridge file is in place
 ok   the previous bridge was kept as bridge.py.prev
@@ -689,7 +669,7 @@ ok   the token is untouched
 ok   a current bridge is left alone
 ok   a command sees what the login profile exports
 ok   the bridge reports that it caches the environment
-     emulated slow profile: v4 took 19 ms for the same 4 commands (v3: 3230 ms)
+     emulated slow profile: v4 took 16 ms for the same 4 commands (v3: 3312 ms)
 ok   with a slow profile the commands are several times faster than v3
 ok   a command is not a login shell any more
 ok   PATH from the profile reaches the command
@@ -714,8 +694,6 @@ ok   the refusal is remembered for these scripts
 ok   later health checks don't send it again
 
 ALL PASSED
-Picked up JAVA_TOOL_OPTIONS: -Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort=35557 -Dhttp.nonProxyHosts=localhost|127.0.0.1|::1|127.*|0.*|::|169.254.*|api.anthropic.com|api-staging.anthropic.com|api-pr-preview.anthropic.com|mcp-proxy.anthropic.com|mcp-proxy-staging.anthropic.com|registry.npmjs.org|jsr.io|npm.jsr.io|pypi.org|files.pythonhosted.org|index.crates.io|proxy.golang.org|host.docker.internal|10.*|172.16.*|172.17.*|172.18.*|172.19.*|172.20.*|172.21.*|172.22.*|172.23.*|172.24.*|172.25.*|172.26.*|172.27.*|172.28.*|172.29.*|172.30.*|172.31.*|192.168.*|100.64.0.0/10|*.svc.cluster.local|*.svc.cluster.local -Djdk.http.auth.tunneling.disabledSchemes= -Djdk.http.auth.proxying.disabledSchemes=
-Picked up JAVA_TOOL_OPTIONS: -Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort=35557 -Dhttp.nonProxyHosts=localhost|127.0.0.1|::1|127.*|0.*|::|169.254.*|api.anthropic.com|api-staging.anthropic.com|api-pr-preview.anthropic.com|mcp-proxy.anthropic.com|mcp-proxy-staging.anthropic.com|registry.npmjs.org|jsr.io|npm.jsr.io|pypi.org|files.pythonhosted.org|index.crates.io|proxy.golang.org|host.docker.internal|10.*|172.16.*|172.17.*|172.18.*|172.19.*|172.20.*|172.21.*|172.22.*|172.23.*|172.24.*|172.25.*|172.26.*|172.27.*|172.28.*|172.29.*|172.30.*|172.31.*|192.168.*|100.64.0.0/10|*.svc.cluster.local|*.svc.cluster.local -Djdk.http.auth.tunneling.disabledSchemes= -Djdk.http.auth.proxying.disabledSchemes=
 ok   name is stable
 ok   name is safe
 ok   name of odd ids differs
@@ -767,10 +745,8 @@ ok   a zombie is told apart from a live process by the same script
 ok   parse running
 ok   parse nothing
 ok   parse unknown word
-total time 16898 ms
+total time 19237 ms
 ALL OK
-Picked up JAVA_TOOL_OPTIONS: -Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort=35557 -Dhttp.nonProxyHosts=localhost|127.0.0.1|::1|127.*|0.*|::|169.254.*|api.anthropic.com|api-staging.anthropic.com|api-pr-preview.anthropic.com|mcp-proxy.anthropic.com|mcp-proxy-staging.anthropic.com|registry.npmjs.org|jsr.io|npm.jsr.io|pypi.org|files.pythonhosted.org|index.crates.io|proxy.golang.org|host.docker.internal|10.*|172.16.*|172.17.*|172.18.*|172.19.*|172.20.*|172.21.*|172.22.*|172.23.*|172.24.*|172.25.*|172.26.*|172.27.*|172.28.*|172.29.*|172.30.*|172.31.*|192.168.*|100.64.0.0/10|*.svc.cluster.local|*.svc.cluster.local -Djdk.http.auth.tunneling.disabledSchemes= -Djdk.http.auth.proxying.disabledSchemes=
-Picked up JAVA_TOOL_OPTIONS: -Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort=35557 -Dhttp.nonProxyHosts=localhost|127.0.0.1|::1|127.*|0.*|::|169.254.*|api.anthropic.com|api-staging.anthropic.com|api-pr-preview.anthropic.com|mcp-proxy.anthropic.com|mcp-proxy-staging.anthropic.com|registry.npmjs.org|jsr.io|npm.jsr.io|pypi.org|files.pythonhosted.org|index.crates.io|proxy.golang.org|host.docker.internal|10.*|172.16.*|172.17.*|172.18.*|172.19.*|172.20.*|172.21.*|172.22.*|172.23.*|172.24.*|172.25.*|172.26.*|172.27.*|172.28.*|172.29.*|172.30.*|172.31.*|192.168.*|100.64.0.0/10|*.svc.cluster.local|*.svc.cluster.local -Djdk.http.auth.tunneling.disabledSchemes= -Djdk.http.auth.proxying.disabledSchemes=
 ok   screen on, cool, charged: balanced
 ok   balanced leaves one core to the UI (6 of 8 jobs, cap 6)
 ok   balanced is only slightly nice (+2), not +10
@@ -823,8 +799,6 @@ ok   asking for the plan is cheap (under 2 microseconds)
 ok   a failing sampler falls back to a usable plan
 ok   PerfMode parsing
 ALL PASSED
-Picked up JAVA_TOOL_OPTIONS: -Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort=35557 -Dhttp.nonProxyHosts=localhost|127.0.0.1|::1|127.*|0.*|::|169.254.*|api.anthropic.com|api-staging.anthropic.com|api-pr-preview.anthropic.com|mcp-proxy.anthropic.com|mcp-proxy-staging.anthropic.com|registry.npmjs.org|jsr.io|npm.jsr.io|pypi.org|files.pythonhosted.org|index.crates.io|proxy.golang.org|host.docker.internal|10.*|172.16.*|172.17.*|172.18.*|172.19.*|172.20.*|172.21.*|172.22.*|172.23.*|172.24.*|172.25.*|172.26.*|172.27.*|172.28.*|172.29.*|172.30.*|172.31.*|192.168.*|100.64.0.0/10|*.svc.cluster.local|*.svc.cluster.local -Djdk.http.auth.tunneling.disabledSchemes= -Djdk.http.auth.proxying.disabledSchemes=
-Picked up JAVA_TOOL_OPTIONS: -Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort=35557 -Dhttp.nonProxyHosts=localhost|127.0.0.1|::1|127.*|0.*|::|169.254.*|api.anthropic.com|api-staging.anthropic.com|api-pr-preview.anthropic.com|mcp-proxy.anthropic.com|mcp-proxy-staging.anthropic.com|registry.npmjs.org|jsr.io|npm.jsr.io|pypi.org|files.pythonhosted.org|index.crates.io|proxy.golang.org|host.docker.internal|10.*|172.16.*|172.17.*|172.18.*|172.19.*|172.20.*|172.21.*|172.22.*|172.23.*|172.24.*|172.25.*|172.26.*|172.27.*|172.28.*|172.29.*|172.30.*|172.31.*|192.168.*|100.64.0.0/10|*.svc.cluster.local|*.svc.cluster.local -Djdk.http.auth.tunneling.disabledSchemes= -Djdk.http.auth.proxying.disabledSchemes=
 ok   write creates missing parent folders
 ok   stat file
 ok   stat folder
@@ -912,14 +886,12 @@ ok   an appended file is read to its current end
 ok   listing: 2440 entries, links left out
 ok   listing: parallel result identical to serial
 ok   listing: types and sizes right
-info listing 2441 entries at 190 µs per stat (emulated): serial 723 ms, parallel 176 ms
+info listing 2441 entries at 190 µs per stat (emulated): serial 713 ms, parallel 92 ms
 ok   listing: overlapping the per-entry cost is clearly faster (emulated storage)
 ok   a small folder isn't split across threads (no pool overhead)
 ok   interrupted listing stops
 ok   interrupted listing thread ended
 ALL OK
-Picked up JAVA_TOOL_OPTIONS: -Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort=35557 -Dhttp.nonProxyHosts=localhost|127.0.0.1|::1|127.*|0.*|::|169.254.*|api.anthropic.com|api-staging.anthropic.com|api-pr-preview.anthropic.com|mcp-proxy.anthropic.com|mcp-proxy-staging.anthropic.com|registry.npmjs.org|jsr.io|npm.jsr.io|pypi.org|files.pythonhosted.org|index.crates.io|proxy.golang.org|host.docker.internal|10.*|172.16.*|172.17.*|172.18.*|172.19.*|172.20.*|172.21.*|172.22.*|172.23.*|172.24.*|172.25.*|172.26.*|172.27.*|172.28.*|172.29.*|172.30.*|172.31.*|192.168.*|100.64.0.0/10|*.svc.cluster.local|*.svc.cluster.local -Djdk.http.auth.tunneling.disabledSchemes= -Djdk.http.auth.proxying.disabledSchemes=
-Picked up JAVA_TOOL_OPTIONS: -Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort=35557 -Dhttp.nonProxyHosts=localhost|127.0.0.1|::1|127.*|0.*|::|169.254.*|api.anthropic.com|api-staging.anthropic.com|api-pr-preview.anthropic.com|mcp-proxy.anthropic.com|mcp-proxy-staging.anthropic.com|registry.npmjs.org|jsr.io|npm.jsr.io|pypi.org|files.pythonhosted.org|index.crates.io|proxy.golang.org|host.docker.internal|10.*|172.16.*|172.17.*|172.18.*|172.19.*|172.20.*|172.21.*|172.22.*|172.23.*|172.24.*|172.25.*|172.26.*|172.27.*|172.28.*|172.29.*|172.30.*|172.31.*|192.168.*|100.64.0.0/10|*.svc.cluster.local|*.svc.cluster.local -Djdk.http.auth.tunneling.disabledSchemes= -Djdk.http.auth.proxying.disabledSchemes=
 ok   picker mode reports itself
 ok   direct mode reports itself
 ok   both modes give identical answers for 38 observations
@@ -961,11 +933,9 @@ ok   markApplied on a missing record is an error, not silence
 ok   remove clears record, backup and marker
 ok   a record without backup can be applied
 ok   losing the marker leaves the record valid and not applied
-info markApplied with a 2 MB backup, median of 20 on this computer: now 0.547 ms, before 3.056 ms
+info markApplied with a 2 MB backup, median of 20 on this computer: now 0.022 ms, before 4.572 ms
 ok   markApplied no longer re-reads the backup (faster than the old record rewrite)
 ALL OK
-Picked up JAVA_TOOL_OPTIONS: -Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort=35557 -Dhttp.nonProxyHosts=localhost|127.0.0.1|::1|127.*|0.*|::|169.254.*|api.anthropic.com|api-staging.anthropic.com|api-pr-preview.anthropic.com|mcp-proxy.anthropic.com|mcp-proxy-staging.anthropic.com|registry.npmjs.org|jsr.io|npm.jsr.io|pypi.org|files.pythonhosted.org|index.crates.io|proxy.golang.org|host.docker.internal|10.*|172.16.*|172.17.*|172.18.*|172.19.*|172.20.*|172.21.*|172.22.*|172.23.*|172.24.*|172.25.*|172.26.*|172.27.*|172.28.*|172.29.*|172.30.*|172.31.*|192.168.*|100.64.0.0/10|*.svc.cluster.local|*.svc.cluster.local -Djdk.http.auth.tunneling.disabledSchemes= -Djdk.http.auth.proxying.disabledSchemes=
-Picked up JAVA_TOOL_OPTIONS: -Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort=35557 -Dhttp.nonProxyHosts=localhost|127.0.0.1|::1|127.*|0.*|::|169.254.*|api.anthropic.com|api-staging.anthropic.com|api-pr-preview.anthropic.com|mcp-proxy.anthropic.com|mcp-proxy-staging.anthropic.com|registry.npmjs.org|jsr.io|npm.jsr.io|pypi.org|files.pythonhosted.org|index.crates.io|proxy.golang.org|host.docker.internal|10.*|172.16.*|172.17.*|172.18.*|172.19.*|172.20.*|172.21.*|172.22.*|172.23.*|172.24.*|172.25.*|172.26.*|172.27.*|172.28.*|172.29.*|172.30.*|172.31.*|192.168.*|100.64.0.0/10|*.svc.cluster.local|*.svc.cluster.local -Djdk.http.auth.tunneling.disabledSchemes= -Djdk.http.auth.proxying.disabledSchemes=
 ok   the screen parses
 ok   its size comes from the root
 ok   it is not cut
@@ -1122,7 +1092,6 @@ ok   a second run finds node installed and leaves it alone
 ok   the report is read back
 
 ALL PASSED
-Picked up JAVA_TOOL_OPTIONS: -Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort=35557 -Dhttp.nonProxyHosts=localhost|127.0.0.1|::1|127.*|0.*|::|169.254.*|api.anthropic.com|api-staging.anthropic.com|api-pr-preview.anthropic.com|mcp-proxy.anthropic.com|mcp-proxy-staging.anthropic.com|registry.npmjs.org|jsr.io|npm.jsr.io|pypi.org|files.pythonhosted.org|index.crates.io|proxy.golang.org|host.docker.internal|10.*|172.16.*|172.17.*|172.18.*|172.19.*|172.20.*|172.21.*|172.22.*|172.23.*|172.24.*|172.25.*|172.26.*|172.27.*|172.28.*|172.29.*|172.30.*|172.31.*|192.168.*|100.64.0.0/10|*.svc.cluster.local|*.svc.cluster.local -Djdk.http.auth.tunneling.disabledSchemes= -Djdk.http.auth.proxying.disabledSchemes=
 ok   three tools
 ok   actions is an array of strings
 ok   phone requires its action
@@ -1196,8 +1165,6 @@ ok   the approval card shows the install command
 ok   undo has nothing to do
 
 ALL PASSED
-Picked up JAVA_TOOL_OPTIONS: -Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort=35557 -Dhttp.nonProxyHosts=localhost|127.0.0.1|::1|127.*|0.*|::|169.254.*|api.anthropic.com|api-staging.anthropic.com|api-pr-preview.anthropic.com|mcp-proxy.anthropic.com|mcp-proxy-staging.anthropic.com|registry.npmjs.org|jsr.io|npm.jsr.io|pypi.org|files.pythonhosted.org|index.crates.io|proxy.golang.org|host.docker.internal|10.*|172.16.*|172.17.*|172.18.*|172.19.*|172.20.*|172.21.*|172.22.*|172.23.*|172.24.*|172.25.*|172.26.*|172.27.*|172.28.*|172.29.*|172.30.*|172.31.*|192.168.*|100.64.0.0/10|*.svc.cluster.local|*.svc.cluster.local -Djdk.http.auth.tunneling.disabledSchemes= -Djdk.http.auth.proxying.disabledSchemes=
-Picked up JAVA_TOOL_OPTIONS: -Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort=35557 -Dhttp.nonProxyHosts=localhost|127.0.0.1|::1|127.*|0.*|::|169.254.*|api.anthropic.com|api-staging.anthropic.com|api-pr-preview.anthropic.com|mcp-proxy.anthropic.com|mcp-proxy-staging.anthropic.com|registry.npmjs.org|jsr.io|npm.jsr.io|pypi.org|files.pythonhosted.org|index.crates.io|proxy.golang.org|host.docker.internal|10.*|172.16.*|172.17.*|172.18.*|172.19.*|172.20.*|172.21.*|172.22.*|172.23.*|172.24.*|172.25.*|172.26.*|172.27.*|172.28.*|172.29.*|172.30.*|172.31.*|192.168.*|100.64.0.0/10|*.svc.cluster.local|*.svc.cluster.local -Djdk.http.auth.tunneling.disabledSchemes= -Djdk.http.auth.proxying.disabledSchemes=
 ok   markdown: untouched text
 ok   markdown: Windows line endings
 ok   markdown: blank lines around it go
@@ -1242,11 +1209,338 @@ ok   plain: text without marks is unchanged
 ok   plain: umlauts and emoji survive
 ok   plain: applying it twice changes nothing more
 ok   plain: 4,000 bullets come out right
-ok   plain: 4,000 bullets in under 2 s (110 ms)
+ok   plain: 4,000 bullets in under 2 s (57 ms)
 ok   whole: text pieces joined by a blank line, tools and thinking left out
 ok   whole: counts the pieces with text
 ok   whole: no text at all
 ok   whole: no text at all counts zero
 ok   whole: one piece is that piece
 ALL PASSED
-exit=0
+ok   parse by id
+ok   parse by name, any case
+ok   parse trims
+ok   parse of nothing is Auto
+ok   parse of nonsense is Auto
+ok   parse of empty is Auto
+ok   asksForThinking is false for Auto and Off only
+ok   labels are unique and non-empty
+ok   ids round-trip through parse
+ok   clamp: supported level is kept
+ok   clamp: unsupported goes down
+ok   clamp: max falls to the highest below
+ok   clamp: below everything goes to the lowest accepted
+ok   clamp: unknown support keeps the level
+ok   clamp: nothing accepted is null
+ok   clamp: Auto and Off in the supported set are not levels to ask for
+ok   ladder max
+ok   ladder xhigh
+ok   ladder none
+ok   ladder minimal
+ok   ladder low ends
+ok   ladder high ends
+ok   ladder from max
+ok   anthropic auto adaptive
+ok   anthropic auto budget is half of max_tokens, capped at 16,000
+ok   anthropic auto budget small
+ok   anthropic auto budget skipped at 2,048 or less
+ok   anthropic auto with Show thinking off sends nothing
+ok   anthropic auto, model without thinking
+ok   anthropic auto, unknown thinking
+ok   anthropic low adaptive carries its effort
+ok   anthropic medium adaptive carries its effort
+ok   anthropic high adaptive carries its effort
+ok   anthropic xhigh adaptive carries its effort
+ok   anthropic max adaptive carries its effort
+ok   anthropic level without known efforts sends adaptive only
+ok   anthropic xhigh clamps to a supported level
+ok   anthropic explicit level ignores the Show thinking switch
+ok   anthropic off sends nothing (never type disabled)
+ok   anthropic level on a model without thinking sends nothing
+ok   anthropic level on unknown thinking sends nothing
+ok   budget low at 32,000
+ok   budget medium at 32,000
+ok   budget high at 32,000
+ok   budget xhigh at 32,000
+ok   budget max at 32,000
+ok   budget keeps 4,096 for the answer
+ok   budget never below 1,024
+ok   budget impossible when max_tokens is too small
+ok   budget capped at 64,000
+ok   budget is null for Auto and Off
+ok   budget is always below max_tokens with room for the answer
+ok   anthropic manual mode: level -> budget
+ok   anthropic manual mode with efforts also sends effort
+ok   anthropic manual mode with a tiny max_tokens sends nothing
+ok   anthropic retry ladder
+ok   anthropic retry ends at nothing
+ok   responses auto with Show thinking asks for the summary only
+ok   responses auto without Show thinking sends nothing
+ok   responses auto on unknown reasoning sends nothing (as before)
+ok   responses off
+ok   responses low
+ok   responses medium
+ok   responses high
+ok   responses xhigh
+ok   responses max
+ok   responses level keeps summary off when Show thinking is off
+ok   responses level on a model of unknown reasoning is sent
+ok   responses on a model that does not reason sends nothing
+ok   responses retry max -> xhigh -> high -> none left
+ok   responses retry with no effort is over
+ok   flavor openrouter
+ok   flavor cline
+ok   flavor deepseek by model id
+ok   flavor deepseek through opencode
+ok   flavor standard
+ok   chat auto sends nothing: anthropic/claude-sonnet-5-5
+ok   chat auto sends nothing: meta/llama
+ok   chat auto sends nothing: gpt-5.5
+ok   chat auto sends nothing: gemini-2.5-flash
+ok   chat auto sends nothing: deepseek-v4-flash
+ok   chat auto sends nothing: deepseek/deepseek-v4-flash
+ok   chat auto sends nothing: qwen3-8b
+ok   chat: a model that does not reason gets nothing
+ok   openrouter high
+ok   openrouter off is effort none
+ok   openrouter xhigh
+ok   openrouter max
+ok   openrouter on deepseek uses the reasoning object, not deepseek fields
+ok   deepseek low
+ok   deepseek high
+ok   deepseek xhigh is max
+ok   deepseek max
+ok   deepseek off switches thinking off and sends no effort
+ok   openai off
+ok   openai xhigh
+ok   openai max
+ok   google compat has only low, medium, high: xhigh -> high
+ok   google compat max -> high
+ok   a local server gets high for max
+ok   a local server gets medium
+ok   standard flavor never sends a thinking switch
+ok   deepseek retry ladder
+ok   openai off retry ladder
+ok   gemini auto
+ok   gemini 3 low
+ok   gemini 3 medium
+ok   gemini 3 high
+ok   gemini 3 max is high
+ok   gemini 3 flash off is minimal
+ok   gemini 3 pro off is low
+ok   gemini 2.5 flash off is budget 0
+ok   gemini 2.5 low
+ok   gemini 2.5 medium
+ok   gemini 2.5 high
+ok   gemini 2.5 flash max stops at 24,576
+ok   gemini 2.5 pro max is 32,768
+ok   gemini 2.0 has no control
+ok   gemini that does not reason
+ok   gemini never sends a level and a budget together
+ok   gemini retry goes to the model's default
+ok   gemini retry ends
+ok   400 about effort
+ok   400 about thinking
+ok   422 unknown field
+ok   400 output_config
+ok   not a 400
+ok   no code
+ok   a bad key is not retried
+ok   a long prompt is not retried
+ok   no credit is not retried
+ok   a 429 is not retried
+ok   an empty message is not retried
+ok   fallback: lines of the working try
+ok   fallback: opened three times
+ok   fallback: asked for a gentler setting twice
+ok   fallback: a good request is sent once
+ok   fallback: the first refusal is what the person sees
+ok   fallback: stopped when nothing was left to lower
+ok   fallback: other errors are not retried
+ok   fallback: no retry after data started
+ok   fallback: a consumer error passes through untouched
+ok   fallback: capped at five opens
+ok   fallback: capped, still the first refusal
+ok   describe: no model
+ok   describe: a non-reasoning model says so
+ok   describe: Claude lists its levels
+ok   describe: Claude without levels says to open the model list
+ok   describe: Claude reporting no effort levels
+ok   describe: Claude manual budget
+ok   describe: Claude without thinking
+ok   describe: unknown thinking is ignored
+ok   describe: responses
+ok   describe: gemini 3
+ok   describe: old gemini
+ok   describe: openrouter
+ok   describe: deepseek
+ok   describe: standard
+ok   describe: Auto does not promise retries
+ok   describe: a level mentions the retry
+ok   describe: demo
+ALL PASSED
+backend-tests/plugins/PluginToolsTest.kt:77:21: warning: condition is always 'false'.
+                if (tools.gate(call(n, args), mode) == null) { allNonNullable = false; println("    null gate: $n in $mode") }
+                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+ok   a valid manifest has no problems
+ok   manifest round trip keeps every field
+ok   round trip keeps nested contributions
+ok   round trip keeps the tool schema
+ok   a prompt-only plugin is valid
+ok   an id with uppercase is rejected
+ok   an id with a slash is rejected
+ok   an id of 33 characters is rejected
+ok   an empty id is rejected
+ok   schema 2 is rejected
+ok   version 0 is rejected
+ok   a missing name is rejected
+ok   a name of 61 characters is rejected
+ok   a missing category is rejected
+ok   an unknown author is rejected
+ok   an unknown top-level key is rejected
+ok   enabled must be a boolean
+ok   a 70 KB manifest is rejected
+ok   a description of 501 characters is rejected
+ok   text that is not JSON is rejected
+ok   an unknown permission is rejected
+ok   a permission listed twice is rejected
+ok   a tool shadowing a built-in is rejected
+ok   a tool name with a dot is rejected
+ok   a tool name of 25 characters is rejected
+ok   the same tool name twice is rejected
+ok   an unknown kind is rejected
+ok   an empty tool description is rejected
+ok   a missing schema is rejected
+ok   a tool with an unknown key is rejected
+ok   an entry with .. is rejected
+ok   an absolute entry is rejected
+ok   an entry with a backslash is rejected
+ok   an unknown runtime is rejected
+ok   timeout 0 is rejected
+ok   timeout 601 is rejected
+ok   an unknown run key is rejected
+ok   prompt text of 8,001 characters is rejected
+ok   an unknown prompt when is rejected
+ok   an unknown prompt key is rejected
+ok   an unknown settings type is rejected
+ok   a reserved settings key is rejected
+ok   an aurora-prefixed settings key is rejected
+ok   a settings key listed twice is rejected
+ok   a default of the wrong type is rejected
+ok   a missing default is rejected
+ok   a settings field with an unknown key is rejected
+ok   a ui page with .. is rejected
+ok   an unknown ui key is rejected
+ok   a quick action without a name is rejected
+ok   an unknown contributes key is rejected
+ok   a plain nested path is safe
+ok   a single name is safe
+ok   an empty path is not safe
+ok   .. is not safe
+ok   a path through .. is not safe
+ok   an absolute path is not safe
+ok   a backslash path is not safe
+ok   a drive-colon path is not safe
+ok   a NUL in a path is not safe
+ok   a doubled slash is not safe
+ok   a path over 200 characters is not safe
+ok   a 256-character segment is not safe
+ok   ordinary files pass
+ok   a traversal file name is rejected
+ok   a 1 MB + 1 file is rejected
+ok   257 files are rejected
+ALL PASSED
+ok   install succeeds
+ok   the plugin is listed
+ok   the manifest came back whole
+ok   the files came back
+ok   the file list is right
+ok   a nested file is listed
+ok   an invalid manifest is refused
+ok   and nothing was written for it
+ok   a tool shadowing a built-in is refused
+ok   a traversal file name is refused
+ok   and the traversal file was not written
+ok   update to version 2
+ok   the live content is the new one
+ok   every update kept a slot (the nested-file install was one too)
+ok   the newest slot holds the state before this update
+ok   rollback to slot 2 works
+ok   rollback restored version 1
+ok   rollback restored the old file
+ok   the pre-rollback content is preserved too
+ok   history is pruned to 3 slots
+ok   the newest slot holds the state before the last update
+ok   disable works
+ok   the disable is visible
+ok   the disable is persisted
+ok   update keeps the disabled state
+ok   re-enable works
+ok   a valid setting is stored
+ok   and reads back
+ok   a wrong-type setting is refused
+ok   an unknown setting is refused
+ok   settings survive an update
+ok   a traversal read returns nothing
+ok   a traversal name is refused outright
+ok   a symlinked file is not listed
+ok   a symlinked file cannot be read
+ok   update leaves the outside file alone
+ok   safe mode marks everything disabled
+ok   safe mode is visible as state
+ok   safe mode survives a new registry
+ok   safe mode off brings plugins back
+ok   delete works
+ok   delete removes the folder
+ok   deleting twice fails clearly
+ok   the audit log recorded the install
+ok   the audit log recorded the enable change
+ok   the audit log recorded the rollback
+ok   the audit log recorded the delete
+ok   the audit log recorded safe mode
+ALL PASSED
+ok   install through the admin tool succeeds
+ok   the dynamic spec appears once enabled
+ok   the fixed dispatcher specs are there
+ok   a plugin tool named like a built-in is refused
+ok   gate() never returns null for any name in any mode
+ok   the first run of an AI-authored plugin asks in Full auto
+ok   an unknown plugin tool blocks instead of running
+ok   the plugin tool runs
+ok   it ran the real script through the protocol
+ok   after the first run Full auto allows it
+ok   a READ tool still allows in Read-only mode
+ok   every kind maps to the built-in gate matrix after approval
+ok   a user-authored plugin follows the matrix without the floor
+ok   the next message's tool list drops it
+ok   and its gate blocks
+ok   safe mode keeps the spec out of nothing but blocks the call
+ok   created in-turn
+ok   plugin_call reaches it in the same turn
+ok   the preview names the plugin and tool
+ok   the preview shows the script head
+ok   the preview shows the arguments
+ok   plugin_test of a user plugin allows in Full auto
+ALL PASSED
+ok   python success: one JSON object in, one out
+ok   and no error is set
+ok   the environment carries the plugin id and settings
+ok   ok:false comes back as an error
+ok   a non-zero exit is an error naming the exit
+ok   garbage on stdout is refused
+ok   no output at all is refused
+ok   oversize output is refused
+ok   a script past its limit is stopped
+ok   the content hash marker exists after a sync
+ok   and holds exactly the content hash
+ok   create works for the round trip
+ok   a setting is stored
+ok   the stored setting reaches the script
+ok   export returns base64
+ok   import restores the plugin
+ok   import restores the manifest
+ok   import restores the files
+ok   importing garbage fails cleanly
+ok   a bad manifest is refused with its problems
+ok   the manifest of the created plugin round trips
+ALL PASSED
+exit status: 0

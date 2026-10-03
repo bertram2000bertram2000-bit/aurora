@@ -19,6 +19,15 @@ object AppGraph {
     @Volatile private var projectsRef: ProjectStore? = null
     @Volatile private var artifactsRef: ArtifactStore? = null
     @Volatile private var connectorsRef: com.aurora.agent.connectors.ConnectorHub? = null
+    @Volatile private var pluginsRef: com.aurora.agent.plugins.PluginRegistry? = null
+
+    /** Installed plugins and which of them count as enabled. */
+    fun plugins(context: Context): com.aurora.agent.plugins.PluginRegistry =
+        pluginsRef ?: synchronized(this) {
+            pluginsRef ?: com.aurora.agent.plugins.PluginRegistry(
+                com.aurora.agent.plugins.PluginStore(java.io.File(context.applicationContext.filesDir, "plugins")),
+            ).also { pluginsRef = it }
+        }
 
     /** Installed connectors and the code that runs them. */
     fun connectors(context: Context): com.aurora.agent.connectors.ConnectorHub =

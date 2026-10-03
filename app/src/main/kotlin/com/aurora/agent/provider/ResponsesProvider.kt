@@ -6,6 +6,7 @@ import com.aurora.agent.model.ChatMessage
 import com.aurora.agent.model.ModelEvent
 import com.aurora.agent.model.ModelInfo
 import com.aurora.agent.model.ProviderPreset
+import com.aurora.agent.model.ReasoningLevel
 import com.aurora.agent.model.Usage
 import com.aurora.agent.model.modelKeyOf
 import com.aurora.agent.tools.ToolSpec
@@ -79,9 +80,18 @@ class ResponsesProvider(
             }
             body.put("tools", arr)
         }
-        if (model.reasoning == true && settings.showThinking) {
-            body.put("reasoning", JSONObject().put("summary", "auto"))
+        // Reasoning level (Settings, or the chip above the message box). Auto sends what it always did: the summary request only.
+        var reasoningPlan = Reasoning.responses(settings.reasoning, model, settings.showThinking)
+        fun applyReasoning(plan: Reasoning.ResponsesPlan) {
+            body.remove("reasoning")
+            if (plan.summary || plan.effort != null) {
+                val r = JSONObject()
+                if (plan.summary) r.put("summary", "auto")
+                plan.effort?.let { r.put("effort", it) }
+                body.put("reasoning", r)
+            }
         }
+        applyReasoning(reasoningPlan)
         if (preset.id == "openai") body.put("prompt_cache_key", "aurora-$sessionId")
 
         val headers = HashMap<String, String>()
@@ -90,7 +100,19 @@ class ResponsesProvider(
         var truncated = false
 
         var usage: Usage? = null
-        Http.postSse("$baseUrl/responses", headers, JsonBody(body.toString(), blobs), "${preset.name} · ${model.id}").collect { line ->
+        withReasoningFallback(
+            open = { Http.postSse("$baseUrl/responses", headers, JsonBody(body.toString(), blobs), "${preset.name} · ${model.id}") },
+            refused = { settings.reasoning != ReasoningLevel.AUTO && it is ApiException && Reasoning.refusesReasoning(it.code, it.message.orEmpty()) },
+            lower = {
+                val next = Reasoning.lowerResponses(reasoningPlan)
+                if (next != null) {
+                    DebugLog.warn("reasoning", "Reasoning level refused · ${preset.name} · ${model.id}", listOf("sent" to reasoningPlan.toString(), "retry" to next.toString()))
+                    reasoningPlan = next
+                    applyReasoning(next)
+                }
+                next != null
+            },
+        ).collect { line ->
             val data = sseData(line) ?: return@collect
             if (data.isEmpty() || data == "[DONE]") return@collect
             val obj = runCatching { JSONObject(data) }.getOrNull() ?: return@collect

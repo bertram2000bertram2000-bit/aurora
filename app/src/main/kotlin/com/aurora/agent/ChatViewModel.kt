@@ -56,6 +56,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     /** Unsent text per chat, so switching chats doesn't lose what was typed. */
     val drafts = HashMap<String, String>()
 
+    /** A message another screen prepared for the composer (the plugins screen's "Edit with AI"). */
+    var pendingDraft: String? = null
+
     fun currentMode(): PermissionMode = session.currentMode()
 
     // ---------------------------------------------------------------- messages
@@ -172,6 +175,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun setActivePrompt(id: String) = store.setActivePrompt(id)
+
+    /** How hard models think; used from the next request on. */
+    fun setReasoning(level: com.aurora.agent.model.ReasoningLevel) = store.setReasoning(level)
 
     fun refreshModels(providerId: String) {
         viewModelScope.launch { repo.refresh(providerId) }

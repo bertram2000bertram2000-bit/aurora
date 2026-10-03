@@ -5,8 +5,8 @@ import com.aurora.agent.model.AttachmentKind
 import com.aurora.agent.model.ChatMessage
 import com.aurora.agent.model.ModelEvent
 import com.aurora.agent.model.ModelInfo
+import com.aurora.agent.model.ReasoningLevel
 import com.aurora.agent.model.ProviderPreset
-import com.aurora.agent.model.ThinkingMode
 import com.aurora.agent.model.Usage
 import com.aurora.agent.model.modelKeyOf
 import com.aurora.agent.tools.ToolSpec
@@ -101,16 +101,19 @@ class AnthropicProvider(
         }
         if (toolArr.length() > 0) body.put("tools", toolArr)
         markCacheBreakpoints(messages)
-        if (settings.showThinking) {
-            when (model.thinking) {
-                ThinkingMode.ADAPTIVE -> body.put("thinking", JSONObject().put("type", "adaptive"))
-                ThinkingMode.BUDGET -> if (maxTokens > 2048) {
-                    val budget = (maxTokens / 2).coerceIn(1024, 16_000)
-                    body.put("thinking", JSONObject().put("type", "enabled").put("budget_tokens", budget))
-                }
-                ThinkingMode.NONE, ThinkingMode.UNKNOWN -> Unit
+        // Thinking follows the reasoning level (Settings, or the chip above the message box). Auto sends what it always did.
+        var thinkingPlan = Reasoning.anthropic(settings.reasoning, model, maxTokens, settings.showThinking)
+        fun applyThinking(plan: Reasoning.AnthropicPlan) {
+            body.remove("thinking")
+            body.remove("output_config")
+            plan.thinking?.let { type ->
+                val t = JSONObject().put("type", type)
+                plan.budgetTokens?.let { t.put("budget_tokens", it) }
+                body.put("thinking", t)
             }
+            plan.effort?.let { body.put("output_config", JSONObject().put("effort", it)) }
         }
+        applyThinking(thinkingPlan)
 
         val toolsInFlight = HashMap<Int, PendingTool>()
         var inputTokens = 0
@@ -128,7 +131,19 @@ class AnthropicProvider(
         val tag = "${preset.name} · ${model.id}"
         val headers = anthropicHeaders(preset.id, apiKey) + gatewayHeaders(preset.id, sessionId)
         var truncated = false
-        Http.postSse("$baseUrl/messages", headers, JsonBody(body.toString(), blobs), tag).collect { line ->
+        withReasoningFallback(
+            open = { Http.postSse("$baseUrl/messages", headers, JsonBody(body.toString(), blobs), tag) },
+            refused = { settings.reasoning != ReasoningLevel.AUTO && it is ApiException && Reasoning.refusesReasoning(it.code, it.message.orEmpty()) },
+            lower = {
+                val next = Reasoning.lowerAnthropic(thinkingPlan)
+                if (next != null) {
+                    DebugLog.warn("reasoning", "Reasoning level refused · $tag", listOf("sent" to thinkingPlan.toString(), "retry" to next.toString()))
+                    thinkingPlan = next
+                    applyThinking(next)
+                }
+                next != null
+            },
+        ).collect { line ->
             val data = sseData(line) ?: return@collect
             if (data.isEmpty()) return@collect
             val obj = runCatching { JSONObject(data) }.getOrNull() ?: return@collect

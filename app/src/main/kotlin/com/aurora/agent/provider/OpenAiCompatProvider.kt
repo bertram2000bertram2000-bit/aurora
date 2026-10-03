@@ -6,6 +6,7 @@ import com.aurora.agent.model.ChatMessage
 import com.aurora.agent.model.ModelEvent
 import com.aurora.agent.model.ModelInfo
 import com.aurora.agent.model.ProviderPreset
+import com.aurora.agent.model.ReasoningLevel
 import com.aurora.agent.model.Usage
 import com.aurora.agent.model.modelKeyOf
 import com.aurora.agent.model.newId
@@ -111,9 +112,23 @@ class OpenAiCompatProvider(
         // Gateways otherwise apply their own (sometimes small) default, which cuts long outputs
         // like artifacts off mid-way.
         if (openRouterLike) model.maxOutputTokens?.let { body.put("max_tokens", minOf(it, 65_536)) }
-        if (openRouterLike && !settings.showThinking) {
-            body.put("reasoning", JSONObject().put("exclude", true))
+        // Reasoning level (Settings, or the chip above the message box). Auto sends what it always did: only "exclude" when thinking is hidden.
+        var reasoningPlan = Reasoning.chat(settings.reasoning, preset.id, model)
+        fun applyReasoning(plan: Reasoning.ChatPlan) {
+            body.remove("reasoning")
+            body.remove("reasoning_effort")
+            body.remove("thinking")
+            if (openRouterLike) {
+                val r = JSONObject()
+                if (!settings.showThinking) r.put("exclude", true)
+                plan.effort?.let { r.put("effort", it) }
+                if (r.length() > 0) body.put("reasoning", r)
+            } else {
+                plan.effort?.let { body.put("reasoning_effort", it) }
+                plan.thinking?.let { body.put("thinking", JSONObject().put("type", it)) }
+            }
         }
+        applyReasoning(reasoningPlan)
 
         val headers = HashMap<String, String>()
         if (!apiKey.isNullOrBlank()) headers["Authorization"] = "Bearer $apiKey"
@@ -125,7 +140,19 @@ class OpenAiCompatProvider(
         var usage: Usage? = null
         var truncated = false
 
-        Http.postSse("$baseUrl/chat/completions", headers, JsonBody(body.toString(), blobs), "${preset.name} · ${model.id}").collect { line ->
+        withReasoningFallback(
+            open = { Http.postSse("$baseUrl/chat/completions", headers, JsonBody(body.toString(), blobs), "${preset.name} · ${model.id}") },
+            refused = { settings.reasoning != ReasoningLevel.AUTO && it is ApiException && Reasoning.refusesReasoning(it.code, it.message.orEmpty()) },
+            lower = {
+                val next = Reasoning.lowerChat(reasoningPlan)
+                if (next != null) {
+                    DebugLog.warn("reasoning", "Reasoning level refused · ${preset.name} · ${model.id}", listOf("sent" to reasoningPlan.toString(), "retry" to next.toString()))
+                    reasoningPlan = next
+                    applyReasoning(next)
+                }
+                next != null
+            },
+        ).collect { line ->
             val data = sseData(line) ?: return@collect
             if (data.isEmpty() || data == "[DONE]") return@collect
             val obj = runCatching { JSONObject(data) }.getOrNull() ?: return@collect

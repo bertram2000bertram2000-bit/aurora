@@ -45,6 +45,8 @@ class SettingsViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setShowThinking(show: Boolean) = store.setShowThinking(show)
 
+    fun setReasoning(level: com.aurora.agent.model.ReasoningLevel) = store.setReasoning(level)
+
     fun setMaxOutputTokens(n: Int) = store.setMaxOutputTokens(n)
 
     fun setCacheLongTtl(long: Boolean) = store.setCacheLongTtl(long)

@@ -1,0 +1,226 @@
+package com.aurora.agent.plugins
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * Decides whether a plugin manifest may be installed. Plugin text is untrusted input: every rule
+ * here is one the user relies on when they see "this plugin asks for these permissions".
+ *
+ * Returns human-readable problems; an empty list means the manifest is installable. Nothing is
+ * thrown for bad input — a malformed manifest is a list of problems, never a crash.
+ */
+object PluginValidation {
+
+    /**
+     * The tool kinds a manifest may name. These are the [com.aurora.agent.tools.ToolKind] names;
+     * M2 maps them with `ToolKind.valueOf` when the gate is built, which is where the two lists
+     * are tied together (the tools package would drag half the app into this file's tests).
+     */
+    val TOOL_KINDS = setOf("READ", "WRITE", "DESTRUCTIVE", "NETWORK", "EXEC", "STRICT", "LOCATION")
+
+    /** Settings keys a plugin may not use: they would read like app-level switches. */
+    private val RESERVED_SETTING_KEYS = setOf("enabled", "permission_mode", "safe_mode", "read_only")
+
+    private val ID = Regex("[a-z0-9-]{1,32}")
+    private val TOOL_NAME = Regex("[A-Za-z0-9_-]{1,24}")
+    private val SETTING_KEY = Regex("[a-z0-9_]{1,32}")
+
+    /** A relative path inside a plugin folder: no absolutes, no `..`, no backslashes, no NUL. */
+    fun isSafeRelPath(path: String): Boolean {
+        if (path.isEmpty() || path.length > PluginLimits.PATH_MAX) return false
+        if (path.startsWith("/") || path.contains('\\') || path.contains(':')) return false
+        if (path.any { it.code < 32 }) return false
+        val segments = path.split('/')
+        if (segments.any { it.isEmpty() || it == "." || it == ".." || it.length > 255 }) return false
+        return true
+    }
+
+    /** File-set rules for the files that come with a manifest (paths, counts, sizes). */
+    fun validateFiles(files: Map<String, ByteArray>): List<String> {
+        val problems = ArrayList<String>()
+        if (files.size > PluginLimits.FILE_COUNT_MAX) problems.add("too many files (${files.size} > ${PluginLimits.FILE_COUNT_MAX})")
+        var total = 0L
+        for ((path, bytes) in files) {
+            if (!isSafeRelPath(path)) problems.add("file path is not a safe relative path: $path")
+            if (bytes.size > PluginLimits.FILE_BYTES_MAX) problems.add("file is larger than ${PluginLimits.FILE_BYTES_MAX} bytes: $path")
+            total += bytes.size
+        }
+        if (total > PluginLimits.TOTAL_BYTES_MAX) problems.add("files are larger than ${PluginLimits.TOTAL_BYTES_MAX} bytes in total")
+        return problems
+    }
+
+    fun validate(manifestText: String, builtInToolNames: Set<String>): List<String> {
+        val problems = ArrayList<String>()
+        val bytes = manifestText.toByteArray(Charsets.UTF_8)
+        if (bytes.size > PluginLimits.MANIFEST_MAX_BYTES) {
+            return listOf("manifest is larger than ${PluginLimits.MANIFEST_MAX_BYTES} bytes")
+        }
+        val o = runCatching { JSONObject(manifestText) }.getOrElse {
+            return listOf("manifest is not a JSON object")
+        }
+        for (key in o.keys()) {
+            if (key !in PluginManifest.KNOWN_KEYS) problems.add("unknown key: $key")
+        }
+
+        val schema = o.optInt("schema", -1)
+        if (schema != PluginLimits.MANIFEST_SCHEMA) problems.add("schema must be ${PluginLimits.MANIFEST_SCHEMA}")
+
+        val id = o.optString("id", "")
+        if (!ID.matches(id)) problems.add("id must match ${ID.pattern}")
+
+        val name = o.optString("name", "")
+        if (name.isEmpty() || name.length > PluginLimits.NAME_MAX) problems.add("name must be 1..${PluginLimits.NAME_MAX} characters")
+
+        val version = o.optInt("version", -1)
+        if (version < 1) problems.add("version must be a positive integer")
+
+        val description = o.optString("description", "")
+        if (description.length > PluginLimits.DESCRIPTION_MAX) problems.add("description must be at most ${PluginLimits.DESCRIPTION_MAX} characters")
+
+        val category = o.optString("category", "")
+        if (category.isEmpty() || category.length > PluginLimits.CATEGORY_MAX) problems.add("category must be 1..${PluginLimits.CATEGORY_MAX} characters")
+
+        if (o.optString("author", "") !in setOf("ai", "you")) problems.add("author must be \"ai\" or \"you\"")
+
+        if (o.has("enabled") && o.opt("enabled") !is Boolean) problems.add("enabled must be true or false")
+
+        val perms = o.optJSONArray("permissions")
+        val seenPerms = HashSet<String>()
+        if (perms != null) {
+            for (i in 0 until perms.length()) {
+                val p = perms.optString(i)
+                if (p !in PluginPermissions.ALL) problems.add("unknown permission: $p")
+                if (!seenPerms.add(p)) problems.add("permission listed twice: $p")
+            }
+        }
+
+        val contributes = o.optJSONObject("contributes")
+        if (o.has("contributes") && contributes == null) {
+            problems.add("contributes must be an object")
+        }
+        if (contributes != null) validateContributions(contributes, builtInToolNames, problems)
+        return problems
+    }
+
+    private fun validateContributions(c: JSONObject, builtInToolNames: Set<String>, problems: MutableList<String>) {
+        for (key in c.keys()) {
+            if (key !in setOf("tools", "prompt", "settings", "ui")) problems.add("unknown contributes key: $key")
+        }
+
+        val toolNames = HashSet<String>()
+        val tools = c.optJSONArray("tools")
+        if (c.has("tools") && tools == null) problems.add("contributes.tools must be an array")
+        if (tools != null) {
+            for (i in 0 until tools.length()) {
+                val t = tools.optJSONObject(i)
+                if (t == null) { problems.add("tools[$i] must be an object"); continue }
+                for (key in t.keys()) {
+                    if (key !in setOf("name", "description", "schema", "kind", "run")) problems.add("tools[$i]: unknown key: $key")
+                }
+                val tn = t.optString("name", "")
+                when {
+                    !TOOL_NAME.matches(tn) -> problems.add("tools[$i]: name must match ${TOOL_NAME.pattern}")
+                    tn in builtInToolNames -> problems.add("tools[$i]: $tn is the name of a built-in tool")
+                    !toolNames.add(tn) -> problems.add("tools[$i]: tool name listed twice: $tn")
+                }
+                val desc = t.optString("description", "")
+                if (desc.isEmpty() || desc.length > PluginLimits.TOOL_DESCRIPTION_MAX) {
+                    problems.add("tools[$i]: description must be 1..${PluginLimits.TOOL_DESCRIPTION_MAX} characters")
+                }
+                val schema = t.optJSONObject("schema")
+                if (schema == null) problems.add("tools[$i]: schema must be an object")
+                else if (schema.toString().toByteArray(Charsets.UTF_8).size > PluginLimits.TOOL_SCHEMA_MAX_BYTES) {
+                    problems.add("tools[$i]: schema is larger than ${PluginLimits.TOOL_SCHEMA_MAX_BYTES} bytes")
+                }
+                val kind = t.optString("kind", "")
+                if (kind !in TOOL_KINDS) problems.add("tools[$i]: kind must be one of ${TOOL_KINDS.sorted()}")
+                validateRun(t.optJSONObject("run"), i, problems)
+            }
+        }
+
+        val prompt = c.optJSONObject("prompt")
+        if (c.has("prompt") && prompt == null) problems.add("contributes.prompt must be an object")
+        if (prompt != null) {
+            for (key in prompt.keys()) {
+                if (key !in setOf("when", "text")) problems.add("prompt: unknown key: $key")
+            }
+            if (prompt.optString("when", "") !in PluginPrompt.WHEN_IDS) {
+                problems.add("prompt: when must be one of ${PluginPrompt.WHEN_IDS.sorted()}")
+            }
+            val text = prompt.optString("text", "")
+            if (text.isEmpty() || text.length > PluginLimits.PROMPT_TEXT_MAX) {
+                problems.add("prompt: text must be 1..${PluginLimits.PROMPT_TEXT_MAX} characters")
+            }
+        }
+
+        val settings = c.optJSONArray("settings")
+        if (c.has("settings") && settings == null) problems.add("contributes.settings must be an array")
+        val settingKeys = HashSet<String>()
+        if (settings != null) {
+            for (i in 0 until settings.length()) {
+                val s = settings.optJSONObject(i)
+                if (s == null) { problems.add("settings[$i] must be an object"); continue }
+                for (key in s.keys()) {
+                    if (key !in setOf("key", "type", "label", "default")) problems.add("settings[$i]: unknown key: $key")
+                }
+                val key = s.optString("key", "")
+                when {
+                    !SETTING_KEY.matches(key) -> problems.add("settings[$i]: key must match ${SETTING_KEY.pattern}")
+                    key in RESERVED_SETTING_KEYS || key.startsWith("aurora") -> problems.add("settings[$i]: $key is a reserved key")
+                    !settingKeys.add(key) -> problems.add("settings[$i]: key listed twice: $key")
+                }
+                val type = s.optString("type", "")
+                if (type !in PluginSettingField.TYPE_IDS) problems.add("settings[$i]: type must be one of ${PluginSettingField.TYPE_IDS.sorted()}")
+                val label = s.optString("label", "")
+                if (label.isEmpty() || label.length > PluginLimits.SETTINGS_LABEL_MAX) {
+                    problems.add("settings[$i]: label must be 1..${PluginLimits.SETTINGS_LABEL_MAX} characters")
+                }
+                if (!s.has("default")) problems.add("settings[$i]: default is required")
+                else if (!PluginSettingField.from(s).accepts(s.opt("default"))) {
+                    problems.add("settings[$i]: default does not match type $type")
+                }
+            }
+        }
+
+        val ui = c.optJSONObject("ui")
+        if (c.has("ui") && ui == null) problems.add("contributes.ui must be an object")
+        if (ui != null) {
+            for (key in ui.keys()) {
+                if (key !in setOf("page", "quick_actions")) problems.add("ui: unknown key: $key")
+            }
+            if (ui.has("page") && !isSafeRelPath(ui.optString("page", ""))) {
+                problems.add("ui: page must be a safe relative path")
+            }
+            val actions = ui.optJSONArray("quick_actions")
+            if (ui.has("quick_actions") && actions == null) problems.add("ui: quick_actions must be an array")
+            if (actions != null) {
+                for (i in 0 until actions.length()) {
+                    val a = actions.optJSONObject(i)
+                    if (a == null) { problems.add("quick_actions[$i] must be an object"); continue }
+                    for (key in a.keys()) {
+                        if (key != "name") problems.add("quick_actions[$i]: unknown key: $key")
+                    }
+                    val n = a.optString("name", "")
+                    if (n.isEmpty() || n.length > 40) problems.add("quick_actions[$i]: name must be 1..40 characters")
+                }
+            }
+        }
+    }
+
+    private fun validateRun(run: JSONObject?, toolIndex: Int, problems: MutableList<String>) {
+        if (run == null) { problems.add("tools[$toolIndex]: run must be an object"); return }
+        for (key in run.keys()) {
+            if (key !in setOf("runtime", "entry", "timeout_sec")) problems.add("tools[$toolIndex]: run: unknown key: $key")
+        }
+        if (run.optString("runtime", "") !in PluginRun.RUNTIME_IDS) {
+            problems.add("tools[$toolIndex]: run.runtime must be one of ${PluginRun.RUNTIME_IDS.sorted()}")
+        }
+        val entry = run.optString("entry", "")
+        if (!isSafeRelPath(entry)) problems.add("tools[$toolIndex]: run.entry must be a safe relative path")
+        val timeout = run.optInt("timeout_sec", 0)
+        if (timeout < PluginLimits.RUN_TIMEOUT_MIN || timeout > PluginLimits.RUN_TIMEOUT_MAX) {
+            problems.add("tools[$toolIndex]: run.timeout_sec must be ${PluginLimits.RUN_TIMEOUT_MIN}..${PluginLimits.RUN_TIMEOUT_MAX}")
+        }
+    }
+}

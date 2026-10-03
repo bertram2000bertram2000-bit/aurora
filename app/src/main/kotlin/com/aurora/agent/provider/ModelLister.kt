@@ -5,6 +5,7 @@ import com.aurora.agent.model.DemoModels
 import com.aurora.agent.model.Modality
 import com.aurora.agent.model.ModelInfo
 import com.aurora.agent.model.ProviderPreset
+import com.aurora.agent.model.ReasoningLevel
 import com.aurora.agent.model.ThinkingMode
 import kotlinx.coroutines.CancellationException
 import org.json.JSONArray
@@ -292,7 +293,17 @@ object ModelLister {
             outputs = setOf(Modality.TEXT),
             reasoning = if (thinkingCap == null) null else thinking != ThinkingMode.NONE,
             thinking = thinking,
+            efforts = effortsOf(caps?.optJSONObject("effort")),
         )
+    }
+
+    /** The reasoning levels a Claude model accepts, from `capabilities.effort`; null when the endpoint did not report any. */
+    internal fun effortsOf(effortCap: JSONObject?): Set<ReasoningLevel>? {
+        if (effortCap == null) return null
+        if (!effortCap.optBoolean("supported", false)) return emptySet()
+        return ReasoningLevel.entries
+            .filter { it.asksForThinking && effortCap.optJSONObject(it.id)?.optBoolean("supported", false) == true }
+            .toSet()
     }
 
     private fun supportsAdaptive(thinkingCap: JSONObject): Boolean {

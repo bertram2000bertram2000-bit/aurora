@@ -369,6 +369,16 @@ fun AuroraDrawer(
                     },
                     onClick = { onNavigate("connectors") },
                 )
+                val pluginRegistry = remember { AppGraph.plugins(context) }
+                val pluginState by pluginRegistry.plugins.collectAsStateWithLifecycle()
+                NavItem(
+                    icon = { PluginsGlyph(Modifier.size(20.dp)) },
+                    label = "Plugins",
+                    trailing = pluginState.count { it.enabled }.let { n ->
+                        if (n == 0) "None yet" else if (n == 1) "1 enabled" else "$n enabled"
+                    },
+                    onClick = { onNavigate("plugins") },
+                )
                 NavItem(
                     icon = { Icon(Icons.Default.Settings, null, tint = Aurora.InkDim, modifier = Modifier.size(20.dp)) },
                     label = "Settings",
@@ -624,6 +634,18 @@ private fun AuroraOrb(modifier: Modifier = Modifier) {
                 .clip(CircleShape)
                 .background(Brush.radialGradient(listOf(Color.White.copy(alpha = 0.9f), Aurora.Bg.copy(alpha = 0.0f)))),
         )
+    }
+}
+
+/** A tile with two blocks, since the core icon set has no puzzle icon. */
+@Composable
+private fun PluginsGlyph(modifier: Modifier = Modifier) {
+    Canvas(modifier) {
+        val w = size.width
+        val h = size.height
+        drawRoundRect(Aurora.InkDim, topLeft = Offset(w * 0.1f, h * 0.1f), size = Size(w * 0.8f, h * 0.8f), cornerRadius = CornerRadius(w * 0.2f))
+        drawCircle(Aurora.Magenta, radius = w * 0.12f, center = Offset(w * 0.36f, h * 0.36f))
+        drawCircle(Aurora.Cyan, radius = w * 0.12f, center = Offset(w * 0.64f, h * 0.64f))
     }
 }
 

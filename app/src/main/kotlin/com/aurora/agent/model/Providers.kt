@@ -117,6 +117,8 @@ data class ModelInfo(
     val refCacheWritePerM: Double? = null,
     val reasoning: Boolean? = null,
     val thinking: ThinkingMode = ThinkingMode.UNKNOWN,
+    /** Reasoning levels the provider says this model accepts (Anthropic reports them); null when it did not say. */
+    val efforts: Set<ReasoningLevel>? = null,
     /** Where metadata the provider didn't report came from, if anywhere. */
     val metaSource: String? = null,
     /** Per-model wire format, when it differs from the provider's (see [apiFormatFor]). */

@@ -5,21 +5,21 @@ if command -v pkg >/dev/null 2>&1 && ! command -v node >/dev/null 2>&1; then
     echo "Installing Node.js (nodejs-lts) in Termux..."
     pkg install -y nodejs-lts || echo "Node.js could not be installed now. Ask Aurora to run ensure_tools later, or run: pkg install -y nodejs-lts"
 fi
-archive=${1:-$(ls -t "$HOME"/storage/downloads/aurora-v1.13.2*.zip 2>/dev/null | head -1)}
-test -n "$archive" && test -f "$archive" || { echo "Download aurora-v1.13.2.zip to Downloads first."; exit 1; }
+archive=${1:-$(ls -t "$HOME"/storage/downloads/aurora-v1.15.0*.zip 2>/dev/null | head -1)}
+test -n "$archive" && test -f "$archive" || { echo "Download aurora-v1.15.0.zip to Downloads first."; exit 1; }
 repo_dir="$HOME/aurora"
 test -d "$repo_dir/.git" || { echo "Your Git checkout must be at ~/aurora."; exit 1; }
 stage_dir=$(mktemp -d "$HOME/aurora-import.XXXXXX")
 trap 'rm -rf "$stage_dir"' EXIT
 unzip -q "$archive" -d "$stage_dir"
 test -f "$stage_dir/aurora/app/build.gradle.kts"
-backup_file="$HOME/storage/downloads/aurora-before-1.13.2-$(date +%Y%m%d-%H%M%S).tgz"
+backup_file="$HOME/storage/downloads/aurora-before-1.15.0-$(date +%Y%m%d-%H%M%S).tgz"
 tar --exclude=.git -czf "$backup_file" -C "$repo_dir" .
 find "$repo_dir" -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
 cp -a "$stage_dir/aurora/." "$repo_dir/"
 cd "$repo_dir"
 git add -A
-if ! git diff --cached --quiet; then git commit -qm "Aurora 1.13.2: adaptive speed governor, direct file read/write, faster checkpoints and bridge, screen/phone/toolbox tools"; fi
+if ! git diff --cached --quiet; then git commit -qm "Aurora 1.15.0: plugins (create, run and manage tools from the chat, Plugins screen, safe mode), plugin core, reasoning level"; fi
 git push -q
 commit_sha=$(git rev-parse HEAD)
 branch_name=$(git branch --show-current)

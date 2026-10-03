@@ -4,11 +4,21 @@ An Android AI agent: chat with any model through your own API keys, and let it w
 
 ## Features
 
+**Plugins (1.15.0)**
+- **Ask for a capability and get a plugin:** you ask Aurora for something no tool covers, it writes a plugin (a script tool plus a prompt note and settings), you approve its card and its first run, and from the next message its tools are ordinary tools. **Plugins** in the sidebar lists them with enable/disable, a detail page (settings, files, history), Edit with AI, rollback, export and delete. Safe mode turns every plugin off at once. Plugins never see your keys, can never shadow a built-in tool, can never leave their folder, and runs that write get the same checkpoint/Undo as commands. See [RELEASE-1.15.0.md](RELEASE-1.15.0.md).
+
+**Plugin core (1.14.0)**
+- **Groundwork for user-installable plugins:** the plugin model, the manifest validation (what a plugin may ask for and name), the store with history and rollback, the audit log and the safe-mode stop. No user-visible change yet — the plugin tools and the sidebar are next. See [RELEASE-1.14.0.md](RELEASE-1.14.0.md).
+
+**Reasoning level for every chat (1.13.3)**
+- **Reasoning:** a level above the message box and in Settings → Model behaviour (Auto, Off, Low, Medium, High, Extra high, Max), translated into the form each provider understands (effort, thinking level or budget) and clamped to what the model accepts. Auto sends exactly what 1.13.2 sent. If a server refuses the field, the request is retried one step lower (at most four times) and every step is written to the Debug log.
+- See [RELEASE-1.13.3.md](RELEASE-1.13.3.md) for install, the per-provider mapping table, numbers (emulated vs measured), limits and what was not verified on a phone.
+
 **Faster files and commands, more tools (1.13.2)**
 - **Speed from less waiting, not from a fixed brake:** an adaptive governor (Settings → Performance: Auto, Max speed, Gentle) picks worker count and priority from screen state, heat, battery and memory; checkpoints walk the tree once and in parallel; searches walk in parallel; when All files access is on, file read/write/edit/list/find talk to storage directly instead of through the folder picker (results end with `· fast`); marking an undo as applied no longer rewrites the backup.
 - **Bridge v4** replaces the per-command login shell with a cached login environment and updates itself from v3 (with rollback), so you don't paste the setup command again. `aurora-py` keeps a Python interpreter alive between calls.
 - **New tools:** `screen_ui` (read the screen as text and tap, type, scroll, open apps in one call, through Shizuku), `phone` (Termux:API: notifications, torch, speech, sensors, clipboard, camera, contacts, messages; personal data and SMS always ask) and `ensure_tools` (installs Node.js, ffmpeg, ImageMagick, tesseract, PDF tools and more with the right Termux package names). Node.js is also installed by the build script and the setup command.
-- See [RELEASE-1.13.2.md](RELEASE-1.13.2.md) for install, numbers (emulated vs measured), limits and what was not verified on a phone. 1.13.1 also fixes two bugs that stopped the 1.13.0 build (checkpoint fingerprints without a Termux tmp folder; `aurora-py` output order). 1.13.2 adds copy options for AI answers (tap for Copy / Copy plain text / Copy whole reply, long-press to select) and steers big searches to `rg`/`fd` with a hint when `grep -r`/`find` runs slow.
+- 1.13.1 also fixes two bugs that stopped the 1.13.0 build (checkpoint fingerprints without a Termux tmp folder; `aurora-py` output order). 1.13.2 adds copy options for AI answers (tap for Copy / Copy plain text / Copy whole reply, long-press to select) and steers big searches to `rg`/`fd` with a hint when `grep -r`/`find` runs slow. All of it is described in [RELEASE-1.13.3.md](RELEASE-1.13.3.md).
 
 **Read-only work without checkpoint overhead; bounded background work (1.12.5)**
 - `read_only=true` skips size estimates, snapshots and post-command workspace scans. Visible writes still get Undo; every command is assessed independently.

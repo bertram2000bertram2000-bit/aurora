@@ -1,9 +1,15 @@
+import com.aurora.agent.service.DeviceState
+import com.aurora.agent.service.Governor
+import com.aurora.agent.service.PerfMode
 import com.aurora.agent.tools.*
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
 
 fun main() {
+    // The speculation bound below is calibrated for four search workers. Pin the plan: the default
+    // governor follows the machine's real core count, which would widen the lookahead on bigger machines.
+    Governor.install({ DeviceState(cores = 4, screenOn = false) }, { PerfMode.MAX })
     val opened = AtomicInteger()
     val files = (0 until 20_000).map { i ->
         FoundFile("f$i.txt", 4, 1, "quality-$i") {

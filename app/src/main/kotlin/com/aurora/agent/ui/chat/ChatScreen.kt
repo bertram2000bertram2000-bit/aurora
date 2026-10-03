@@ -74,6 +74,9 @@ import com.aurora.agent.model.ErrorBlock
 import com.aurora.agent.model.ModelInfo
 import com.aurora.agent.model.PermissionMode
 import com.aurora.agent.model.Providers
+import com.aurora.agent.model.ReasoningLevel
+import com.aurora.agent.model.apiFormatFor
+import com.aurora.agent.provider.Reasoning
 import com.aurora.agent.model.ReplyText
 import com.aurora.agent.model.Role
 import com.aurora.agent.model.TextBlock
@@ -219,7 +222,7 @@ fun ChatScreen(
     val activity by vm.activity.collectAsStateWithLifecycle()
     val context = LocalContext.current
     // Each chat keeps its own unsent text while you switch between them.
-    var draft by remember(state.chatId) { mutableStateOf(vm.drafts[state.chatId].orEmpty()) }
+    var draft by remember(state.chatId) { mutableStateOf(vm.pendingDraft?.also { vm.pendingDraft = null } ?: vm.drafts[state.chatId].orEmpty()) }
     val setDraft: (String) -> Unit = {
         draft = it
         if (it.isEmpty()) vm.drafts.remove(state.chatId) else vm.drafts.put(state.chatId, it)
@@ -379,6 +382,8 @@ fun ChatScreen(
             showMode = workspace != null || isDemo,
             running = state.running,
             onModel = { showPicker = true },
+            reasoning = settings.reasoning,
+            onReasoning = vm::setReasoning,
             onMode = vm::setMode,
             onEmergencyStop = vm::emergencyStop,
             onPrompt = vm::setActivePrompt,
@@ -620,6 +625,8 @@ private fun ComposerToolbar(
     showMode: Boolean,
     running: Boolean,
     onModel: () -> Unit,
+    reasoning: ReasoningLevel,
+    onReasoning: (ReasoningLevel) -> Unit,
     onMode: (PermissionMode) -> Unit,
     onEmergencyStop: () -> Unit,
     onPrompt: (String) -> Unit,
@@ -629,6 +636,7 @@ private fun ComposerToolbar(
 ) {
     var modeMenu by remember { mutableStateOf(false) }
     var promptMenu by remember { mutableStateOf(false) }
+    var reasoningMenu by remember { mutableStateOf(false) }
     Row(
         Modifier
             .fillMaxWidth()
@@ -643,6 +651,44 @@ private fun ComposerToolbar(
             onClick = onModel,
             glow = if (model == null) Aurora.Amber else null,
         )
+
+        // How hard the model thinks. Changes apply from the next message; each provider gets the fields its API calls this.
+        if (model != null && model.providerId != Providers.DEMO.id) Box {
+            ToolbarChip(
+                label = "Reasoning: " + reasoning.label,
+                dot = if (reasoning == ReasoningLevel.AUTO) Aurora.InkFaint else Aurora.Violet,
+                onClick = { reasoningMenu = true },
+                maxWidth = 200,
+            )
+            DropdownMenu(expanded = reasoningMenu, onDismissRequest = { reasoningMenu = false }) {
+                ReasoningLevel.entries.forEach { l ->
+                    DropdownMenuItem(
+                        text = {
+                            Column {
+                                Text(l.label, style = MaterialTheme.typography.titleMedium, color = if (l == reasoning) Aurora.Magenta else Aurora.Ink)
+                                Text(l.blurb, style = MaterialTheme.typography.bodySmall, color = Aurora.InkDim)
+                            }
+                        },
+                        onClick = {
+                            onReasoning(l)
+                            reasoningMenu = false
+                        },
+                    )
+                }
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            Reasoning.describe(reasoning, model, model.providerId, Providers.byId(model.providerId)?.let { apiFormatFor(it, model) }),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Aurora.InkFaint,
+                            modifier = Modifier.widthIn(max = 260.dp),
+                        )
+                    },
+                    onClick = {},
+                    enabled = false,
+                )
+            }
+        }
 
         Box {
             ToolbarChip(

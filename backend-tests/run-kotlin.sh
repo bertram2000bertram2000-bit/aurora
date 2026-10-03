@@ -38,8 +38,23 @@ compile "$src/tools/WorkspaceFs.kt" "$src/tools/DirectStore.kt" "$src/tools/Fast
 LC_ALL=C.UTF-8 java -cp "$test_dir/workspace.jar:$test_dir/*" WorkspaceFsTestKt
 # Screen reading, the step language, Termux:API actions, the toolbox (ScreenUiTest) and the three tools against a scripted phone
 # (PhoneToolsTest). The real model, tool framework and tool files are compiled; AndroidPhoneBackend only has to compile here.
-compile "$src/model/Model.kt" "$src/model/Providers.kt" "$src/provider/UsageMath.kt" "$src/tools/Tools.kt" "$src/tools/ScreenUi.kt" "$src/tools/PhoneActions.kt" "$src/tools/PhoneTools.kt" "$src/tools/AndroidPhoneBackend.kt" backend-tests/phone/*.kt -d "$test_dir/phone.jar"
+compile "$src/model/Model.kt" "$src/model/Providers.kt" "$src/model/ReasoningLevel.kt" "$src/provider/UsageMath.kt" "$src/tools/Tools.kt" "$src/tools/ScreenUi.kt" "$src/tools/PhoneActions.kt" "$src/tools/PhoneTools.kt" "$src/tools/AndroidPhoneBackend.kt" backend-tests/phone/*.kt -d "$test_dir/phone.jar"
 for suite in ScreenUiTest PhoneToolsTest; do java -cp "$test_dir/phone.jar:$test_dir/*" "${suite}Kt"; done
 # What the copy buttons under an AI reply put on the clipboard (Markdown as written, plain text, whole reply), on the real message classes.
-compile "$src/model/ReplyText.kt" "$src/model/InlineMarkdown.kt" "$src/model/Model.kt" "$src/model/Providers.kt" "$src/provider/UsageMath.kt" backend-tests/reply/ReplyTextTest.kt -d "$test_dir/reply.jar"
+compile "$src/model/ReplyText.kt" "$src/model/InlineMarkdown.kt" "$src/model/Model.kt" "$src/model/Providers.kt" "$src/model/ReasoningLevel.kt" "$src/provider/UsageMath.kt" backend-tests/reply/ReplyTextTest.kt -d "$test_dir/reply.jar"
 java -cp "$test_dir/reply.jar:$test_dir/*" ReplyTextTestKt
+# The reasoning level: what each provider is sent for each level (Auto unchanged), clamping to what a model accepts, and the retry one step
+# lower when a provider refuses a level. Real mapping and retry code on the real model classes.
+compile "$src/provider/Reasoning.kt" "$src/provider/ReasoningRetry.kt" "$src/model/ReasoningLevel.kt" "$src/model/Model.kt" "$src/model/Providers.kt" "$src/provider/UsageMath.kt" backend-tests/reasoning/ReasoningTest.kt -d "$test_dir/reasoning.jar"
+java -cp "$test_dir/reasoning.jar:$test_dir/*" ReasoningTestKt
+# Plugins: what may be installed (every manifest rule, hostile input included), the store with
+# history, rollback, per-plugin settings, the audit log and safe mode, the plugin tools' gate
+# contract, and the script protocol against real bash and Python. The tools framework and model are
+# the real files; org.json, Settings, Context and the Termux stubs are the stand-ins the other
+# groups use. deleteTree comes from common.
+compile "$src/plugins/PluginModel.kt" "$src/plugins/PluginValidation.kt" "$src/plugins/PluginStore.kt" "$src/plugins/PluginRegistry.kt" "$src/plugins/PluginRunner.kt" "$src/plugins/PluginTools.kt" "$src/plugins/PluginAdminTools.kt" \
+  "$src/model/Model.kt" "$src/model/Providers.kt" "$src/model/ReasoningLevel.kt" "$src/provider/UsageMath.kt" "$src/tools/Tools.kt" \
+  "$src/service/PerformanceShell.kt" "$src/service/GovernorPolicy.kt" \
+  "$src"/safety/*.kt backend-tests/common/*.kt backend-tests/stubs/Stubs.kt backend-tests/stubs/StubsService.kt \
+  backend-tests/phone/StubJson.kt backend-tests/phone/StubSettings.kt backend-tests/plugins/*.kt -d "$test_dir/plugins.jar"
+for suite in PluginValidationTest PluginStoreTest PluginToolsTest PluginScriptTest; do java -cp "$test_dir/plugins.jar:$test_dir/*" "${suite}Kt"; done

@@ -9,4 +9,4 @@ PASS: starts again on demand
 PASS: an already running search is adopted and gets the idle timer
 PASS: other settings are kept; a custom engine list is untouched
 ALL OK
-exit=0
+exit status: 0

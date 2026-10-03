@@ -172,6 +172,13 @@ private fun Screens(screen: String, onScreen: (String) -> Unit, chatVm: ChatView
         current == "usage" || current == "usage:chat" -> UsageScreen(onBack = { onScreen(backTo) })
         current == "chats" -> ChatsScreen(chatVm, onBack = { onScreen("chat") })
         current == "connectors" -> com.aurora.agent.ui.connectors.ConnectorsScreen(onBack = { onScreen("chat") }, initialId = connectorTarget)
+        current == "plugins" -> com.aurora.agent.ui.PluginsScreen(
+            onBack = { onScreen("chat") },
+            onEditWithAI = { text ->
+                chatVm.pendingDraft = text
+                onScreen("chat")
+            },
+        )
         current.startsWith("activity:") -> ActivityLogScreen(current.removePrefix("activity:"), onBack = { onScreen("chat") })
         else -> ChatScreen(
             chatVm,

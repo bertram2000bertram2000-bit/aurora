@@ -135,6 +135,7 @@ class SessionManager(
     internal val projectStore = AppGraph.projects(app)
     internal val artifacts = AppGraph.artifacts(app)
     internal val connectorHub = AppGraph.connectors(app)
+    internal val plugins = AppGraph.plugins(app)
 
     /** Mode used by the offline demo and chats without a workspace. */
     private val _demoMode = MutableStateFlow(PermissionMode.ASK)

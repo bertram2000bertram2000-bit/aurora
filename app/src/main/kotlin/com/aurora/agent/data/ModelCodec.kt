@@ -3,6 +3,7 @@ package com.aurora.agent.data
 import com.aurora.agent.model.ApiFormat
 import com.aurora.agent.model.Modality
 import com.aurora.agent.model.ModelInfo
+import com.aurora.agent.model.ReasoningLevel
 import com.aurora.agent.model.ThinkingMode
 import org.json.JSONArray
 import org.json.JSONObject
@@ -26,6 +27,7 @@ internal fun ModelInfo.toJson(): JSONObject {
     refCacheWritePerM?.let { o.put("pRcw", it) }
     reasoning?.let { o.put("reasoning", it) }
     o.put("thinking", thinking.name)
+    efforts?.let { set -> o.put("efforts", JSONArray(set.map { it.id })) }
     metaSource?.let { o.put("meta", it) }
     apiFormat?.let { o.put("fmt", it.name) }
     return o
@@ -51,10 +53,14 @@ internal fun modelFromJson(o: JSONObject): ModelInfo {
         refCacheWritePerM = if (o.has("pRcw")) o.getDouble("pRcw") else null,
         reasoning = if (o.has("reasoning")) o.getBoolean("reasoning") else null,
         thinking = runCatching { ThinkingMode.valueOf(o.optString("thinking")) }.getOrDefault(ThinkingMode.UNKNOWN),
+        efforts = o.optJSONArray("efforts")?.let { effortsOf(it) },
         metaSource = if (o.has("meta")) o.getString("meta") else null,
         apiFormat = if (o.has("fmt")) runCatching { ApiFormat.valueOf(o.getString("fmt")) }.getOrNull() else null,
     )
 }
+
+private fun effortsOf(a: JSONArray): Set<ReasoningLevel> =
+    (0 until a.length()).map { i -> ReasoningLevel.parse(a.getString(i)) }.filter { it.asksForThinking }.toSet()
 
 private fun modalitiesOf(a: JSONArray): Set<Modality> =
     (0 until a.length()).mapNotNull { i -> runCatching { Modality.valueOf(a.getString(i)) }.getOrNull() }.toSet()

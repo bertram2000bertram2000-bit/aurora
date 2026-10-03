@@ -5,6 +5,7 @@ import com.aurora.agent.model.ApiFormat
 import com.aurora.agent.model.ModelInfo
 import com.aurora.agent.model.ProviderPreset
 import com.aurora.agent.model.Providers
+import com.aurora.agent.model.ReasoningLevel
 import com.aurora.agent.model.newId
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -44,6 +45,8 @@ data class Settings(
     val searxngUrl: String = com.aurora.agent.service.Searxng.DEFAULT_URL,
     /** Settings → Performance: AUTO (decided from the phone's state), MAX or GENTLE. See [com.aurora.agent.service.PerfMode]. */
     val perfMode: String = "AUTO",
+    /** How hard models think (the chip above the message box, and Settings → Model behaviour). AUTO leaves each model at its own default. */
+    val reasoning: ReasoningLevel = ReasoningLevel.AUTO,
 ) {
     val activePrompt: PromptProfile get() = prompts.firstOrNull { it.id == activePromptId } ?: prompts.first()
 
@@ -129,6 +132,8 @@ class SettingsStore(context: Context) {
     fun selectModel(m: ModelInfo) = edit { it.copy(selectedModel = m) }
 
     fun setShowThinking(show: Boolean) = edit { it.copy(showThinking = show) }
+
+    fun setReasoning(level: ReasoningLevel) = edit { it.copy(reasoning = level) }
 
     fun setMaxOutputTokens(n: Int) = edit { it.copy(maxOutputTokens = n.coerceIn(1024, 1_000_000)) }
 
@@ -229,6 +234,7 @@ class SettingsStore(context: Context) {
             nativeWebSearch = prefs.getBoolean("nativeSearch", true),
             searxngUrl = prefs.getString("searxngUrl", null) ?: com.aurora.agent.service.Searxng.DEFAULT_URL,
             perfMode = com.aurora.agent.service.PerfMode.parse(prefs.getString("perfMode", null)).name,
+            reasoning = ReasoningLevel.parse(prefs.getString("reasoning", null)),
         )
     }
 
@@ -257,6 +263,7 @@ class SettingsStore(context: Context) {
             .putBoolean("nativeSearch", s.nativeWebSearch)
             .putString("searxngUrl", s.searxngUrl)
             .putString("perfMode", s.perfMode)
+            .putString("reasoning", s.reasoning.id)
             .apply()
     }
 
