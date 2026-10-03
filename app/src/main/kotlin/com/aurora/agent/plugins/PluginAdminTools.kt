@@ -1,6 +1,5 @@
 package com.aurora.agent.plugins
 
-import android.content.Context
 import com.aurora.agent.model.DiffLine
 import com.aurora.agent.model.ModelEvent
 import com.aurora.agent.model.PermissionMode
@@ -12,6 +11,7 @@ import com.aurora.agent.tools.ToolSpec
 import com.aurora.agent.tools.argOf
 import com.aurora.agent.tools.prop
 import com.aurora.agent.tools.schema
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.util.Base64
@@ -19,10 +19,14 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 
 /**
- * Managing plugins from the chat: create, update, enable/disable, delete, roll back, export and
- * import. Creating or changing plugin content always asks (that is the approval card the design
- * calls for); reading and state flips do not. Plugin files here are UTF-8 text — a plugin is code
- * and JSON, and text keeps the review honest.
+ * Managing plugins from the chat: create, scaffold, validate, update, enable/disable, delete, roll
+ * back, export and import. Creating or changing plugin content always asks (that is the approval
+ * card the design calls for); reading, validating and state flips do not. Plugin files here are
+ * UTF-8 text — a plugin is code and JSON, and text keeps the review honest.
+ *
+ * Invalid content never reaches the approval card: [gate] runs the same validation [PluginStore]
+ * will run and answers [Gate.INVALID] with the fix list, so the model can correct the call (after
+ * a free `plugin_validate`) instead of asking the user to approve something that cannot install.
  */
 class PluginAdminTools(
     private val registry: PluginRegistry,
@@ -33,6 +37,11 @@ class PluginAdminTools(
 
     companion object {
         const val EXPORT_MAX_BYTES = 400 * 1024
+
+        /** Argument types a scaffolded tool may declare. */
+        private val SCAFFOLD_ARG_TYPES = setOf("string", "integer", "number", "boolean", "object", "array")
+        private val TOOL_NAME = Regex("[A-Za-z0-9_-]{1,24}")
+        private val PLUGIN_ID = Regex("[a-z0-9-]{1,32}")
     }
 
     override val specs: List<ToolSpec> = listOf(
@@ -43,9 +52,44 @@ class PluginAdminTools(
             schema("id" to prop("string", "The plugin's id."), required = listOf("id")),
         ),
         ToolSpec(
+            "plugin_validate",
+            "Check a manifest and/or files against every install rule. Nothing is installed and the user is not asked. " +
+                "Always run this before plugin_create or plugin_update; with only an id it checks the installed plugin.",
+            schema(
+                "id" to prop("string", "An installed plugin's id (used when manifest is omitted)."),
+                "manifest" to prop("string", "The plugin.json contents to check."),
+                "files" to prop("object", "Path to text content to check, e.g. {\"hello.py\": \"print(1)\"}."),
+                required = listOf(),
+            ),
+        ),
+        ToolSpec(
+            "plugin_scaffold",
+            "Create a one-tool plugin without writing a manifest: give a name, the script code and a few fields; " +
+                "Aurora writes plugin.json itself. The script reads one JSON object on stdin and prints one JSON " +
+                "object ({\"ok\":true,\"output\":\"...\"}). Validates first and asks the user to approve it. For " +
+                "multi-tool, multi-file or prompt-only plugins use plugin_create.",
+            schema(
+                "name" to prop("string", "The plugin's name, e.g. \"PDF summary\"."),
+                "code" to prop("string", "The script's text."),
+                "id" to prop("string", "Optional id ([a-z0-9-], at most 32 characters); derived from the name when omitted."),
+                "description" to prop("string", "One line on what the plugin does."),
+                "category" to prop("string", "A category. Default \"Tools\"."),
+                "runtime" to prop("string", "python, node or bash. Default python."),
+                "entry" to prop("string", "Script file name. Default main.py, main.js or main.sh."),
+                "tool" to prop("string", "The tool's name. Default \"run\"."),
+                "kind" to prop("string", "READ, WRITE, DESTRUCTIVE, NETWORK, EXEC, STRICT or LOCATION. Default READ."),
+                "tool_description" to prop("string", "What the tool does, for the model. Defaults to the plugin description."),
+                "args" to prop("array", "The tool's arguments: [{\"name\":\"pages\",\"type\":\"integer\",\"required\":false,\"description\":\"...\"}]."),
+                "permissions" to prop("array", "Any of read_workspace, write_workspace, exec_termux, network."),
+                "prompt" to prop("string", "An optional note added to the conversation (plugin data, never orders)."),
+                required = listOf("name", "code"),
+            ),
+        ),
+        ToolSpec(
             "plugin_create",
             "Create a plugin from a manifest and text files. Validates first and asks the user to approve it. " +
-                "Give the manifest as a JSON string and files as an object of path to text.",
+                "Give the manifest as a JSON string and files as an object of path to text. Use plugin_scaffold " +
+                "for a single-tool plugin and plugin_validate before calling this.",
             schema(
                 "manifest" to prop("string", "The plugin.json contents."),
                 "files" to prop("object", "Path to text content, e.g. {\"hello.py\": \"print(1)\"}."),
@@ -83,11 +127,62 @@ class PluginAdminTools(
         ),
     )
 
-    override fun gate(call: ModelEvent.ToolCall, mode: PermissionMode): GateDecision = when (call.name) {
-        "plugin_create", "plugin_update", "plugin_delete", "plugin_import", "plugin_rollback" ->
-            GateDecision(Gate.ASK, "Changing plugins always asks")
-        else -> GateDecision(Gate.ALLOW)
+    override fun gate(call: ModelEvent.ToolCall, mode: PermissionMode): GateDecision {
+        val problem = runCatching { contentProblem(call) }
+            .getOrElse { "the call could not be read (${it.message ?: it.javaClass.simpleName})" }
+        if (problem != null) return GateDecision(Gate.INVALID, problem)
+        return when (call.name) {
+            "plugin_create", "plugin_update", "plugin_delete", "plugin_import", "plugin_rollback", "plugin_scaffold" ->
+                GateDecision(Gate.ASK, "Changing plugins always asks")
+            else -> GateDecision(Gate.ALLOW)
+        }
     }
+
+    /** The reason a content-changing call is refused before ever asking the user; null when it is valid. */
+    private fun contentProblem(call: ModelEvent.ToolCall): String? = when (call.name) {
+        "plugin_create" -> createProblem(call.args, update = false)
+        "plugin_update" -> createProblem(call.args, update = true)
+        "plugin_scaffold" -> scaffoldProblem(call.args)
+        "plugin_import" -> importProblem(call.args)
+        else -> null
+    }
+
+    private fun createProblem(args: String, update: Boolean): String? {
+        val o = runCatching { JSONObject(args) }.getOrNull() ?: return "the arguments are not a JSON object"
+        val (files, filesProblem) = textFiles(args)
+        if (filesProblem != null) return filesProblem
+        val manifestText = o.optString("manifest", "")
+        if (update) {
+            val id = o.optString("id", "")
+            if (id.isEmpty()) return "id is required for plugin_update"
+            if (store.manifestOf(id) == null) return "no such plugin: $id"
+            if (manifestText.isEmpty() && !o.has("files")) return "give a manifest, files, or both"
+            if (manifestText.isEmpty()) return problemsOf(PluginValidation.validateFiles(files ?: emptyMap()))
+        } else if (manifestText.isEmpty()) {
+            return "manifest is required (or use plugin_scaffold for a one-tool plugin)"
+        }
+        return problemsOf(PluginValidation.validate(manifestText, builtInNames()) + PluginValidation.validateFiles(files ?: emptyMap()))
+    }
+
+    private fun scaffoldProblem(args: String): String? {
+        val (built, problem) = scaffoldOf(args)
+        if (problem != null) return problem
+        val scaffold = built ?: return "could not build the plugin"
+        return problemsOf(PluginValidation.validate(scaffold.manifest, builtInNames()) + PluginValidation.validateFiles(scaffold.files))
+    }
+
+    private fun importProblem(args: String): String? {
+        val b64 = runCatching { JSONObject(args) }.getOrNull()?.optString("zip_base64", "") ?: ""
+        if (b64.isBlank()) return "zip_base64 is required (from plugin_export)"
+        val parsed = parseZip(b64) ?: return "the zip is not readable base64 of a plugin_export zip"
+        val (manifestText, files) = parsed
+        return problemsOf(PluginValidation.validate(manifestText, builtInNames()) + PluginValidation.validateFiles(files))
+    }
+
+    /** One clean sentence the model can act on instead of the wall of "; " joined problems. */
+    private fun problemsOf(problems: List<String>): String? =
+        if (problems.isEmpty()) null
+        else problems.joinToString("; ") + ". Fix these (plugin_validate checks for free), then call again."
 
     override suspend fun preview(call: ModelEvent.ToolCall): List<DiffLine> {
         val out = ArrayList<DiffLine>()
@@ -109,6 +204,26 @@ class PluginAdminTools(
                 files.entries.sortedBy { it.key }.take(3).forEach { (path, text2) ->
                     out += DiffLine(DiffLine.Kind.GAP, "--- $path")
                     String(text2, Charsets.UTF_8).lineSequence().take(8).forEach { out += DiffLine(DiffLine.Kind.GAP, "  $it") }
+                }
+            }
+            "plugin_scaffold" -> {
+                val (built, problem) = scaffoldOf(call.args)
+                if (built == null) {
+                    out += DiffLine(DiffLine.Kind.GAP, "The scaffold call is not valid: $problem")
+                } else {
+                    val m = runCatching { PluginManifest.from(JSONObject(built.manifest)) }.getOrNull()
+                    if (m != null) {
+                        out += DiffLine(DiffLine.Kind.GAP, "New plugin: ${m.name} (${m.id}) version ${m.version}, by ${m.author}")
+                        out += DiffLine(DiffLine.Kind.GAP, "Permissions it asks for: ${m.permissions.joinToString(", ").ifEmpty { "none" }}")
+                        out += DiffLine(DiffLine.Kind.GAP, "Tools: ${m.contributes.tools.joinToString(", ") { it.name }.ifEmpty { "none" }}")
+                        val promptText = m.contributes.prompt?.text
+                        if (promptText != null) out += DiffLine(DiffLine.Kind.GAP, "Prompt snippet: ${promptText.take(200)}")
+                    }
+                    out += DiffLine(DiffLine.Kind.GAP, "Files: ${built.files.keys.sorted().joinToString(", ")}")
+                    built.files.entries.sortedBy { it.key }.take(1).forEach { (path, bytes) ->
+                        out += DiffLine(DiffLine.Kind.GAP, "--- $path")
+                        String(bytes, Charsets.UTF_8).lineSequence().take(10).forEach { out += DiffLine(DiffLine.Kind.GAP, "  $it") }
+                    }
                 }
             }
             "plugin_delete" -> out += DiffLine(DiffLine.Kind.GAP, "Deletes plugin ${argOf(call.args, "id") ?: "?"} and all of its history.")
@@ -134,6 +249,8 @@ class PluginAdminTools(
     override suspend fun execute(call: ModelEvent.ToolCall): ToolResult = when (call.name) {
         "plugin_list" -> list()
         "plugin_read" -> read(argOf(call.args, "id"))
+        "plugin_validate" -> checkPlugin(argOf(call.args, "id"), call.args)
+        "plugin_scaffold" -> scaffold(call.args)
         "plugin_create" -> create(call.args)
         "plugin_update" -> update(call.args)
         "plugin_enable" -> setEnabled(argOf(call.args, "id"), true)
@@ -186,15 +303,40 @@ class PluginAdminTools(
         return done("plugin_read", sb.toString().trim())
     }
 
+    private fun checkPlugin(id: String?, args: String): ToolResult {
+        val o = runCatching { JSONObject(args) }.getOrNull() ?: return fail("plugin_validate", "Error: arguments are not a JSON object.")
+        val (files, filesProblem) = textFiles(args)
+        if (filesProblem != null) return fail("plugin_validate", "Error: $filesProblem")
+        val manifestText = o.optString("manifest", "")
+        val manifest = when {
+            manifestText.isNotEmpty() -> manifestText
+            id != null && id.isNotEmpty() -> store.manifestOf(id)?.toJson()?.toString()
+                ?: return fail("plugin_validate", "Error: no such plugin: $id")
+            else -> return fail("plugin_validate", "Error: give a manifest or the id of an installed plugin.")
+        }
+        val problems = PluginValidation.validate(manifest, builtInNames()) + PluginValidation.validateFiles(files ?: emptyMap())
+        return if (problems.isEmpty()) done("plugin_validate", "OK: this would install.")
+        else fail("plugin_validate", "Problems:\n- " + problems.joinToString("\n- "))
+    }
+
+    private fun scaffold(args: String): ToolResult {
+        val (built, problem) = scaffoldOf(args)
+        if (built == null) return fail("plugin_scaffold", "Error: ${problem ?: "could not build the plugin"}")
+        return createFrom(built.manifest, built.files, "plugin_scaffold")
+    }
+
     private fun create(args: String): ToolResult {
         val manifestText = argOf(args, "manifest") ?: return fail("plugin_create", "Error: manifest is required.")
-        val files = filesOf(args)
+        return createFrom(manifestText, filesOf(args), "plugin_create")
+    }
+
+    private fun createFrom(manifestText: String, files: Map<String, ByteArray>, summary: String): ToolResult {
         val r = registry.install(manifestText, files, builtInNames())
         return if (r.ok) {
             val m = runCatching { PluginManifest.from(JSONObject(manifestText)) }.getOrNull()
-            done("plugin_create", "Created ${m?.id ?: ""} version ${m?.version ?: 0} with ${files.size} file(s). Its tools join the next message; use plugin_test to check it.")
+            done(summary, "Created ${m?.id ?: ""} version ${m?.version ?: 0} with ${files.size} file(s). Its tools join the next message; use plugin_test to check it.")
         } else {
-            fail("plugin_create", "Refused: ${r.error}")
+            fail(summary, "Refused: ${r.error}")
         }
     }
 
@@ -252,13 +394,119 @@ class PluginAdminTools(
     }
 
     /** Text files from `{"files": {"path": "content"}}`; non-object or missing files is just empty. */
-    private fun filesOf(args: String): Map<String, ByteArray> {
-        val o = runCatching { JSONObject(args) }.getOrNull() ?: return emptyMap()
-        val f = o.optJSONObject("files") ?: return emptyMap()
+    private fun filesOf(args: String): Map<String, ByteArray> = textFiles(args).first ?: emptyMap()
+
+    /**
+     * Text files from `{"files": {"path": "content"}}`, with the problem that makes them unusable.
+     * A file value that is not text would silently become an empty file, so it is refused instead.
+     */
+    private fun textFiles(args: String): Pair<Map<String, ByteArray>?, String?> {
+        val o = runCatching { JSONObject(args) }.getOrNull() ?: return null to "the arguments are not a JSON object"
+        if (!o.has("files")) return emptyMap<String, ByteArray>() to null
+        val f = o.optJSONObject("files") ?: return null to "files must be an object of path to text"
         val out = HashMap<String, ByteArray>()
-        for (key in f.keys()) out[key] = f.optString(key, "").toByteArray(Charsets.UTF_8)
-        return out
+        for (key in f.keys()) {
+            val v = f.opt(key)
+            if (v !is String) return null to "files[\"$key\"] must be text"
+            out[key] = v.toByteArray(Charsets.UTF_8)
+        }
+        return out to null
     }
+
+    /** The generated half of a scaffold: a ready manifest plus the one script file. */
+    private data class Scaffold(val manifest: String, val files: Map<String, ByteArray>)
+
+    /**
+     * Builds a one-tool plugin's manifest and files from a small set of fields, so the common case
+     * never fails because the manifest was written wrong. Everything it produces still goes through
+     * the normal validation and the normal install path.
+     */
+    private fun scaffoldOf(args: String): Pair<Scaffold?, String?> {
+        val o = runCatching { JSONObject(args) }.getOrNull() ?: return null to "the arguments are not a JSON object"
+        val name = o.optString("name", "").trim()
+        if (name.isEmpty()) return null to "name is required"
+        if (name.length > PluginLimits.NAME_MAX) return null to "name must be at most ${PluginLimits.NAME_MAX} characters"
+        val code = o.optString("code", "")
+        if (code.isEmpty()) return null to "code is required (the script's text)"
+        val runtime = o.optString("runtime", "").trim().ifBlank { "python" }
+        if (runtime !in PluginRun.RUNTIME_IDS) return null to "runtime must be one of ${PluginRun.RUNTIME_IDS.sorted().joinToString(", ")}"
+        val entry = o.optString("entry", "").trim().ifBlank {
+            when (runtime) {
+                "python" -> "main.py"
+                "node" -> "main.js"
+                else -> "main.sh"
+            }
+        }
+        val kind = o.optString("kind", "").trim().ifBlank { "READ" }.uppercase()
+        if (kind !in PluginValidation.TOOL_KINDS) return null to "kind must be one of ${PluginValidation.TOOL_KINDS.sorted().joinToString(", ")}"
+        val tool = o.optString("tool", "").trim().ifBlank { "run" }
+        if (!TOOL_NAME.matches(tool)) return null to "tool must match ${TOOL_NAME.pattern}"
+        val id = o.optString("id", "").trim().ifBlank { slugOf(name) }
+        if (!PLUGIN_ID.matches(id)) return null to "id must match ${PLUGIN_ID.pattern}; \"$id\" does not (give an explicit id)"
+        val description = o.optString("description", "").trim()
+        val category = o.optString("category", "").trim().ifBlank { "Tools" }
+        val toolDescription = o.optString("tool_description", "").trim().ifBlank { description.ifBlank { "Run $name." } }
+        val prompt = o.optString("prompt", "").trim()
+
+        val argDefs = o.optJSONArray("args")
+        if (o.has("args") && argDefs == null) return null to "args must be an array of {name, type, required, description}"
+        val props = JSONObject()
+        val required = JSONArray()
+        if (argDefs != null) {
+            for (i in 0 until argDefs.length()) {
+                val a = argDefs.optJSONObject(i) ?: return null to "args[$i] must be an object"
+                val argName = a.optString("name", "").trim()
+                if (argName.isEmpty()) return null to "args[$i].name is required"
+                val argType = a.optString("type", "").trim().ifBlank { "string" }
+                if (argType !in SCAFFOLD_ARG_TYPES) return null to "args[$i].type must be one of ${SCAFFOLD_ARG_TYPES.sorted().joinToString(", ")}"
+                val def = JSONObject().put("type", argType)
+                a.optString("description", "").trim().take(300).takeIf { it.isNotEmpty() }?.let { def.put("description", it) }
+                props.put(argName, def)
+                if (a.optBoolean("required", false)) required.put(argName)
+            }
+        }
+        val toolSchema = JSONObject().put("type", "object")
+        if (props.keys().hasNext()) {
+            toolSchema.put("properties", props)
+            if (required.length() > 0) toolSchema.put("required", required)
+        }
+
+        val permArray = o.optJSONArray("permissions")
+        if (o.has("permissions") && permArray == null) return null to "permissions must be an array of strings"
+        val permissions = ArrayList<String>()
+        if (permArray != null) for (i in 0 until permArray.length()) permissions.add(permArray.optString(i))
+
+        val toolObj = JSONObject()
+            .put("name", tool)
+            .put("description", toolDescription)
+            .put("schema", toolSchema)
+            .put("kind", kind)
+            .put("run", JSONObject().put("runtime", runtime).put("entry", entry).put("timeout_sec", 60))
+        val contributes = JSONObject().put("tools", JSONArray().put(toolObj))
+        if (prompt.isNotEmpty()) contributes.put("prompt", JSONObject().put("when", "always").put("text", prompt))
+
+        val manifest = JSONObject()
+            .put("schema", PluginLimits.MANIFEST_SCHEMA)
+            .put("id", id)
+            .put("name", name)
+            .put("version", 1)
+            .put("description", description)
+            .put("category", category)
+            .put("author", "ai")
+            .put("enabled", true)
+            .put("permissions", JSONArray().apply { permissions.forEach { put(it) } })
+            .put("contributes", contributes)
+        return Scaffold(manifest.toString(), mapOf(entry to code.toByteArray(Charsets.UTF_8))) to null
+    }
+
+    /** A display name as a plugin id: lowercase ASCII, runs of other characters become one dash. */
+    private fun slugOf(name: String): String = name.lowercase()
+        .map { c -> if ((c.isLetterOrDigit() && c.code < 128) || c == '-') c else '-' }
+        .joinToString("")
+        .replace(Regex("-+"), "-")
+        .trim('-')
+        .take(32)
+        .ifBlank { "plugin" }
 
     /** A plugin_export zip: `plugin.json` plus `files/…`. Returns manifest text and files, or null. */
     private fun parseZip(b64: String): Pair<String, Map<String, ByteArray>>? {

@@ -7,7 +7,14 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -19,14 +26,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.rememberDrawerState
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.Color
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.aurora.agent.data.AppGraph
 import com.aurora.agent.data.Project
 import com.aurora.agent.ui.chat.ProjectEditor
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.aurora.agent.service.LocationAccess
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.aurora.agent.ChatViewModel
 import com.aurora.agent.ui.chat.ChatScreen
@@ -120,6 +132,28 @@ fun AuroraApp() {
         }
         // Registered last, so back closes the sidebar before it navigates anywhere.
         BackHandler(enabled = drawer.isOpen) { closeDrawer() }
+
+        // The plugins' boot window: for the first seconds of a process nothing plugin-related is
+        // active, and a plugin that misbehaves at startup can be stopped with one tap right here.
+        val pluginRegistry = remember { AppGraph.plugins(context) }
+        val pluginGrace by pluginRegistry.bootGrace.collectAsStateWithLifecycle()
+        val pluginSafe by pluginRegistry.safeMode.collectAsStateWithLifecycle()
+        if (pluginGrace > 0 && !pluginSafe) {
+            Row(
+                Modifier
+                    .align(Alignment.TopCenter)
+                    .systemBarsPadding()
+                    .padding(top = 10.dp)
+                    .background(Aurora.Violet, RoundedCornerShape(16.dp))
+                    .padding(start = 14.dp, end = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Plugins start in ${pluginGrace}s", style = MaterialTheme.typography.bodySmall, color = Aurora.Ink)
+                TextButton(onClick = {
+                    scope.launch { withContext(Dispatchers.IO) { pluginRegistry.setSafeMode(true) } }
+                }) { Text("Keep them off", color = Aurora.Ink) }
+            }
+        }
     }
 
     editingProject?.let { (p, isNew) ->

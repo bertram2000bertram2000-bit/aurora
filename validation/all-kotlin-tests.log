@@ -535,24 +535,24 @@ ok   and leaves nothing behind
 ok   the size limit still refuses a big folder
 ALL PASSED
    (info) 2400 files; emulated storage: 0.19 ms per directory entry, 1.26 ms per open
-   (info, emulated) 1.12.5 flow: 6380 ms before the command + 970 ms after = 7350 ms
-   (info, emulated) new flow, 1 job(s): 5435 ms before + 1052 ms after = 6487 ms  (1.1x faster than 1.12.5)
-   (info, emulated) new flow, 2 job(s): 3004 ms before + 626 ms after = 3630 ms  (2.0x faster than 1.12.5)
-   (info, emulated) new flow, 4 job(s): 1813 ms before + 409 ms after = 2222 ms  (3.3x faster than 1.12.5)
-   (info, emulated) new flow, 8 job(s): 1183 ms before + 353 ms after = 1536 ms  (4.8x faster than 1.12.5)
+   (info, emulated) 1.12.5 flow: 6254 ms before the command + 950 ms after = 7204 ms
+   (info, emulated) new flow, 1 job(s): 5364 ms before + 990 ms after = 6354 ms  (1.1x faster than 1.12.5)
+   (info, emulated) new flow, 2 job(s): 2948 ms before + 583 ms after = 3531 ms  (2.0x faster than 1.12.5)
+   (info, emulated) new flow, 4 job(s): 1765 ms before + 382 ms after = 2147 ms  (3.4x faster than 1.12.5)
+   (info, emulated) new flow, 8 job(s): 1132 ms before + 313 ms after = 1445 ms  (5.0x faster than 1.12.5)
 ok   one job is already faster than before (one walk instead of three; the copying itself is serial)
 ok   four jobs are at least 2.5 times faster than 1.12.5
 ok   eight jobs are at least 3 times faster than 1.12.5
 ok   more jobs never make it slower
 ALL PASSED
 ok   a full walk sees every file
-   (info) a full walk of 72000 files takes 173 ms here
+   (info) a full walk of 72000 files takes 142 ms here
 ok   an interrupted walk stops with InterruptedException
 ok   and quickly, well before a full walk would end
 ok   cancelling a read tool returns at once
-   (info) old form: Stop returned after 53 ms (the walk ran on regardless)
+   (info) old form: Stop returned after 52 ms (the walk ran on regardless)
 ok   the old form really does run on after Stop (what this fix is for)
-   (info) old form: 2255 more files opened in the 600 ms after Stop
+   (info) old form: 2257 more files opened in the 600 ms after Stop
 ok   after Stop the search opens no more than a handful of files
 ok   the old form kept going far longer
 
@@ -567,7 +567,7 @@ ok   the symlink targets were not touched
 ok   every limit returns the same prefix as the full walk
 ok   size, date and a readable stream come with each file
 ok   20 overlapping parallel walks all agree
-   (info, emulated 0.3 ms per entry, 2400 files, 8 walk threads) serial 1018 ms, parallel 154 ms, 6.6x
+   (info, emulated 0.3 ms per entry, 2400 files, 8 walk threads) serial 997 ms, parallel 150 ms, 6.6x
 ok   the emulated-slow walk gives the same files
 ok   and finishes faster than the serial one
 ok   an interrupted parallel walk throws InterruptedException
@@ -655,10 +655,10 @@ ok   nothing missing: nothing installed
 ALL PASSED
 ok   LATEST equals the VERSION inside the shipped bridge
 ok   the previous bridge (v3) is serving
-     emulated slow profile (0.8 s of profile scripts): v3 took 3312 ms for 4 commands
+     emulated slow profile (0.8 s of profile scripts): v3 took 3257 ms for 4 commands
 ok   health() reports the old version once
 ok   the old bridge is replaced by the new one without anyone pasting a command
-     update took 2435 ms
+     update took 2287 ms
 ok   it is a different process
 ok   the new bridge file is in place
 ok   the previous bridge was kept as bridge.py.prev
@@ -669,7 +669,7 @@ ok   the token is untouched
 ok   a current bridge is left alone
 ok   a command sees what the login profile exports
 ok   the bridge reports that it caches the environment
-     emulated slow profile: v4 took 16 ms for the same 4 commands (v3: 3312 ms)
+     emulated slow profile: v4 took 11 ms for the same 4 commands (v3: 3257 ms)
 ok   with a slow profile the commands are several times faster than v3
 ok   a command is not a login shell any more
 ok   PATH from the profile reaches the command
@@ -745,7 +745,7 @@ ok   a zombie is told apart from a live process by the same script
 ok   parse running
 ok   parse nothing
 ok   parse unknown word
-total time 19237 ms
+total time 17812 ms
 ALL OK
 ok   screen on, cool, charged: balanced
 ok   balanced leaves one core to the UI (6 of 8 jobs, cap 6)
@@ -886,7 +886,7 @@ ok   an appended file is read to its current end
 ok   listing: 2440 entries, links left out
 ok   listing: parallel result identical to serial
 ok   listing: types and sizes right
-info listing 2441 entries at 190 µs per stat (emulated): serial 713 ms, parallel 92 ms
+info listing 2441 entries at 190 µs per stat (emulated): serial 703 ms, parallel 91 ms
 ok   listing: overlapping the per-entry cost is clearly faster (emulated storage)
 ok   a small folder isn't split across threads (no pool overhead)
 ok   interrupted listing stops
@@ -933,7 +933,7 @@ ok   markApplied on a missing record is an error, not silence
 ok   remove clears record, backup and marker
 ok   a record without backup can be applied
 ok   losing the marker leaves the record valid and not applied
-info markApplied with a 2 MB backup, median of 20 on this computer: now 0.022 ms, before 4.572 ms
+info markApplied with a 2 MB backup, median of 20 on this computer: now 0.024 ms, before 2.889 ms
 ok   markApplied no longer re-reads the backup (faster than the old record rewrite)
 ALL OK
 ok   the screen parses
@@ -1209,7 +1209,7 @@ ok   plain: text without marks is unchanged
 ok   plain: umlauts and emoji survive
 ok   plain: applying it twice changes nothing more
 ok   plain: 4,000 bullets come out right
-ok   plain: 4,000 bullets in under 2 s (57 ms)
+ok   plain: 4,000 bullets in under 2 s (55 ms)
 ok   whole: text pieces joined by a blank line, tools and thinking left out
 ok   whole: counts the pieces with text
 ok   whole: no text at all
@@ -1432,6 +1432,18 @@ ok   a ui page with .. is rejected
 ok   an unknown ui key is rejected
 ok   a quick action without a name is rejected
 ok   an unknown contributes key is rejected
+ok   an object schema with properties passes
+ok   an empty schema passes
+ok   a non-object schema type is rejected
+ok   a non-string schema type is rejected
+ok   non-object properties are rejected
+ok   a property that is not an object is rejected
+ok   a non-array required is rejected
+ok   a required entry that is not a name is rejected
+ok   additionalProperties must be a boolean
+ok   a run timeout hint points at timeout_sec
+ok   a tool parameters hint points at schema
+ok   a top-level tools hint points at contributes
 ok   a plain nested path is safe
 ok   a single name is safe
 ok   an empty path is not safe
@@ -1485,10 +1497,24 @@ ok   a traversal name is refused outright
 ok   a symlinked file is not listed
 ok   a symlinked file cannot be read
 ok   update leaves the outside file alone
+ok   a file edit saves
+ok   and reads back
+ok   a file edit takes no history slot
+ok   a traversal save is refused
+ok   a traversal save writes nothing
+ok   an absolute save is refused
+ok   a save over a symlink is refused
+ok   a save to an unknown plugin is refused
+ok   an oversized save is refused
+ok   the edit is audited
 ok   safe mode marks everything disabled
 ok   safe mode is visible as state
 ok   safe mode survives a new registry
 ok   safe mode off brings plugins back
+ok   a manual safe mode has no reason
+ok   a crash reason is stored
+ok   turning safe mode off clears the reason
+ok   a crash marker is consumed once
 ok   delete works
 ok   delete removes the folder
 ok   deleting twice fails clearly
@@ -1520,6 +1546,20 @@ ok   the preview names the plugin and tool
 ok   the preview shows the script head
 ok   the preview shows the arguments
 ok   plugin_test of a user plugin allows in Full auto
+ok   a create that cannot install is INVALID, not ASK
+ok   and the reason names the fix
+ok   a non-text file value is INVALID
+ok   valid content still asks
+ok   an update with nothing to change is INVALID
+ok   plugin_validate is offered and never asks
+ok   a valid manifest validates OK and installs nothing
+ok   a broken manifest lists its problems
+ok   a valid scaffold asks like a create
+ok   a bad scaffold kind is INVALID with the allowed list
+ok   the scaffold installs a real plugin
+ok   the scaffold marks the author as ai
+ok   the generated manifest carries the arg schema
+ok   the scaffold file landed
 ALL PASSED
 ok   python success: one JSON object in, one out
 ok   and no error is set
@@ -1542,5 +1582,28 @@ ok   import restores the files
 ok   importing garbage fails cleanly
 ok   a bad manifest is refused with its problems
 ok   the manifest of the created plugin round trips
+ALL PASSED
+ok   a registry without boot grace is active at once
+ok   and reports nothing enabled when nothing is installed
+ok   install for the grace tests
+ok   the grace starts counting at the given seconds
+ok   the plugin is listed but not active
+ok   the boot window keeps plugin specs out of the tool list
+ok   a plugin call during the window blocks with the countdown
+ok   ending the grace activates the plugin
+ok   the spec appears after the grace
+ok   the first run goes back to the normal floor
+ok   the ticking registry starts at 1
+ok   the countdown ends by itself
+ok   safe mode can be turned on during the window
+ok   plugins stay off after a safe-mode choice in the window
+ok   a crash marker turns safe mode on at the next launch
+ok   the reason says crash
+ok   the marker is consumed
+ok   the recovery is audited
+ok   no crash marker while the boot window runs
+ok   a crash while active leaves the marker
+ok   no crash marker in safe mode
+ok   a registry with no plugins skips the window
 ALL PASSED
 exit status: 0

@@ -26,6 +26,7 @@ class PluginStore(private val root: File) {
         const val SETTINGS_FILE = "settings.json"
         const val FILES_DIR = "files"
         const val HISTORY_DIR = "history"
+        const val CRASH_FILE = "crash.json"
     }
 
     data class PluginResult(val error: String? = null) {
@@ -162,6 +163,32 @@ class PluginStore(private val root: File) {
         return out
     }
 
+    /**
+     * Writes one file inside the plugin's `files/` folder: the phone-side editor's save. The
+     * manifest is not writable here (it goes through [install], which validates it); manual saves
+     * are audited but do not take a history slot, so history stays the install versions.
+     */
+    @Synchronized
+    fun writeFile(id: String, path: String, bytes: ByteArray): PluginResult {
+        if (!PluginValidation.isSafeRelPath(path)) return PluginResult.fail("not a safe plugin file path: $path")
+        if (bytes.size > PluginLimits.FILE_BYTES_MAX) return PluginResult.fail("file is larger than ${PluginLimits.FILE_BYTES_MAX} bytes")
+        val d = dir(id)
+        if (!File(d, MANIFEST_FILE).isFile) return PluginResult.fail("no such plugin: $id")
+        val rootPath = File(d, FILES_DIR).toPath().toAbsolutePath().normalize()
+        val target = File(File(d, FILES_DIR), path)
+        val targetPath = target.toPath().toAbsolutePath().normalize()
+        if (targetPath == rootPath || !targetPath.startsWith(rootPath)) return PluginResult.fail("not a safe plugin file path: $path")
+        if (Files.isSymbolicLink(targetPath)) return PluginResult.fail("cannot write over a link: $path")
+        if (Files.exists(targetPath) && !target.isFile) return PluginResult.fail("cannot write over a folder: $path")
+        val write = runCatching {
+            target.parentFile?.mkdirs()
+            atomicWrite(target, bytes)
+        }
+        if (write.isFailure) return PluginResult.fail("could not write $path: ${write.exceptionOrNull()?.message ?: "I/O error"}")
+        audit("file", id, "$path updated")
+        return PluginResult.OK
+    }
+
     /** Writes one per-plugin setting, checked against the manifest's schema. */
     @Synchronized
     fun writeSetting(id: String, key: String, value: Any?): PluginResult {
@@ -193,23 +220,44 @@ class PluginStore(private val root: File) {
 
     /** Safe mode is the emergency stop: it survives restarts, so a broken plugin cannot keep it off. */
     @Synchronized
-    fun safeMode(): Boolean {
-        val f = File(root, "state.json")
-        if (!f.isFile) return false
-        return runCatching { JSONObject(String(f.readBytes(), Charsets.UTF_8)).optBoolean("safeMode", false) }
-            .getOrDefault(false)
-    }
+    fun safeMode(): Boolean = readState().optBoolean("safeMode", false)
+
+    /** Why safe mode is on, when the app turned it on itself (the only reason today is "crash"). */
+    @Synchronized
+    fun safeModeReason(): String? = readState().optString("safeModeReason", "").ifBlank { null }
 
     @Synchronized
-    fun setSafeMode(on: Boolean): PluginResult {
+    fun setSafeMode(on: Boolean, reason: String? = null): PluginResult {
         val write = runCatching {
             val o = readState()
             o.put("safeMode", on)
+            if (on && reason != null) o.put("safeModeReason", reason) else o.remove("safeModeReason")
             atomicWrite(stateFile(), o.toString().toByteArray(Charsets.UTF_8))
         }
         if (write.isFailure) return PluginResult.fail("could not persist safe mode")
-        audit("safemode", "", on.toString())
+        audit("safemode", "", if (on) "on" + (reason?.let { " ($it)" } ?: "") else "off")
         return PluginResult.OK
+    }
+
+    /**
+     * A marker left behind when the app crashed while plugins were active. The next launch reads it
+     * (and deletes it) and turns safe mode on, so a plugin that takes the app down cannot keep it down.
+     */
+    @Synchronized
+    fun markCrashWhileActive() {
+        runCatching {
+            atomicWrite(File(root, CRASH_FILE), JSONObject().put("at", System.currentTimeMillis()).toString().toByteArray(Charsets.UTF_8))
+        }
+    }
+
+    /** When the last crash-while-active marker was written, consuming it; null when there is none. */
+    @Synchronized
+    fun takeCrashMarker(): Long? {
+        val f = File(root, CRASH_FILE)
+        if (!f.isFile) return null
+        val at = runCatching { JSONObject(String(f.readBytes(), Charsets.UTF_8)).optLong("at", 0L) }.getOrDefault(0L)
+        f.delete()
+        return at
     }
 
     /** Has the user let this plugin's code run at least once? The first run of an AI-authored plugin always asks. */

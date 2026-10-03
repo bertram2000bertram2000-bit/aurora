@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -42,6 +43,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.aurora.agent.data.AppGraph
@@ -52,6 +54,12 @@ import com.aurora.agent.ui.theme.Aurora
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+/** The largest file the on-phone editor takes; bigger files open read-only. */
+private const val EDIT_MAX_BYTES = 200_000
+
+/** How much of a read-only file is shown on the phone. */
+private const val VIEW_MAX_CHARS = 120_000
 
 /**
  * The Plugins screen: everything the user can see and change about their plugins. A plugin is
@@ -70,23 +78,46 @@ fun PluginsScreen(onBack: () -> Unit, onEditWithAI: (String) -> Unit) {
     var category by rememberSaveable { mutableStateOf("") }
     var selected by rememberSaveable { mutableStateOf("") }
     var confirmDelete by rememberSaveable { mutableStateOf("") }
+    // The file being read or edited (a path inside the plugin's files/), and whether the manifest is open.
+    var openFile by rememberSaveable { mutableStateOf("") }
+    var openManifest by rememberSaveable { mutableStateOf(false) }
+    val closeView: () -> Unit = { openFile = ""; openManifest = false }
 
-    BackHandler { if (selected.isNotEmpty()) selected = "" else onBack() }
+    BackHandler {
+        when {
+            openFile.isNotEmpty() || openManifest -> closeView()
+            selected.isNotEmpty() -> selected = ""
+            else -> onBack()
+        }
+    }
     Box(Modifier.fillMaxSize().background(Aurora.Bg).systemBarsPadding()) {
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
             Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = { if (selected.isNotEmpty()) selected = "" else onBack() }) {
+                IconButton(onClick = {
+                    when {
+                        openFile.isNotEmpty() || openManifest -> closeView()
+                        selected.isNotEmpty() -> selected = ""
+                        else -> onBack()
+                    }
+                }) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = Aurora.Ink)
                 }
                 Text(
-                    if (selected.isEmpty()) "Plugins" else plugins.find { it.manifest.id == selected }?.manifest?.name ?: "Plugin",
+                    when {
+                        openManifest -> "plugin.json"
+                        openFile.isNotEmpty() -> openFile
+                        selected.isEmpty() -> "Plugins"
+                        else -> plugins.find { it.manifest.id == selected }?.manifest?.name ?: "Plugin"
+                    },
                     style = MaterialTheme.typography.titleLarge,
                     color = Aurora.Ink,
                 )
             }
 
             if (selected.isEmpty()) {
-                SafeModeCard(safeMode) { on -> scope.launch { withContext(Dispatchers.IO) { registry.setSafeMode(on) } } }
+                SafeModeCard(safeMode, if (safeMode) registry.store.safeModeReason() else null) { on ->
+                    scope.launch { withContext(Dispatchers.IO) { registry.setSafeMode(on) } }
+                }
                 OutlinedTextField(
                     value = query,
                     onValueChange = { query = it },
@@ -123,15 +154,55 @@ fun PluginsScreen(onBack: () -> Unit, onEditWithAI: (String) -> Unit) {
                 }
             } else {
                 plugins.find { it.manifest.id == selected }?.let { p ->
-                    PluginDetail(
-                        plugin = p,
-                        registry = registry,
-                        onEditWithAI = onEditWithAI,
-                        onDelete = { confirmDelete = p.manifest.id },
-                        onToast = { text ->
-                            android.widget.Toast.makeText(context, text, android.widget.Toast.LENGTH_SHORT).show()
-                        },
-                    )
+                    when {
+                        openManifest -> FileScreen(
+                            plugin = p,
+                            path = "plugin.json",
+                            content = runCatching { p.manifest.toJson().toString(2) }.getOrDefault(p.manifest.toJson().toString()),
+                            editable = false,
+                            onSave = {},
+                            onClose = { closeView() },
+                            onToast = { text ->
+                                android.widget.Toast.makeText(context, text, android.widget.Toast.LENGTH_SHORT).show()
+                            },
+                        )
+                        openFile.isNotEmpty() -> FileScreen(
+                            plugin = p,
+                            path = openFile,
+                            content = String(
+                                runCatching { registry.store.readFile(p.manifest.id, openFile) }.getOrNull() ?: ByteArray(0),
+                                Charsets.UTF_8,
+                            ),
+                            editable = true,
+                            onSave = { text ->
+                                scope.launch {
+                                    val r = withContext(Dispatchers.IO) {
+                                        registry.store.writeFile(p.manifest.id, openFile, text.toByteArray(Charsets.UTF_8))
+                                    }
+                                    if (r.ok) {
+                                        android.widget.Toast.makeText(context, "Saved $openFile.", android.widget.Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        android.widget.Toast.makeText(context, r.error ?: "Could not save.", android.widget.Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            },
+                            onClose = { closeView() },
+                            onToast = { text ->
+                                android.widget.Toast.makeText(context, text, android.widget.Toast.LENGTH_SHORT).show()
+                            },
+                        )
+                        else -> PluginDetail(
+                            plugin = p,
+                            registry = registry,
+                            onEditWithAI = onEditWithAI,
+                            onOpenFile = { openFile = it },
+                            onOpenManifest = { openManifest = true },
+                            onDelete = { confirmDelete = p.manifest.id },
+                            onToast = { text ->
+                                android.widget.Toast.makeText(context, text, android.widget.Toast.LENGTH_SHORT).show()
+                            },
+                        )
+                    }
                 }
             }
             Spacer(Modifier.height(40.dp))
@@ -157,7 +228,7 @@ fun PluginsScreen(onBack: () -> Unit, onEditWithAI: (String) -> Unit) {
 }
 
 @Composable
-private fun SafeModeCard(on: Boolean, onChange: (Boolean) -> Unit) {
+private fun SafeModeCard(on: Boolean, reason: String?, onChange: (Boolean) -> Unit) {
     Row(
         Modifier.fillMaxWidth().padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -165,7 +236,10 @@ private fun SafeModeCard(on: Boolean, onChange: (Boolean) -> Unit) {
         Column(Modifier.weight(1f)) {
             Text("Safe mode", style = MaterialTheme.typography.titleMedium, color = Aurora.Ink)
             Text(
-                "Disables every plugin at once. Reachable even when a plugin misbehaves.",
+                when (reason) {
+                    "crash" -> "Turned on automatically: the app crashed while plugins were active. Turn it off when you trust them again."
+                    else -> "Disables every plugin at once. Reachable even when a plugin misbehaves."
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = Aurora.InkDim,
             )
@@ -234,6 +308,8 @@ private fun PluginDetail(
     plugin: PluginRegistry.PluginInfo,
     registry: PluginRegistry,
     onEditWithAI: (String) -> Unit,
+    onOpenFile: (String) -> Unit,
+    onOpenManifest: () -> Unit,
     onDelete: () -> Unit,
     onToast: (String) -> Unit,
 ) {
@@ -287,9 +363,27 @@ private fun PluginDetail(
             }
         }
 
-        if (files.isNotEmpty()) {
-            DetailLabel("Files")
-            for (path in files) Text(path, style = MaterialTheme.typography.bodySmall, color = Aurora.InkDim)
+        DetailLabel("Files")
+        Text(
+            "Tap to read; a script can be edited here and saved into the plugin's own folder. The manifest stays AI-only (plugin_update validates and keeps history).",
+            style = MaterialTheme.typography.labelSmall,
+            color = Aurora.InkFaint,
+        )
+        Row(
+            Modifier.fillMaxWidth().clickable(onClick = onOpenManifest).padding(vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("plugin.json", style = MaterialTheme.typography.bodySmall, color = Aurora.Ink, modifier = Modifier.weight(1f))
+            Text("manifest · read-only", style = MaterialTheme.typography.labelSmall, color = Aurora.InkFaint)
+        }
+        for (path in files) {
+            Row(
+                Modifier.fillMaxWidth().clickable { onOpenFile(path) }.padding(vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(path, style = MaterialTheme.typography.bodySmall, color = Aurora.Ink, modifier = Modifier.weight(1f))
+                Text("open", style = MaterialTheme.typography.labelSmall, color = Aurora.InkFaint)
+            }
         }
 
         if (history.isNotEmpty()) {
@@ -325,6 +419,79 @@ private fun PluginDetail(
             }) { Text("Export", color = Aurora.Cyan) }
             TextButton(onClick = onDelete) { Text("Delete", color = Aurora.Amber) }
         }
+    }
+}
+
+/** One plugin file: scripts are edited and saved in place; the manifest opens read-only. */
+@Composable
+private fun FileScreen(
+    plugin: PluginRegistry.PluginInfo,
+    path: String,
+    content: String,
+    editable: Boolean,
+    onSave: (String) -> Unit,
+    onClose: () -> Unit,
+    onToast: (String) -> Unit,
+) {
+    val context = LocalContext.current
+    val canEdit = editable && content.toByteArray(Charsets.UTF_8).size <= EDIT_MAX_BYTES
+    var text by remember(plugin.manifest.id, path, plugin.revision) { mutableStateOf(content) }
+    var baseline by remember(plugin.manifest.id, path, plugin.revision) { mutableStateOf(content) }
+    var confirmDiscard by remember { mutableStateOf(false) }
+    val dirty = canEdit && text != baseline
+
+    BackHandler { if (dirty) confirmDiscard = true else onClose() }
+
+    Column(Modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                when {
+                    canEdit -> "Edits save into the plugin's own folder."
+                    editable -> "Over ${EDIT_MAX_BYTES / 1024} KB: read-only on the phone."
+                    else -> "Read-only."
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = Aurora.InkFaint,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(onClick = { copyToClipboard(context, text); onToast("Copied.") }) { Text("Copy", color = Aurora.Cyan) }
+            if (canEdit) {
+                TextButton(enabled = dirty, onClick = { onSave(text); baseline = text }) {
+                    Text("Save", color = if (dirty) Aurora.Cyan else Aurora.InkFaint)
+                }
+            }
+        }
+        if (canEdit) {
+            OutlinedTextField(
+                value = text,
+                onValueChange = { text = it },
+                modifier = Modifier.fillMaxWidth().height(460.dp),
+                textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+            )
+        } else {
+            val shown = if (text.length > VIEW_MAX_CHARS) text.take(VIEW_MAX_CHARS) else text
+            SelectionContainer {
+                Text(
+                    shown,
+                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                    color = Aurora.Ink,
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                )
+            }
+            if (text.length > VIEW_MAX_CHARS) {
+                Text("… (showing the first part)", style = MaterialTheme.typography.labelSmall, color = Aurora.InkFaint)
+            }
+        }
+    }
+
+    if (confirmDiscard) {
+        AlertDialog(
+            onDismissRequest = { confirmDiscard = false },
+            title = { Text("Discard changes?") },
+            text = { Text("$path has unsaved changes.") },
+            confirmButton = { TextButton(onClick = { confirmDiscard = false; onClose() }) { Text("Discard", color = Aurora.Amber) } },
+            dismissButton = { TextButton(onClick = { confirmDiscard = false }) { Text("Keep editing") } },
+        )
     }
 }
 

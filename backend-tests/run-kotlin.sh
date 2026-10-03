@@ -57,4 +57,4 @@ compile "$src/plugins/PluginModel.kt" "$src/plugins/PluginValidation.kt" "$src/p
   "$src/service/PerformanceShell.kt" "$src/service/GovernorPolicy.kt" \
   "$src"/safety/*.kt backend-tests/common/*.kt backend-tests/stubs/Stubs.kt backend-tests/stubs/StubsService.kt \
   backend-tests/phone/StubJson.kt backend-tests/phone/StubSettings.kt backend-tests/plugins/*.kt -d "$test_dir/plugins.jar"
-for suite in PluginValidationTest PluginStoreTest PluginToolsTest PluginScriptTest; do java -cp "$test_dir/plugins.jar:$test_dir/*" "${suite}Kt"; done
+for suite in PluginValidationTest PluginStoreTest PluginToolsTest PluginScriptTest PluginBootTest; do java -cp "$test_dir/plugins.jar:$test_dir/*" "${suite}Kt"; done

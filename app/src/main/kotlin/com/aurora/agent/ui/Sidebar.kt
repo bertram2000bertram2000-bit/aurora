@@ -371,11 +371,16 @@ fun AuroraDrawer(
                 )
                 val pluginRegistry = remember { AppGraph.plugins(context) }
                 val pluginState by pluginRegistry.plugins.collectAsStateWithLifecycle()
+                val pluginGrace by pluginRegistry.bootGrace.collectAsStateWithLifecycle()
                 NavItem(
                     icon = { PluginsGlyph(Modifier.size(20.dp)) },
                     label = "Plugins",
-                    trailing = pluginState.count { it.enabled }.let { n ->
-                        if (n == 0) "None yet" else if (n == 1) "1 enabled" else "$n enabled"
+                    trailing = if (pluginGrace > 0) {
+                        "starting in ${pluginGrace}s"
+                    } else {
+                        pluginState.count { it.enabled }.let { n ->
+                            if (n == 0) "None yet" else if (n == 1) "1 enabled" else "$n enabled"
+                        }
                     },
                     onClick = { onNavigate("plugins") },
                 )

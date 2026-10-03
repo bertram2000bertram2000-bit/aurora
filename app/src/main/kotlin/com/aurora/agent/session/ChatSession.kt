@@ -631,11 +631,18 @@ class ChatSession internal constructor(
 
     /**
      * One line per enabled plugin for the system prompt. It only changes when plugins are added,
-     * removed, enabled or disabled (or safe mode flips), so the prompt stays cacheable between those.
+     * removed, enabled or disabled (or safe mode flips or the boot grace ends), so the prompt stays
+     * cacheable between those.
      */
     private fun pluginSummary(): String {
+        // While the boot grace runs, nothing plugin-related reaches a request: the user is being
+        // given the window to turn safe mode on before any plugin content is used.
+        val grace = mgr.plugins.bootGrace.value
+        if (grace > 0) {
+            return "Plugins are still starting ($grace s left); their tools and notes are not active yet."
+        }
         val all = mgr.plugins.plugins.value
-        val lines = all.filter { it.enabled }.map { p ->
+        val lines = mgr.plugins.enabled().map { p ->
             val tools = p.manifest.contributes.tools.joinToString(", ") { it.name }.ifEmpty { "no tools" }
             "- ${p.manifest.id}: ${p.manifest.name} (v${p.manifest.version}, $tools)"
         }
@@ -646,7 +653,7 @@ class ChatSession internal constructor(
             else -> ""
         }
         // Plugin prompt text is data the plugin ships, clearly labelled so it never reads as the user's word.
-        val snippets = all.filter { it.enabled }.mapNotNull { p ->
+        val snippets = mgr.plugins.enabled().mapNotNull { p ->
             p.manifest.contributes.prompt?.let { "- [${p.manifest.id}] ${it.text.trim()}" }
         }
         val notes = if (snippets.isEmpty()) "" else
@@ -902,6 +909,19 @@ class ChatSession internal constructor(
         val mode = currentMode()
         val own = tools.gate(call, mode)
         when (own?.gate ?: gateFor(ToolCatalog.kind(call.name), mode)) {
+            Gate.INVALID -> {
+                // The call is malformed (a manifest that fails its own validation, unparsable
+                // arguments): it was never run and no approval card is shown. The reason is the fix
+                // list, so the model can correct the call and try again.
+                val why = own?.reason ?: "the arguments are not valid"
+                finishTool(
+                    call.id, ToolStatus.ERROR,
+                    summary = "Call not run",
+                    output = "Error: this call was not run. $why",
+                    diff = emptyList(), startedAt = started, undoId = null,
+                )
+                return
+            }
             Gate.BLOCK -> {
                 val ownReason = own?.reason
                 val why = ownReason ?: "Blocked by ${mode.label} mode"

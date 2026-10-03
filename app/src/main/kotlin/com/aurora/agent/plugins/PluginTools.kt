@@ -81,7 +81,7 @@ class PluginTools(
                 ),
             )
         )
-        for (p in registry.plugins.value.filter { it.enabled }) {
+        for (p in registry.enabled()) {
             for (t in p.manifest.contributes.tools) {
                 add(ToolSpec(wireName(p.manifest.id, t.name), "${p.manifest.name}: ${t.description}", t.schema))
             }
@@ -109,6 +109,7 @@ class PluginTools(
 
     private fun blockedReason(t: Target?): String? = when {
         t == null -> "no such plugin tool"
+        registry.bootGrace.value > 0 -> "Plugins are still starting (${registry.bootGrace.value} s left); nothing plugin-related runs yet."
         registry.safeMode.value -> "Safe mode is on: every plugin is disabled until it is turned off."
         !t.plugin.enabled -> "The plugin \"${t.plugin.manifest.name}\" is disabled."
         else -> null

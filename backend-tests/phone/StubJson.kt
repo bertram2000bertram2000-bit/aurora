@@ -24,6 +24,7 @@ class JSONObject() {
         m.putAll(v.m)
     }
     fun put(k: String, v: Any?): JSONObject { m[k] = v; return this }
+    fun remove(k: String) { m.remove(k) }
     fun has(k: String) = m.containsKey(k)
     fun isNull(k: String) = !m.containsKey(k) || m[k] == null || m[k] === NULL
     fun opt(k: String): Any? = m[k]
@@ -31,6 +32,7 @@ class JSONObject() {
     fun optString(k: String, d: String): String = if (isNull(k)) d else m[k].toString()
     fun optInt(k: String, d: Int): Int = (m[k] as? Number)?.toInt() ?: (m[k] as? String)?.toIntOrNull() ?: d
     fun optInt(k: String): Int = optInt(k, 0)
+    fun optLong(k: String, d: Long): Long = (m[k] as? Number)?.toLong() ?: (m[k] as? String)?.toLongOrNull() ?: d
     fun optBoolean(k: String, d: Boolean): Boolean = m[k] as? Boolean ?: d
     fun optBoolean(k: String): Boolean = optBoolean(k, false)
     fun optJSONArray(k: String): JSONArray? = m[k] as? JSONArray

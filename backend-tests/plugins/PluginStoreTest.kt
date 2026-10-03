@@ -1,3 +1,4 @@
+import com.aurora.agent.plugins.PluginLimits
 import com.aurora.agent.plugins.PluginManifest
 import com.aurora.agent.plugins.PluginRegistry
 import com.aurora.agent.plugins.PluginStore
@@ -108,6 +109,21 @@ fun main() {
             deleteTree(outside)
         }
 
+        // The phone-side editor's save: inside files/ only, audited, no history slot.
+        val slotsBeforeEdit = store.historySlots("demo").size
+        ok("a file edit saves", store.writeFile("demo", "hello.py", "print(99)".toByteArray()).ok)
+        ok("and reads back", store.readFile("demo", "hello.py")?.decodeToString() == "print(99)")
+        ok("a file edit takes no history slot", store.historySlots("demo").size == slotsBeforeEdit)
+        ok("a traversal save is refused", !store.writeFile("demo", "../escape.py", "x".toByteArray()).ok)
+        ok("a traversal save writes nothing", !File(base, "plugins/demo/escape.py").exists() && !File(base, "plugins/escape.py").exists())
+        ok("an absolute save is refused", !store.writeFile("demo", "/tmp/escape.py", "x".toByteArray()).ok)
+        val linkTarget = File(base, "link-target.txt").apply { writeText("hit") }
+        Files.createSymbolicLink(File(base, "plugins/demo/files/alink.txt").toPath(), linkTarget.toPath())
+        ok("a save over a symlink is refused", !store.writeFile("demo", "alink.txt", "x".toByteArray()).ok)
+        ok("a save to an unknown plugin is refused", !store.writeFile("ghost", "a.py", "x".toByteArray()).ok)
+        ok("an oversized save is refused", !store.writeFile("demo", "big.py", ByteArray(PluginLimits.FILE_BYTES_MAX + 1)).ok)
+        ok("the edit is audited", store.audit().any { it.contains("\"action\":\"file\"") })
+
         // Safe mode: the emergency stop reads every plugin as disabled and persists.
         registry.setSafeMode(true)
         ok("safe mode marks everything disabled", registry.plugins.value.none { it.enabled })
@@ -115,6 +131,17 @@ fun main() {
         ok("safe mode survives a new registry", PluginRegistry(PluginStore(File(base, "plugins"))).safeMode.value)
         registry.setSafeMode(false)
         ok("safe mode off brings plugins back", registry.plugins.value.single().enabled)
+
+        // Safe mode can carry a reason, and the crash marker is consumed exactly once.
+        ok("a manual safe mode has no reason", store.safeModeReason() == null)
+        store.setSafeMode(true, "crash")
+        ok("a crash reason is stored", PluginStore(File(base, "plugins")).safeModeReason() == "crash")
+        store.setSafeMode(false)
+        ok("turning safe mode off clears the reason", PluginStore(File(base, "plugins")).safeModeReason() == null)
+        store.markCrashWhileActive()
+        val firstMarker = store.takeCrashMarker()
+        val secondMarker = store.takeCrashMarker()
+        ok("a crash marker is consumed once", firstMarker != null && secondMarker == null)
 
         // Delete and audit.
         ok("delete works", registry.delete("demo").ok)

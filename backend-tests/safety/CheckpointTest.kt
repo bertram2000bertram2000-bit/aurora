@@ -196,6 +196,7 @@ fun main() {
     val qs = CheckpointScripts.parse(sh(CheckpointScripts.seal(qid)))
     ok("caches, build folders and git's index refresh are not findings", qs.unchanged && qs.touched.isEmpty(), qs.lines.toString())
     val (gid, _) = watch(listOf(rw.path))
+    Thread.sleep(50) // distinguish marker and mutation even on coarse-clock host filesystems
     sh("cd '${rw.path}' && echo c > .git/refs/head1")
     val gs = CheckpointScripts.parse(sh(CheckpointScripts.seal(gid)))
     ok("a real change inside .git is a finding", gs.touched.any { it.endsWith(".git/refs/head1") }, gs.lines.toString())

@@ -43,7 +43,13 @@ object DebugLog {
 
     private val ids = AtomicLong(System.currentTimeMillis())
     private val io = Executors.newSingleThreadExecutor { r -> Thread(r, "aurora-debuglog").apply { isDaemon = true } }
+    private val crashListeners = java.util.concurrent.CopyOnWriteArrayList<() -> Unit>()
     @Volatile private var file: File? = null
+
+    /** Callbacks that run synchronously when the app crashes, before the process ends. */
+    fun onCrash(listener: () -> Unit) {
+        crashListeners.add(listener)
+    }
 
     private val _entries = MutableStateFlow<List<Entry>>(emptyList())
     val entries: StateFlow<List<Entry>> = _entries.asStateFlow()
@@ -68,6 +74,8 @@ object DebugLog {
     fun installCrashHandler() {
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, t ->
+            // Listener failures must never stop the crash entry or the previous handler.
+            crashListeners.forEach { listener -> runCatching { listener() } }
             runCatching {
                 val e = Entry(
                     id = ids.incrementAndGet(),

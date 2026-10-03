@@ -146,6 +146,41 @@ fun main() = kotlinx.coroutines.runBlocking {
         // plugin_test runs with the same floor semantics.
         val testGate = tools.gate(call("plugin_test", """{"plugin_id":"mine","tool":"hello"}"""), PermissionMode.FULL_AUTO)
         ok("plugin_test of a user plugin allows in Full auto", testGate?.gate == Gate.ALLOW, testGate?.gate.toString())
+
+        // Invalid content is refused before any approval card: the gate answers INVALID with the fix list.
+        val brokenManifest = """{"schema":1,"id":"broken","name":"Broken","version":1,"description":"","category":"Tools","author":"ai","enabled":true,"permissions":[],"contributes":{"tools":[{"name":"t","description":"x","schema":{},"kind":"READ","run":{"runtime":"python","entry":"a.py","timeout":5}}]}}"""
+        val brokenGate = admin.gate(call("plugin_create", """{"manifest":${jsonOf(brokenManifest)},"files":{"a.py":"print(1)"}}"""), PermissionMode.FULL_AUTO)
+        ok("a create that cannot install is INVALID, not ASK", brokenGate?.gate == Gate.INVALID, brokenGate?.gate.toString())
+        ok("and the reason names the fix", brokenGate?.reason?.contains("timeout_sec") == true, brokenGate?.reason ?: "null")
+        val nonTextGate = admin.gate(call("plugin_create", """{"manifest":${jsonOf(manifest(id = "nf"))},"files":{"hello.sh":123}}"""), PermissionMode.FULL_AUTO)
+        ok("a non-text file value is INVALID", nonTextGate?.gate == Gate.INVALID, nonTextGate?.reason ?: "null")
+        val goodGate = admin.gate(call("plugin_create", """{"manifest":${jsonOf(manifest(id = "okp"))},"files":{"hello.sh":${jsonOf(HELLO_SH)}}}"""), PermissionMode.FULL_AUTO)
+        ok("valid content still asks", goodGate?.gate == Gate.ASK, goodGate?.gate.toString())
+        val emptyUpdate = admin.gate(call("plugin_update", """{"id":"demo"}"""), PermissionMode.FULL_AUTO)
+        ok("an update with nothing to change is INVALID", emptyUpdate?.gate == Gate.INVALID, emptyUpdate?.reason ?: "null")
+
+        // plugin_validate is a free dry run: no card, no install.
+        val validateSpec = admin.specs.find { it.name == "plugin_validate" }
+        ok("plugin_validate is offered and never asks", validateSpec != null && admin.gate(call("plugin_validate", """{"id":"demo"}"""), PermissionMode.READ_ONLY)?.gate == Gate.ALLOW)
+        val good = admin.execute(call("plugin_validate", """{"manifest":${jsonOf(manifest(id = "checked"))},"files":{"hello.sh":${jsonOf(HELLO_SH)}}}"""))
+        ok("a valid manifest validates OK and installs nothing", !good.isError && store.manifestOf("checked") == null, good.output)
+        val bad = admin.execute(call("plugin_validate", """{"manifest":${jsonOf(brokenManifest)}}"""))
+        ok("a broken manifest lists its problems", bad.isError && bad.output.contains("timeout_sec"), bad.output)
+
+        // plugin_scaffold writes the manifest itself: still validated, still installed through the store.
+        val scaffoldGate = admin.gate(
+            call("plugin_scaffold", """{"name":"Battery watcher","code":"print(1)","kind":"READ","args":[{"name":"hours","type":"integer","required":true}]}"""),
+            PermissionMode.FULL_AUTO,
+        )
+        ok("a valid scaffold asks like a create", scaffoldGate?.gate == Gate.ASK, scaffoldGate?.gate.toString())
+        val badKind = admin.gate(call("plugin_scaffold", """{"name":"X","code":"print(1)","kind":"ROOT"}"""), PermissionMode.FULL_AUTO)
+        ok("a bad scaffold kind is INVALID with the allowed list", badKind?.gate == Gate.INVALID && badKind.reason?.contains("READ") == true, badKind?.reason ?: "null")
+        val scaffolded = admin.execute(call("plugin_scaffold", """{"name":"Battery watcher","code":"print('ok')","kind":"READ","args":[{"name":"hours","type":"integer","required":true}],"permissions":["read_workspace"]}"""))
+        ok("the scaffold installs a real plugin", !scaffolded.isError && store.manifestOf("battery-watcher") != null, scaffolded.output)
+        val scaffoldedManifest = store.manifestOf("battery-watcher")
+        ok("the scaffold marks the author as ai", scaffoldedManifest?.author == "ai")
+        ok("the generated manifest carries the arg schema", scaffoldedManifest?.contributes?.tools?.single()?.schema?.toString()?.contains("hours") == true, scaffoldedManifest?.contributes?.tools?.single()?.schema?.toString() ?: "null")
+        ok("the scaffold file landed", store.readFile("battery-watcher", "main.py") != null)
     } finally {
         deleteTree(base)
     }

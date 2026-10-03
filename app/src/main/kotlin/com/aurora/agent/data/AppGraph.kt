@@ -26,7 +26,12 @@ object AppGraph {
         pluginsRef ?: synchronized(this) {
             pluginsRef ?: com.aurora.agent.plugins.PluginRegistry(
                 com.aurora.agent.plugins.PluginStore(java.io.File(context.applicationContext.filesDir, "plugins")),
-            ).also { pluginsRef = it }
+                bootGraceSeconds = com.aurora.agent.plugins.PluginRegistry.BOOT_GRACE_SECONDS,
+            ).also { registry ->
+                // A crash while plugins are active leaves the marker the next launch recovers from.
+                com.aurora.agent.provider.DebugLog.onCrash { registry.noteCrashIfActive() }
+                pluginsRef = registry
+            }
         }
 
     /** Installed connectors and the code that runs them. */

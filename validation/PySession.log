@@ -36,7 +36,7 @@ test_time_limit_stops_a_busy_loop_and_keeps_the_session (__main__.SessionTest.te
 test_unicode_both_ways (__main__.SessionTest.test_unicode_both_ways) ... ok
 
 ----------------------------------------------------------------------
-Ran 36 tests in 19.334s
+Ran 36 tests in 16.673s
 
 OK
 exit status: 0

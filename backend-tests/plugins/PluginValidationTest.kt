@@ -121,6 +121,23 @@ fun main() {
     ok("a quick action without a name is rejected", problems(rewrite(base, "\"contributes\": {", "\"contributes\": { \"ui\": { \"quick_actions\": [{ \"tool\": \"x\" }] }, ")).isNotEmpty())
     ok("an unknown contributes key is rejected", problems(rewrite(base, "\"contributes\": {", "\"contributes\": { \"hooks\": [], ")).isNotEmpty())
 
+    // The argument schema's shape: only what a tool call can actually use.
+    fun schemaProblems(inner: String) = problems(manifest(toolsJson = """[{"name":"t","description":"x","schema":$inner,"kind":"READ","run":{"runtime":"python","entry":"a.py","timeout_sec":5}}]"""))
+    ok("an object schema with properties passes", schemaProblems("""{"type":"object","properties":{"pages":{"type":"integer"}},"required":["pages"]}""").isEmpty())
+    ok("an empty schema passes", schemaProblems("{}").isEmpty())
+    ok("a non-object schema type is rejected", schemaProblems("""{"type":"array"}""").isNotEmpty())
+    ok("a non-string schema type is rejected", schemaProblems("""{"type":1}""").isNotEmpty())
+    ok("non-object properties are rejected", schemaProblems("""{"type":"object","properties":"pages"}""").isNotEmpty())
+    ok("a property that is not an object is rejected", schemaProblems("""{"type":"object","properties":{"pages":"int"}}""").isNotEmpty())
+    ok("a non-array required is rejected", schemaProblems("""{"type":"object","required":"pages"}""").isNotEmpty())
+    ok("a required entry that is not a name is rejected", schemaProblems("""{"type":"object","required":[1]}""").isNotEmpty())
+    ok("additionalProperties must be a boolean", schemaProblems("""{"type":"object","additionalProperties":"yes"}""").isNotEmpty())
+
+    // Unknown-key hints name the key that was probably meant.
+    ok("a run timeout hint points at timeout_sec", problems(manifest(toolsJson = """[{"name":"t","description":"x","schema":{},"kind":"READ","run":{"runtime":"python","entry":"a.py","timeout":5}}]""")).any { it.contains("timeout_sec") })
+    ok("a tool parameters hint points at schema", problems(manifest(toolsJson = """[{"name":"t","description":"x","parameters":{},"kind":"READ","run":{"runtime":"python","entry":"a.py","timeout_sec":5}}]""")).any { it.contains("\"schema\"") })
+    ok("a top-level tools hint points at contributes", problems(rewrite(base, "\"schema\": 1", "\"schema\": 1, \"tools\": []")).any { it.contains("contributes") })
+
     // Path safety, the rule every file name goes through.
     ok("a plain nested path is safe", PluginValidation.isSafeRelPath("ui/main.json"))
     ok("a single name is safe", PluginValidation.isSafeRelPath("pdf_text.py"))

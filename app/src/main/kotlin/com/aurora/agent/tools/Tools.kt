@@ -16,7 +16,12 @@ import org.json.JSONObject
  */
 enum class ToolKind { READ, WRITE, DESTRUCTIVE, NETWORK, EXEC, STRICT, LOCATION }
 
-enum class Gate { ALLOW, ASK, BLOCK }
+/**
+ * ALLOW: run it. ASK: show the approval card. BLOCK: refuse it (a permission decision).
+ * INVALID: the call itself is malformed or fails its own validation; it is never run and the
+ * model is told exactly why so it can fix the call instead of retrying it as it stands.
+ */
+enum class Gate { ALLOW, ASK, BLOCK, INVALID }
 
 /** A tool's own permission decision; [reason] is shown when it blocks. */
 class GateDecision(val gate: Gate, val reason: String? = null)

@@ -26,6 +26,35 @@ object PluginValidation {
     private val TOOL_NAME = Regex("[A-Za-z0-9_-]{1,24}")
     private val SETTING_KEY = Regex("[a-z0-9_]{1,32}")
 
+    /**
+     * Names authors and models reach for when they mean one of the real keys. The hint is only ever
+     * appended to the problem, never accepted instead: the manifest still has exactly one spelling.
+     */
+    private val TOP_LEVEL_HINTS = mapOf(
+        "tools" to "contributes", "contributions" to "contributes", "permission" to "permissions",
+        "title" to "name", "desc" to "description", "plugin_id" to "id", "author_name" to "author",
+    )
+    private val CONTRIBUTES_HINTS = mapOf("tool" to "tools", "prompts" to "prompt", "setting" to "settings")
+    private val TOOL_HINTS = mapOf(
+        "parameters" to "schema", "args" to "schema", "input_schema" to "schema",
+        "type" to "kind", "script" to "run", "runtime" to "run", "entry" to "run",
+        "timeout" to "run", "timeout_sec" to "run",
+    )
+    private val RUN_HINTS = mapOf(
+        "timeout" to "timeout_sec", "timeout_seconds" to "timeout_sec", "limit" to "timeout_sec",
+        "script" to "entry", "file" to "entry", "main" to "entry", "path" to "entry",
+        "language" to "runtime", "lang" to "runtime", "interpreter" to "runtime",
+    )
+    private val PROMPT_HINTS = mapOf("trigger" to "when", "content" to "text", "message" to "text", "prompt" to "text")
+    private val SETTINGS_HINTS = mapOf(
+        "default_value" to "default", "value" to "default", "name" to "key",
+        "title" to "label", "description" to "label",
+    )
+
+    private fun hint(key: String, aliases: Map<String, String>): String =
+        aliases[key]?.let { " (did you mean \"$it\"?)" } ?: ""
+
+
     /** A relative path inside a plugin folder: no absolutes, no `..`, no backslashes, no NUL. */
     fun isSafeRelPath(path: String): Boolean {
         if (path.isEmpty() || path.length > PluginLimits.PATH_MAX) return false
@@ -60,7 +89,7 @@ object PluginValidation {
             return listOf("manifest is not a JSON object")
         }
         for (key in o.keys()) {
-            if (key !in PluginManifest.KNOWN_KEYS) problems.add("unknown key: $key")
+            if (key !in PluginManifest.KNOWN_KEYS) problems.add("unknown key: $key${hint(key, TOP_LEVEL_HINTS)}")
         }
 
         val schema = o.optInt("schema", -1)
@@ -105,7 +134,7 @@ object PluginValidation {
 
     private fun validateContributions(c: JSONObject, builtInToolNames: Set<String>, problems: MutableList<String>) {
         for (key in c.keys()) {
-            if (key !in setOf("tools", "prompt", "settings", "ui")) problems.add("unknown contributes key: $key")
+            if (key !in setOf("tools", "prompt", "settings", "ui")) problems.add("unknown contributes key: $key${hint(key, CONTRIBUTES_HINTS)}")
         }
 
         val toolNames = HashSet<String>()
@@ -116,7 +145,7 @@ object PluginValidation {
                 val t = tools.optJSONObject(i)
                 if (t == null) { problems.add("tools[$i] must be an object"); continue }
                 for (key in t.keys()) {
-                    if (key !in setOf("name", "description", "schema", "kind", "run")) problems.add("tools[$i]: unknown key: $key")
+                    if (key !in setOf("name", "description", "schema", "kind", "run")) problems.add("tools[$i]: unknown key: $key${hint(key, TOOL_HINTS)}")
                 }
                 val tn = t.optString("name", "")
                 when {
@@ -132,7 +161,7 @@ object PluginValidation {
                 if (schema == null) problems.add("tools[$i]: schema must be an object")
                 else if (schema.toString().toByteArray(Charsets.UTF_8).size > PluginLimits.TOOL_SCHEMA_MAX_BYTES) {
                     problems.add("tools[$i]: schema is larger than ${PluginLimits.TOOL_SCHEMA_MAX_BYTES} bytes")
-                }
+                } else validateSchema(schema, i, problems)
                 val kind = t.optString("kind", "")
                 if (kind !in TOOL_KINDS) problems.add("tools[$i]: kind must be one of ${TOOL_KINDS.sorted()}")
                 validateRun(t.optJSONObject("run"), i, problems)
@@ -143,7 +172,7 @@ object PluginValidation {
         if (c.has("prompt") && prompt == null) problems.add("contributes.prompt must be an object")
         if (prompt != null) {
             for (key in prompt.keys()) {
-                if (key !in setOf("when", "text")) problems.add("prompt: unknown key: $key")
+                if (key !in setOf("when", "text")) problems.add("prompt: unknown key: $key${hint(key, PROMPT_HINTS)}")
             }
             if (prompt.optString("when", "") !in PluginPrompt.WHEN_IDS) {
                 problems.add("prompt: when must be one of ${PluginPrompt.WHEN_IDS.sorted()}")
@@ -162,7 +191,7 @@ object PluginValidation {
                 val s = settings.optJSONObject(i)
                 if (s == null) { problems.add("settings[$i] must be an object"); continue }
                 for (key in s.keys()) {
-                    if (key !in setOf("key", "type", "label", "default")) problems.add("settings[$i]: unknown key: $key")
+                    if (key !in setOf("key", "type", "label", "default")) problems.add("settings[$i]: unknown key: $key${hint(key, SETTINGS_HINTS)}")
                 }
                 val key = s.optString("key", "")
                 when {
@@ -208,10 +237,52 @@ object PluginValidation {
         }
     }
 
+    /**
+     * The shape a tool's argument schema must have. Providers accept far more JSON Schema than a
+     * tool call needs, but a malformed schema can make every request that carries it fail, so the
+     * rules stay to what a tool call actually uses: an object with named properties and a `required`
+     * list of their names.
+     */
+    private fun validateSchema(schema: JSONObject, toolIndex: Int, problems: MutableList<String>) {
+        if (schema.has("type")) {
+            val type = schema.opt("type")
+            when {
+                type !is String -> problems.add("tools[$toolIndex]: schema.type must be the string \"object\"")
+                type != "object" -> problems.add("tools[$toolIndex]: schema.type must be \"object\" (a tool's arguments are one object)")
+            }
+        }
+        if (schema.has("properties")) {
+            val props = schema.opt("properties")
+            if (props !is JSONObject) {
+                problems.add("tools[$toolIndex]: schema.properties must be an object of property definitions")
+            } else {
+                for (key in props.keys()) {
+                    if (props.opt(key) !is JSONObject) problems.add("tools[$toolIndex]: schema.properties.$key must be an object")
+                }
+            }
+        }
+        if (schema.has("required")) {
+            val required = schema.opt("required")
+            if (required !is JSONArray) {
+                problems.add("tools[$toolIndex]: schema.required must be an array of property names")
+            } else {
+                for (i in 0 until required.length()) {
+                    if (required.opt(i) !is String) {
+                        problems.add("tools[$toolIndex]: schema.required must contain only property names")
+                        break
+                    }
+                }
+            }
+        }
+        if (schema.has("additionalProperties") && schema.opt("additionalProperties") !is Boolean) {
+            problems.add("tools[$toolIndex]: schema.additionalProperties must be true or false")
+        }
+    }
+
     private fun validateRun(run: JSONObject?, toolIndex: Int, problems: MutableList<String>) {
         if (run == null) { problems.add("tools[$toolIndex]: run must be an object"); return }
         for (key in run.keys()) {
-            if (key !in setOf("runtime", "entry", "timeout_sec")) problems.add("tools[$toolIndex]: run: unknown key: $key")
+            if (key !in setOf("runtime", "entry", "timeout_sec")) problems.add("tools[$toolIndex]: run: unknown key: $key${hint(key, RUN_HINTS)}")
         }
         if (run.optString("runtime", "") !in PluginRun.RUNTIME_IDS) {
             problems.add("tools[$toolIndex]: run.runtime must be one of ${PluginRun.RUNTIME_IDS.sorted()}")
