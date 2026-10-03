@@ -40,13 +40,18 @@ object ToolCatalog {
         "run_command", "run_system_command", "system_setting", "system_recovery", "system_screenshot", "screen_ui", "ensure_tools" -> ToolKind.EXEC
         "device_write", "device_edit", "device_delete" -> ToolKind.STRICT
         "get_location", "find_places", "show_route" -> ToolKind.LOCATION
+        "source_status", "source_read", "source_search", "source_diff" -> ToolKind.READ
+        "source_write", "source_edit" -> ToolKind.WRITE
+        "source_revert" -> ToolKind.DESTRUCTIVE
+        "source_test" -> ToolKind.EXEC
+        "source_build" -> ToolKind.STRICT
         else -> ToolKind.READ
     }
 
     /** Tools whose calls may run as background jobs. */
     val BACKGROUNDABLE = setOf(
         "run_command", "run_system_command", "search_files", "device_search", "web_fetch", "web_search", "spawn_agent", "ask_user",
-        "connector_call", "connector_request",
+        "connector_call", "connector_request", "source_test", "source_build",
     )
 
     /** How long the user gets to answer ask_user unless the agent sets timeout_seconds. */
@@ -163,6 +168,8 @@ fun timeoutFor(name: String, args: String, s: Settings, background: Boolean): In
         "screen_ui" -> maxOf(s.toolTimeoutSec, 60)
         "ensure_tools" -> maxOf(s.commandTimeoutSec, 600)
         "job_output" -> maxOf(s.toolTimeoutSec, 75)
+        "source_test" -> maxOf(s.toolTimeoutSec, 900)
+        "source_build" -> max
         else -> s.toolTimeoutSec
     }
     val requested = argsJson(args)?.let { o -> if (o.has("timeout_seconds")) o.optInt("timeout_seconds", 0) else 0 } ?: 0

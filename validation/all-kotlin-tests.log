@@ -535,24 +535,24 @@ ok   and leaves nothing behind
 ok   the size limit still refuses a big folder
 ALL PASSED
    (info) 2400 files; emulated storage: 0.19 ms per directory entry, 1.26 ms per open
-   (info, emulated) 1.12.5 flow: 6254 ms before the command + 950 ms after = 7204 ms
-   (info, emulated) new flow, 1 job(s): 5364 ms before + 990 ms after = 6354 ms  (1.1x faster than 1.12.5)
-   (info, emulated) new flow, 2 job(s): 2948 ms before + 583 ms after = 3531 ms  (2.0x faster than 1.12.5)
-   (info, emulated) new flow, 4 job(s): 1765 ms before + 382 ms after = 2147 ms  (3.4x faster than 1.12.5)
-   (info, emulated) new flow, 8 job(s): 1132 ms before + 313 ms after = 1445 ms  (5.0x faster than 1.12.5)
+   (info, emulated) 1.12.5 flow: 6237 ms before the command + 958 ms after = 7195 ms
+   (info, emulated) new flow, 1 job(s): 5359 ms before + 1001 ms after = 6360 ms  (1.1x faster than 1.12.5)
+   (info, emulated) new flow, 2 job(s): 2960 ms before + 596 ms after = 3556 ms  (2.0x faster than 1.12.5)
+   (info, emulated) new flow, 4 job(s): 1784 ms before + 396 ms after = 2180 ms  (3.3x faster than 1.12.5)
+   (info, emulated) new flow, 8 job(s): 1152 ms before + 335 ms after = 1487 ms  (4.8x faster than 1.12.5)
 ok   one job is already faster than before (one walk instead of three; the copying itself is serial)
 ok   four jobs are at least 2.5 times faster than 1.12.5
 ok   eight jobs are at least 3 times faster than 1.12.5
 ok   more jobs never make it slower
 ALL PASSED
 ok   a full walk sees every file
-   (info) a full walk of 72000 files takes 142 ms here
+   (info) a full walk of 72000 files takes 138 ms here
 ok   an interrupted walk stops with InterruptedException
 ok   and quickly, well before a full walk would end
 ok   cancelling a read tool returns at once
-   (info) old form: Stop returned after 52 ms (the walk ran on regardless)
+   (info) old form: Stop returned after 62 ms (the walk ran on regardless)
 ok   the old form really does run on after Stop (what this fix is for)
-   (info) old form: 2257 more files opened in the 600 ms after Stop
+   (info) old form: 2261 more files opened in the 600 ms after Stop
 ok   after Stop the search opens no more than a handful of files
 ok   the old form kept going far longer
 
@@ -567,7 +567,7 @@ ok   the symlink targets were not touched
 ok   every limit returns the same prefix as the full walk
 ok   size, date and a readable stream come with each file
 ok   20 overlapping parallel walks all agree
-   (info, emulated 0.3 ms per entry, 2400 files, 8 walk threads) serial 997 ms, parallel 150 ms, 6.6x
+   (info, emulated 0.3 ms per entry, 2400 files, 8 walk threads) serial 985 ms, parallel 151 ms, 6.5x
 ok   the emulated-slow walk gives the same files
 ok   and finishes faster than the serial one
 ok   an interrupted parallel walk throws InterruptedException
@@ -655,10 +655,10 @@ ok   nothing missing: nothing installed
 ALL PASSED
 ok   LATEST equals the VERSION inside the shipped bridge
 ok   the previous bridge (v3) is serving
-     emulated slow profile (0.8 s of profile scripts): v3 took 3257 ms for 4 commands
+     emulated slow profile (0.8 s of profile scripts): v3 took 3279 ms for 4 commands
 ok   health() reports the old version once
 ok   the old bridge is replaced by the new one without anyone pasting a command
-     update took 2287 ms
+     update took 2434 ms
 ok   it is a different process
 ok   the new bridge file is in place
 ok   the previous bridge was kept as bridge.py.prev
@@ -669,7 +669,7 @@ ok   the token is untouched
 ok   a current bridge is left alone
 ok   a command sees what the login profile exports
 ok   the bridge reports that it caches the environment
-     emulated slow profile: v4 took 11 ms for the same 4 commands (v3: 3257 ms)
+     emulated slow profile: v4 took 13 ms for the same 4 commands (v3: 3279 ms)
 ok   with a slow profile the commands are several times faster than v3
 ok   a command is not a login shell any more
 ok   PATH from the profile reaches the command
@@ -745,7 +745,7 @@ ok   a zombie is told apart from a live process by the same script
 ok   parse running
 ok   parse nothing
 ok   parse unknown word
-total time 17812 ms
+total time 17868 ms
 ALL OK
 ok   screen on, cool, charged: balanced
 ok   balanced leaves one core to the UI (6 of 8 jobs, cap 6)
@@ -886,7 +886,7 @@ ok   an appended file is read to its current end
 ok   listing: 2440 entries, links left out
 ok   listing: parallel result identical to serial
 ok   listing: types and sizes right
-info listing 2441 entries at 190 µs per stat (emulated): serial 703 ms, parallel 91 ms
+info listing 2441 entries at 190 µs per stat (emulated): serial 709 ms, parallel 91 ms
 ok   listing: overlapping the per-entry cost is clearly faster (emulated storage)
 ok   a small folder isn't split across threads (no pool overhead)
 ok   interrupted listing stops
@@ -933,7 +933,7 @@ ok   markApplied on a missing record is an error, not silence
 ok   remove clears record, backup and marker
 ok   a record without backup can be applied
 ok   losing the marker leaves the record valid and not applied
-info markApplied with a 2 MB backup, median of 20 on this computer: now 0.024 ms, before 2.889 ms
+info markApplied with a 2 MB backup, median of 20 on this computer: now 0.017 ms, before 3.808 ms
 ok   markApplied no longer re-reads the backup (faster than the old record rewrite)
 ALL OK
 ok   the screen parses
@@ -1209,7 +1209,7 @@ ok   plain: text without marks is unchanged
 ok   plain: umlauts and emoji survive
 ok   plain: applying it twice changes nothing more
 ok   plain: 4,000 bullets come out right
-ok   plain: 4,000 bullets in under 2 s (55 ms)
+ok   plain: 4,000 bullets in under 2 s (61 ms)
 ok   whole: text pieces joined by a blank line, tools and thinking left out
 ok   whole: counts the pieces with text
 ok   whole: no text at all
@@ -1431,6 +1431,9 @@ ok   a settings field with an unknown key is rejected
 ok   a ui page with .. is rejected
 ok   an unknown ui key is rejected
 ok   a quick action without a name is rejected
+ok   a quick action whose tool is not the plugin's is rejected
+ok   a quick action naming the plugin's own tool passes
+ok   a quick action with non-object args is rejected
 ok   an unknown contributes key is rejected
 ok   an object schema with properties passes
 ok   an empty schema passes
@@ -1605,5 +1608,190 @@ ok   no crash marker while the boot window runs
 ok   a crash while active leaves the marker
 ok   no crash marker in safe mode
 ok   a registry with no plugins skips the window
+ALL PASSED
+ok   a page with every node type validates
+ok   the parsed root has the nodes
+ok   images are collected for the file check
+ok   an unknown node type is refused
+ok   an unknown node key is refused
+ok   an unknown root key is refused
+ok   a missing nodes array is refused
+ok   garbage text is refused without throwing
+ok   an unknown text style is refused
+ok   an empty list is refused
+ok   101 list entries are refused
+ok   a table row of the wrong width is refused
+ok   nesting deeper than 8 is refused
+ok   more than 400 nodes is refused
+ok   a page over 65536 bytes is refused
+ok   a switch bound to a missing setting is refused
+ok   a switch bound to an int setting is refused
+ok   a text field bound to a bool setting is refused
+ok   a text field bound to an int setting passes
+ok   a dropdown whose default is not an option is refused
+ok   a dropdown with the default among the options passes
+ok   a button for an unknown tool is refused
+ok   a button without a tool is refused
+ok   button args that are not an object are refused
+ok   an image with a traversal path is refused
+ok   an image height out of range is refused
+ok   a page file that does not exist is refused before install
+ok   a complete page and its images install
+ok   a page image that is missing is refused
+ALL PASSED
+ok   the 13 slots are the vocabulary
+ok   a valid theme passes
+ok   an 8-digit colour passes
+ok   an unknown slot is refused
+ok   a short colour is refused
+ok   a colour without # is refused
+ok   a non-hex colour is refused
+ok   a non-string colour is refused
+ok   an unknown theme key is refused
+ok   an empty colours object is allowed as a no-op
+ok   #RRGGBB becomes opaque
+ok   #AARRGGBB keeps its alpha
+ok   a short value parses to null
+ok   a long value parses to null
+ok   text parses to null
+ok   no plugins means the stock palette
+ok   a disabled plugin contributes nothing
+ok   later plugins win per slot
+ok   earlier slots survive when the later plugin is silent
+ok   a slot only the later plugin names applies
+ok   safe mode restores the stock palette
+ok   the boot window restores the stock palette
+ok   after the window the theme is back
+ALL PASSED
+ok   a valid preset passes
+ok   a bad reasoning level is refused
+ok   a missing model is refused
+ok   an empty name is refused
+ok   a duplicate name is refused
+ok   an unknown preset key is refused
+ok   more than the cap is refused
+ok   reasoning is matched by name too
+ok   disabled plugins contribute no presets
+ok   both presets of an enabled plugin appear
+ok   a later plugin's same-name preset wins
+ok   the reasoning level is parsed
+ok   an exact id matches
+ok   an id without the vendor matches
+ok   a display name matches
+ok   an unknown model matches nothing
+ALL PASSED
+ok   install
+ok   an unapproved plugin's hook does not run
+ok   and leaves no file behind
+ok   and is not audited as a firing
+ok   an approved plugin's hook fires
+ok   the tool ran with the event as its arguments
+ok   the firing is audited
+ok   the hook's output went nowhere near a model
+ok   a different event does not fire this hook
+ok   an event outside the vocabulary is refused by validation
+ok   every documented event validates
+ok   two fires of one plugin run one after the other
+ok   a long payload is truncated
+ok   a disabled plugin's hook does not run
+ok   safe mode silences hooks
+ok   the boot window silences hooks
+ok   after the window hooks are back
+ok   failing install
+ok   a failed hook is audited with the reason
+ALL PASSED
+ok   install the AI plugin
+ok   install the user plugin
+ok   an unknown target is blocked
+ok   an unknown tool is blocked
+ok   an AI-authored first run asks
+ok   a user-authored plugin runs without the floor
+ok   after approval it runs
+ok   a disabled plugin is blocked
+ok   safe mode blocks every call
+ok   the boot window blocks with the countdown
+ok   after the window calls run
+ok   install a read-only plugin
+ok   always-allow can be set for a read-only plugin
+ok   always-allow decides without an approval
+ok   the chat gate allows a READ tool in Read-only mode
+ok   EXEC asks in ASK mode
+ok   EXEC allows in Full auto
+ok   the matrix matches the built-in one
+ok   the run reaches the script
+ok   the summary names the plugin and tool
+ok   no checkpoint id without a write permission
+ok   the preview names the plugin, the tool and the arguments
+ALL PASSED
+ok   install with a page and an image
+ok   a malformed manifest is refused with problems
+ok   and nothing changed
+ok   an unknown manifest key is refused
+ok   the manifest is untouched after a refusal
+ok   a valid manifest save works
+ok   the change landed
+ok   the user's disabled choice is kept
+ok   the old content took a history slot
+ok   the save is audited
+ok   changing the id is refused
+ok   an entry that is not a file is refused
+ok   a page that no longer exists is refused
+ok   a page bound to a removed setting is refused
+ok   the refusals name the reference
+ok   a new file can be added
+ok   deleting the tool's script is refused
+ok   deleting the page is refused
+ok   deleting a page image is refused
+ok   deleting a traversal path is refused
+ok   deleting an unreferenced file works
+ok   and it is gone
+ok   the delete is audited
+ok   a new file for the rename
+ok   renaming a referenced file is refused
+ok   renaming a traversal source is refused
+ok   renaming onto an existing file is refused
+ok   renaming an unreferenced file works
+ok   the new name exists and the old one does not
+ok   the rename is audited
+ok   before any chat, a shadowing manifest can be saved
+ok   before any chat the editor does not know the built-ins
+ok   after a chat captured them the editor refuses the shadow
+ok   the captured refusal names the collision
+ALL PASSED
+ok   status reports the checkout
+ok   status reports a clean tree
+ok   read returns the file
+ok   read refuses ..
+ok   read refuses an absolute path
+ok   read refuses .git
+ok   a large read is truncated and marked
+ok   search finds the source match
+ok   search never looks into .git
+ok   write creates a nested file
+ok   and it reads back
+ok   an oversize write is refused
+ok   writing .git is refused
+ok   edit replaces the text
+ok   an edit with no match is refused
+ok   a new file for the ambiguity check
+ok   an ambiguous edit is refused with the count
+ok   replace_all resolves it
+ok   and the replacement landed everywhere
+ok   the diff shows the branch and the change
+ok   revert succeeds
+ok   revert restored the tracked file
+ok   revert removed the untracked files
+ok   the diff is clean after revert
+ok   make a change to build
+ok   a build with no remote fails with the push error
+ok   the branch is named aurora-ai-<epoch>
+ok   a build with a clean tree refuses politely
+ok   the build script creates its own branch
+ok   the build script commits and pushes
+ok   the build script dispatches the workflow
+ok   the build script watches the run
+ok   a failed build saves its errors to Downloads
+ok   a successful build downloads the APK
+ok   the build never force-pushes or deletes
 ALL PASSED
 exit status: 0

@@ -76,6 +76,8 @@ class PluginStore(private val root: File) {
         val problems = PluginValidation.validate(manifestText, builtInToolNames) + PluginValidation.validateFiles(files)
         if (problems.isNotEmpty()) return PluginResult.fail(problems.joinToString("; "))
         val manifest = PluginManifest.from(JSONObject(manifestText))
+        val refProblems = PluginValidation.validateReferences(manifest, files)
+        if (refProblems.isNotEmpty()) return PluginResult.fail(refProblems.joinToString("; "))
         val d = dir(manifest.id)
         val existed = File(d, MANIFEST_FILE).isFile
         if (existed) {
@@ -88,6 +90,64 @@ class PluginStore(private val root: File) {
         }
         replaceFiles(File(d, FILES_DIR), files)
         audit("install", manifest.id, if (existed) "updated to version ${manifest.version}" else "created version ${manifest.version}")
+        return PluginResult.OK
+    }
+
+    /**
+     * Saves a manifest written by hand in the editor. It goes through the full validator and the
+     * file-reference checks, so a bad edit is refused with its problems and nothing changes. The
+     * id may not change and the user's enabled choice is kept; the old content takes a history slot.
+     */
+    @Synchronized
+    fun saveManifest(id: String, manifestText: String, builtInToolNames: Set<String>): PluginResult {
+        val d = dir(id)
+        if (!File(d, MANIFEST_FILE).isFile) return PluginResult.fail("no such plugin: $id")
+        val current = manifestOf(id) ?: return PluginResult.fail("plugin is unreadable: $id")
+        val problems = PluginValidation.validate(manifestText, builtInToolNames)
+        if (problems.isNotEmpty()) return PluginResult.fail(problems.joinToString("; "))
+        val manifest = runCatching { PluginManifest.from(JSONObject(manifestText)) }.getOrNull()
+            ?: return PluginResult.fail("manifest is not a JSON object")
+        if (manifest.id != id) return PluginResult.fail("the manifest's id must stay \"$id\" (a plugin's folder is its id)")
+        val refProblems = PluginValidation.validateReferences(manifest, readAllFiles(id))
+        if (refProblems.isNotEmpty()) return PluginResult.fail(refProblems.joinToString("; "))
+        snapshot(d)
+        writeManifest(d, manifest.copy(enabled = current.enabled))
+        audit("manifest", id, "saved by hand")
+        return PluginResult.OK
+    }
+
+    /**
+     * Deletes one file from the plugin's `files/`. Refused while the manifest or its page still
+     * refers to it: every saved state of a plugin has its files, so nothing can half-break.
+     */
+    @Synchronized
+    fun deleteFile(id: String, path: String): PluginResult {
+        val d = dir(id)
+        if (!File(d, MANIFEST_FILE).isFile) return PluginResult.fail("no such plugin: $id")
+        val target = safeFileTarget(d, path) ?: return PluginResult.fail("not a safe plugin file path: $path")
+        if (!target.isFile || Files.isSymbolicLink(target.toPath())) return PluginResult.fail("no such file: $path")
+        val manifest = manifestOf(id) ?: return PluginResult.fail("plugin is unreadable: $id")
+        referenceOf(manifest, id, path)?.let { return PluginResult.fail("$path is still used by $it; change plugin.json first") }
+        if (!target.delete()) return PluginResult.fail("could not delete $path")
+        audit("filedelete", id, path)
+        return PluginResult.OK
+    }
+
+    /** Renames one file inside `files/`. Refused while the manifest still refers to the old name. */
+    @Synchronized
+    fun renameFile(id: String, from: String, to: String): PluginResult {
+        val d = dir(id)
+        if (!File(d, MANIFEST_FILE).isFile) return PluginResult.fail("no such plugin: $id")
+        val source = safeFileTarget(d, from) ?: return PluginResult.fail("not a safe plugin file path: $from")
+        val target = safeFileTarget(d, to) ?: return PluginResult.fail("not a safe plugin file path: $to")
+        if (!source.isFile || Files.isSymbolicLink(source.toPath())) return PluginResult.fail("no such file: $from")
+        if (Files.exists(target.toPath())) return PluginResult.fail("there is already a file named $to")
+        val manifest = manifestOf(id) ?: return PluginResult.fail("plugin is unreadable: $id")
+        referenceOf(manifest, id, from)?.let { return PluginResult.fail("$from is still used by $it; change plugin.json first") }
+        target.parentFile?.mkdirs()
+        val moved = runCatching { Files.move(source.toPath(), target.toPath()) }.isSuccess
+        if (!moved) return PluginResult.fail("could not rename $from")
+        audit("filerename", id, "$from -> $to")
         return PluginResult.OK
     }
 
@@ -174,12 +234,9 @@ class PluginStore(private val root: File) {
         if (bytes.size > PluginLimits.FILE_BYTES_MAX) return PluginResult.fail("file is larger than ${PluginLimits.FILE_BYTES_MAX} bytes")
         val d = dir(id)
         if (!File(d, MANIFEST_FILE).isFile) return PluginResult.fail("no such plugin: $id")
-        val rootPath = File(d, FILES_DIR).toPath().toAbsolutePath().normalize()
-        val target = File(File(d, FILES_DIR), path)
-        val targetPath = target.toPath().toAbsolutePath().normalize()
-        if (targetPath == rootPath || !targetPath.startsWith(rootPath)) return PluginResult.fail("not a safe plugin file path: $path")
-        if (Files.isSymbolicLink(targetPath)) return PluginResult.fail("cannot write over a link: $path")
-        if (Files.exists(targetPath) && !target.isFile) return PluginResult.fail("cannot write over a folder: $path")
+        val target = safeFileTarget(d, path) ?: return PluginResult.fail("not a safe plugin file path: $path")
+        if (Files.isSymbolicLink(target.toPath())) return PluginResult.fail("cannot write over a link: $path")
+        if (Files.exists(target.toPath()) && !target.isFile) return PluginResult.fail("cannot write over a folder: $path")
         val write = runCatching {
             target.parentFile?.mkdirs()
             atomicWrite(target, bytes)
@@ -187,6 +244,33 @@ class PluginStore(private val root: File) {
         if (write.isFailure) return PluginResult.fail("could not write $path: ${write.exceptionOrNull()?.message ?: "I/O error"}")
         audit("file", id, "$path updated")
         return PluginResult.OK
+    }
+
+    /** A path inside the plugin's `files/` folder, resolved and checked; null when unsafe. */
+    private fun safeFileTarget(d: File, path: String): File? {
+        if (!PluginValidation.isSafeRelPath(path)) return null
+        val rootPath = File(d, FILES_DIR).toPath().toAbsolutePath().normalize()
+        val target = File(File(d, FILES_DIR), path)
+        val targetPath = target.toPath().toAbsolutePath().normalize()
+        if (targetPath == rootPath || !targetPath.startsWith(rootPath)) return null
+        return target
+    }
+
+    /**
+     * What still points at a file in a saved plugin: a tool's script, the page, or an image on that
+     * page. The reason is what a refused delete or rename shows; null when nothing references it.
+     */
+    private fun referenceOf(manifest: PluginManifest, id: String, path: String): String? {
+        for (tool in manifest.contributes.tools) {
+            if (tool.run.entry == path) return "tool \"${tool.name}\" (its script)"
+        }
+        val page = manifest.contributes.ui?.page
+        if (page == path) return "the page in plugin.json"
+        if (page != null) {
+            val bytes = readFile(id, page) ?: return null
+            if (path in PluginPage.parse(String(bytes, Charsets.UTF_8), manifest).imageFiles) return "an image on the page"
+        }
+        return null
     }
 
     /** Writes one per-plugin setting, checked against the manifest's schema. */
@@ -216,6 +300,12 @@ class PluginStore(private val root: File) {
         val f = File(root, "audit.jsonl")
         if (!f.isFile) return emptyList()
         return f.readLines().asReversed().take(limit)
+    }
+
+    /** Records one hook firing in the same audit log as installs, runs and edits. */
+    @Synchronized
+    fun auditHook(id: String, event: String, result: String) {
+        audit("hook", id, "$event: $result".take(500))
     }
 
     /** Safe mode is the emergency stop: it survives restarts, so a broken plugin cannot keep it off. */

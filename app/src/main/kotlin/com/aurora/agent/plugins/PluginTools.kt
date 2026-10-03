@@ -5,16 +5,12 @@ import com.aurora.agent.model.DiffLine
 import com.aurora.agent.model.ModelEvent
 import com.aurora.agent.model.PermissionMode
 import com.aurora.agent.model.ToolResult
-import com.aurora.agent.safety.CheckpointScripts
 import com.aurora.agent.safety.ScriptRunner
 import com.aurora.agent.safety.TermuxScriptRunner
-import com.aurora.agent.tools.Gate
 import com.aurora.agent.tools.GateDecision
-import com.aurora.agent.tools.ToolKind
 import com.aurora.agent.tools.ToolRuntime
 import com.aurora.agent.tools.ToolSpec
 import com.aurora.agent.tools.argOf
-import com.aurora.agent.tools.gateFor
 import com.aurora.agent.tools.schema
 import com.aurora.agent.tools.prop
 import org.json.JSONObject
@@ -31,16 +27,19 @@ import org.json.JSONObject
  *    that the tool's declared kind goes through the same permission matrix as built-in tools.
  *  - A plugin that declares `write_workspace` gets a real checkpoint around its run (the same
  *    machinery `run_command` uses), so its changes stay undoable.
+ *
+ * The decisions and the run itself live in [PluginCall], shared with the quick-action chips, page
+ * buttons and observing hooks so every caller gets the same floor.
  */
 class PluginTools(
     private val app: Context,
     private val registry: PluginRegistry,
     private val store: PluginStore,
     private val workspacePath: () -> String?,
-    private val runner: ScriptRunner = TermuxScriptRunner,
+    runner: ScriptRunner = TermuxScriptRunner,
 ) : ToolRuntime {
 
-    private val pluginRunner = PluginRunner(runner)
+    private val calls = PluginCall(app, registry, store, workspacePath, runner)
 
     companion object {
         const val CALL = "plugin_call"
@@ -52,8 +51,8 @@ class PluginTools(
         fun isPluginToolName(name: String) = name.startsWith("plug__")
     }
 
-    /** A resolved call: which plugin, which of its tools, and the arguments for that tool. */
-    private data class Target(val plugin: PluginRegistry.PluginInfo, val tool: PluginTool, val args: String)
+    /** A resolved call: the plugin tool and the arguments for it. */
+    private data class Target(val target: PluginCall.Target, val args: String)
 
     override val specs: List<ToolSpec> = buildList {
         add(
@@ -96,7 +95,7 @@ class PluginTools(
             val p = plugins.find { it.manifest.id == id } ?: return null
             val t = p.manifest.contributes.tools.find { it.name == name } ?: return null
             val inner = runCatching { JSONObject(call.args) }.getOrNull()?.optJSONObject("args")?.toString() ?: "{}"
-            return Target(p, t, inner)
+            return Target(PluginCall.Target(p, t), inner)
         }
         if (!isPluginToolName(call.name)) return null
         val rest = call.name.removePrefix("plug__")
@@ -104,105 +103,31 @@ class PluginTools(
         val name = rest.substringAfter("__", "")
         val p = plugins.find { it.manifest.id == id } ?: return null
         val t = p.manifest.contributes.tools.find { it.name == name } ?: return null
-        return Target(p, t, call.args.ifBlank { "{}" })
+        return Target(PluginCall.Target(p, t), call.args.ifBlank { "{}" })
     }
 
-    private fun blockedReason(t: Target?): String? = when {
-        t == null -> "no such plugin tool"
-        registry.bootGrace.value > 0 -> "Plugins are still starting (${registry.bootGrace.value} s left); nothing plugin-related runs yet."
-        registry.safeMode.value -> "Safe mode is on: every plugin is disabled until it is turned off."
-        !t.plugin.enabled -> "The plugin \"${t.plugin.manifest.name}\" is disabled."
-        else -> null
-    }
-
-    override fun gate(call: ModelEvent.ToolCall, mode: PermissionMode): GateDecision {
-        val t = resolve(call)
-        blockedReason(t)?.let { return GateDecision(Gate.BLOCK, it) }
-        val target = t!!
-        // The floor: the user sees what an AI-authored plugin's code does before it ever runs.
-        val firstRun = target.plugin.manifest.author == "ai" &&
-            !store.isApproved(target.plugin.manifest.id) &&
-            !store.alwaysAllow(target.plugin.manifest.id)
-        if (firstRun) {
-            return GateDecision(Gate.ASK, "First run of the plugin \"${target.plugin.manifest.name}\"")
-        }
-        val kind = runCatching { ToolKind.valueOf(target.tool.kind) }.getOrDefault(ToolKind.READ)
-        return GateDecision(gateFor(kind, mode))
-    }
+    override fun gate(call: ModelEvent.ToolCall, mode: PermissionMode): GateDecision =
+        calls.chatGate(resolve(call)?.target, mode)
 
     override suspend fun preview(call: ModelEvent.ToolCall): List<DiffLine> {
         val t = resolve(call) ?: return listOf(DiffLine(DiffLine.Kind.GAP, "Unknown plugin tool ${call.name}."))
-        val out = ArrayList<DiffLine>()
-        out += DiffLine(DiffLine.Kind.GAP, "Plugin: ${t.plugin.manifest.name} (${t.plugin.manifest.id}) by ${t.plugin.manifest.author}")
-        out += DiffLine(DiffLine.Kind.GAP, "Tool: ${t.tool.name} (${t.tool.kind}) → ${t.tool.run.runtime} ${t.tool.run.entry}, limit ${t.tool.run.timeoutSec} s")
-        out += DiffLine(DiffLine.Kind.GAP, "Permissions: ${t.plugin.manifest.permissions.joinToString(", ").ifEmpty { "none" }}")
-        val script = store.readFile(t.plugin.manifest.id, t.tool.run.entry)
-        if (script != null) {
-            out += DiffLine(DiffLine.Kind.GAP, "Script head:")
-            String(script, Charsets.UTF_8).lineSequence().take(12).forEach { out += DiffLine(DiffLine.Kind.GAP, "  $it") }
-        }
-        out += DiffLine(DiffLine.Kind.GAP, "Arguments: ${t.args.take(600)}")
-        return out
+        return calls.preview(t.target, t.args)
     }
 
     override fun runningSummary(call: ModelEvent.ToolCall): String {
-        val t = resolve(call)
-        return if (t == null) "Running ${call.name}" else "Running ${t.plugin.manifest.id}.${t.tool.name}"
+        val t = resolve(call) ?: return "Running ${call.name}"
+        return calls.runningSummary(t.target)
     }
 
     override suspend fun execute(call: ModelEvent.ToolCall): ToolResult {
         val t = resolve(call)
-        val blocked = blockedReason(t)
+        val blocked = calls.blockedReason(t?.target)
         if (t == null || blocked != null) {
             return ToolResult(output = "Error: ${blocked ?: "no such plugin tool"}.", isError = true, summary = "Plugin tool")
         }
         // The gate approved this plugin's code (the first-run floor passed), so it is trusted to run again.
-        store.setApproved(t.plugin.manifest.id)
-
-        val wantsCheckpoint = PluginPermissions.WRITE_WORKSPACE in t.plugin.manifest.permissions
-        val root = workspacePath()
-        var checkpointId: String? = null
-        var checkpointNote = ""
-        if (wantsCheckpoint && root != null) {
-            val id = CheckpointScripts.newId()
-            val r = runner.run(app, CheckpointScripts.snapshot(id, listOf(root), null, "plugin ${t.plugin.manifest.id}.${t.tool.name}", mode = CheckpointScripts.Mode.FULL), null, 240)
-            val reply = CheckpointScripts.parse(r.stdout)
-            if (reply.ok) {
-                checkpointId = id
-            } else {
-                checkpointNote = "WARNING: no checkpoint could be saved (${reply.error ?: "too large"}), so this run's changes cannot be undone.\n"
-            }
-        }
-
-        val outcome = try {
-            pluginRunner.run(
-                app, t.plugin.manifest.id, t.tool, store.readAllFiles(t.plugin.manifest.id),
-                t.args, root, store.readSettings(t.plugin.manifest.id).toString(),
-            )
-        } finally {
-            if (checkpointId != null) {
-                val r = runner.run(app, CheckpointScripts.seal(checkpointId), null, 180)
-                val reply = CheckpointScripts.parse(r.stdout)
-                if (reply.unchanged) {
-                    checkpointId = null
-                    checkpointNote += "No files in the saved places changed."
-                } else {
-                    checkpointNote += "Checkpoint kept; Undo restores the saved places."
-                }
-            }
-        }
-
-        val sb = StringBuilder()
-        if (outcome.ok) sb.append(outcome.output) else sb.append(outcome.error ?: "The plugin's script failed.")
-        if (outcome.files.isNotEmpty()) sb.append("\nfiles: ").append(outcome.files.joinToString(", "))
-        if (checkpointNote.isNotBlank()) sb.append("\n[checkpoint] ").append(checkpointNote)
-        if (checkpointId != null) sb.append("\n[checkpoint id: ").append(checkpointId).append(" — the user can undo this]")
-        return ToolResult(
-            output = sb.toString().ifEmpty { "(no output)" },
-            isError = !outcome.ok,
-            summary = if (outcome.ok) "${t.plugin.manifest.id}.${t.tool.name}" else "${t.plugin.manifest.id}.${t.tool.name} failed",
-            undoId = checkpointId,
-        )
+        store.setApproved(t.target.plugin.manifest.id)
+        return calls.run(t.target, t.args)
     }
 
     override suspend fun undo(undoId: String): String = "Nothing to undo."

@@ -54,8 +54,10 @@ import com.aurora.agent.model.ApiFormat
 import com.aurora.agent.model.Modality
 import com.aurora.agent.model.ModelInfo
 import com.aurora.agent.model.Providers
+import com.aurora.agent.model.ReasoningLevel
 import com.aurora.agent.model.formatPrice
 import com.aurora.agent.model.formatTokens
+import com.aurora.agent.plugins.PluginPresets
 import com.aurora.agent.ui.theme.Aurora
 import com.aurora.agent.ui.theme.glass
 
@@ -186,6 +188,8 @@ private fun ageLabel(fetchedAt: Long): String {
 /**
  * Provider categories on top (only ones with a key), vendor filter for aggregators like
  * OpenRouter, search, then the live model list with context, inputs/outputs and prices.
+ * Plugin presets, when any are enabled, sit above the provider chips; a preset whose model is not
+ * in the fetched lists shows disabled with a note instead of guessing.
  */
 @Composable
 fun ModelPickerSheet(
@@ -196,6 +200,8 @@ fun ModelPickerSheet(
     onRefresh: (String) -> Unit,
     onOpenSettings: () -> Unit,
     onDismiss: () -> Unit,
+    presets: List<PluginPresets.Resolved> = emptyList(),
+    onReasoning: ((ReasoningLevel) -> Unit)? = null,
 ) {
     val providers = Providers.withDemo.filter { settings.isConfigured(it) }
     var providerId by remember {
@@ -234,6 +240,44 @@ fun ModelPickerSheet(
                 Text("Choose a model", style = MaterialTheme.typography.titleLarge, color = Aurora.Ink, modifier = Modifier.weight(1f))
                 Box(Modifier.size(40.dp).clip(CircleShape).clickable(onClick = onDismiss), contentAlignment = Alignment.Center) {
                     Icon(Icons.Default.Close, "Close", tint = Aurora.InkDim)
+                }
+            }
+
+            if (presets.isNotEmpty()) {
+                val allModels = remember(lists) { lists.values.flatMap { it.models } }
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(presets, key = { it.pluginId + "|" + it.name }) { p ->
+                        val hit = PluginPresets.match(p, allModels)
+                        Row(
+                            Modifier
+                                .clip(RoundedCornerShape(50))
+                                .then(
+                                    if (hit != null) Modifier.background(Aurora.Accent)
+                                    else Modifier.border(1.dp, Aurora.InkFaint.copy(alpha = 0.4f), RoundedCornerShape(50)),
+                                )
+                                .clickable(enabled = hit != null) {
+                                    hit?.let {
+                                        onSelect(it)
+                                        onReasoning?.invoke(p.reasoning)
+                                    }
+                                }
+                                .padding(horizontal = 13.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                p.name,
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = if (hit != null) Color.White else Aurora.InkFaint,
+                            )
+                            if (hit == null) {
+                                Spacer(Modifier.width(6.dp))
+                                Text("model not loaded", style = MaterialTheme.typography.labelSmall, color = Aurora.InkFaint)
+                            }
+                        }
+                    }
                 }
             }
 

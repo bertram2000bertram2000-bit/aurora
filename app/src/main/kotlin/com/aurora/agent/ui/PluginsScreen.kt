@@ -51,12 +51,18 @@ import com.aurora.agent.plugins.PluginLimits
 import com.aurora.agent.plugins.PluginRegistry
 import com.aurora.agent.plugins.PluginSettingField
 import com.aurora.agent.ui.theme.Aurora
+import com.aurora.agent.ui.plugins.PluginCallHost
+import com.aurora.agent.ui.plugins.PluginCallRequest
+import com.aurora.agent.ui.plugins.PluginPageView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** The largest file the on-phone editor takes; bigger files open read-only. */
-private const val EDIT_MAX_BYTES = 200_000
+/** The largest file the on-phone editor takes (the store's own limit); bigger ones stop earlier. */
+private const val EDIT_MAX_BYTES = PluginLimits.FILE_BYTES_MAX
+
+/** Above this size the editor says it may be slow on a phone. */
+private const val SLOW_EDIT_BYTES = 200_000
 
 /** How much of a read-only file is shown on the phone. */
 private const val VIEW_MAX_CHARS = 120_000
@@ -78,14 +84,19 @@ fun PluginsScreen(onBack: () -> Unit, onEditWithAI: (String) -> Unit) {
     var category by rememberSaveable { mutableStateOf("") }
     var selected by rememberSaveable { mutableStateOf("") }
     var confirmDelete by rememberSaveable { mutableStateOf("") }
-    // The file being read or edited (a path inside the plugin's files/), and whether the manifest is open.
+    // The file being read or edited (a path inside the plugin's files/), whether the manifest is
+    // open, and whether the plugin's page is drawn. [filesNonce] makes the file list re-read after
+    // a save, rename, delete or addition; [activeCall] is a running page-button call.
     var openFile by rememberSaveable { mutableStateOf("") }
     var openManifest by rememberSaveable { mutableStateOf(false) }
-    val closeView: () -> Unit = { openFile = ""; openManifest = false }
+    var openPage by rememberSaveable { mutableStateOf(false) }
+    var filesNonce by remember { mutableStateOf(0) }
+    var activeCall by remember { mutableStateOf<PluginCallRequest?>(null) }
+    val closeView: () -> Unit = { openFile = ""; openManifest = false; openPage = false }
 
     BackHandler {
         when {
-            openFile.isNotEmpty() || openManifest -> closeView()
+            openFile.isNotEmpty() || openManifest || openPage -> closeView()
             selected.isNotEmpty() -> selected = ""
             else -> onBack()
         }
@@ -95,7 +106,7 @@ fun PluginsScreen(onBack: () -> Unit, onEditWithAI: (String) -> Unit) {
             Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = {
                     when {
-                        openFile.isNotEmpty() || openManifest -> closeView()
+                        openFile.isNotEmpty() || openManifest || openPage -> closeView()
                         selected.isNotEmpty() -> selected = ""
                         else -> onBack()
                     }
@@ -105,6 +116,7 @@ fun PluginsScreen(onBack: () -> Unit, onEditWithAI: (String) -> Unit) {
                 Text(
                     when {
                         openManifest -> "plugin.json"
+                        openPage -> "Page"
                         openFile.isNotEmpty() -> openFile
                         selected.isEmpty() -> "Plugins"
                         else -> plugins.find { it.manifest.id == selected }?.manifest?.name ?: "Plugin"
@@ -155,13 +167,16 @@ fun PluginsScreen(onBack: () -> Unit, onEditWithAI: (String) -> Unit) {
             } else {
                 plugins.find { it.manifest.id == selected }?.let { p ->
                     when {
-                        openManifest -> FileScreen(
+                        openPage -> PageScreen(
                             plugin = p,
-                            path = "plugin.json",
-                            content = runCatching { p.manifest.toJson().toString(2) }.getOrDefault(p.manifest.toJson().toString()),
-                            editable = false,
-                            onSave = {},
+                            registry = registry,
+                            onCall = { tool, args -> activeCall = PluginCallRequest(p.manifest.id, tool, args, "${p.manifest.name}: $tool") },
+                        )
+                        openManifest -> ManifestScreen(
+                            plugin = p,
+                            registry = registry,
                             onClose = { closeView() },
+                            onSaved = { filesNonce++ },
                             onToast = { text ->
                                 android.widget.Toast.makeText(context, text, android.widget.Toast.LENGTH_SHORT).show()
                             },
@@ -186,7 +201,7 @@ fun PluginsScreen(onBack: () -> Unit, onEditWithAI: (String) -> Unit) {
                                     }
                                 }
                             },
-                            onClose = { closeView() },
+                            onClose = { closeView(); filesNonce++ },
                             onToast = { text ->
                                 android.widget.Toast.makeText(context, text, android.widget.Toast.LENGTH_SHORT).show()
                             },
@@ -197,6 +212,10 @@ fun PluginsScreen(onBack: () -> Unit, onEditWithAI: (String) -> Unit) {
                             onEditWithAI = onEditWithAI,
                             onOpenFile = { openFile = it },
                             onOpenManifest = { openManifest = true },
+                            onOpenPage = { openPage = true },
+                            onNewFile = { openFile = it },
+                            filesNonce = filesNonce,
+                            onFilesChanged = { filesNonce++ },
                             onDelete = { confirmDelete = p.manifest.id },
                             onToast = { text ->
                                 android.widget.Toast.makeText(context, text, android.widget.Toast.LENGTH_SHORT).show()
@@ -208,6 +227,9 @@ fun PluginsScreen(onBack: () -> Unit, onEditWithAI: (String) -> Unit) {
             Spacer(Modifier.height(40.dp))
         }
     }
+
+    // A page button's call: the same decisions, approval and result sheet as a quick action.
+    PluginCallHost(registry, { null }, activeCall) { activeCall = null }
 
     confirmDelete.takeIf { it.isNotEmpty() }?.let { id ->
         val p = plugins.find { it.manifest.id == id }
@@ -310,6 +332,10 @@ private fun PluginDetail(
     onEditWithAI: (String) -> Unit,
     onOpenFile: (String) -> Unit,
     onOpenManifest: () -> Unit,
+    onOpenPage: () -> Unit,
+    onNewFile: (String) -> Unit,
+    filesNonce: Int,
+    onFilesChanged: () -> Unit,
     onDelete: () -> Unit,
     onToast: (String) -> Unit,
 ) {
@@ -317,8 +343,12 @@ private fun PluginDetail(
     val context = LocalContext.current
     val store = registry.store
     val settings = remember(plugin.manifest.id, plugin.revision) { store.readSettings(plugin.manifest.id) }
-    val files = remember(plugin.manifest.id, plugin.revision) { store.listFiles(plugin.manifest.id) }
+    val files = remember(plugin.manifest.id, plugin.revision, filesNonce) { store.listFiles(plugin.manifest.id) }
     val history = remember(plugin.manifest.id, plugin.revision) { store.historySlots(plugin.manifest.id) }
+    var renameFrom by remember { mutableStateOf<String?>(null) }
+    var deletePath by remember { mutableStateOf<String?>(null) }
+    var addingFile by remember { mutableStateOf(false) }
+    var newFilePath by remember { mutableStateOf("") }
 
     Column(Modifier.fillMaxWidth()) {
         Text(plugin.manifest.description, style = MaterialTheme.typography.bodyMedium, color = Aurora.InkDim)
@@ -365,26 +395,45 @@ private fun PluginDetail(
 
         DetailLabel("Files")
         Text(
-            "Tap to read; a script can be edited here and saved into the plugin's own folder. The manifest stays AI-only (plugin_update validates and keeps history).",
+            "Tap a file to read or edit it; saves go into the plugin's own folder and are audited. " +
+                "plugin.json is editable too: Save runs the full validator and refuses a broken manifest with its problems. " +
+                "A file that the manifest or the page still uses cannot be renamed or deleted — edit plugin.json first.",
             style = MaterialTheme.typography.labelSmall,
             color = Aurora.InkFaint,
         )
+        val pagePath = plugin.manifest.contributes.ui?.page
+        if (pagePath != null) {
+            Row(
+                Modifier.fillMaxWidth().clickable(onClick = onOpenPage).padding(vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Page: $pagePath", style = MaterialTheme.typography.bodySmall, color = Aurora.Ink, modifier = Modifier.weight(1f))
+                Text("draw", style = MaterialTheme.typography.labelSmall, color = Aurora.InkFaint)
+            }
+        }
         Row(
             Modifier.fillMaxWidth().clickable(onClick = onOpenManifest).padding(vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text("plugin.json", style = MaterialTheme.typography.bodySmall, color = Aurora.Ink, modifier = Modifier.weight(1f))
-            Text("manifest · read-only", style = MaterialTheme.typography.labelSmall, color = Aurora.InkFaint)
+            Text("manifest · editable", style = MaterialTheme.typography.labelSmall, color = Aurora.InkFaint)
         }
         for (path in files) {
             Row(
-                Modifier.fillMaxWidth().clickable { onOpenFile(path) }.padding(vertical = 7.dp),
+                Modifier.fillMaxWidth().padding(vertical = 3.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(path, style = MaterialTheme.typography.bodySmall, color = Aurora.Ink, modifier = Modifier.weight(1f))
-                Text("open", style = MaterialTheme.typography.labelSmall, color = Aurora.InkFaint)
+                Text(
+                    path,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Aurora.Ink,
+                    modifier = Modifier.weight(1f).clickable { onOpenFile(path) }.padding(vertical = 4.dp),
+                )
+                TextButton(onClick = { renameFrom = path }) { Text("Rename", color = Aurora.Cyan) }
+                TextButton(onClick = { deletePath = path }) { Text("Delete", color = Aurora.Amber) }
             }
         }
+        TextButton(onClick = { newFilePath = ""; addingFile = true }) { Text("Add file…", color = Aurora.Cyan) }
 
         if (history.isNotEmpty()) {
             DetailLabel("History")
@@ -420,9 +469,167 @@ private fun PluginDetail(
             TextButton(onClick = onDelete) { Text("Delete", color = Aurora.Amber) }
         }
     }
+
+    renameFrom?.let { from ->
+        var to by remember(from) { mutableStateOf(from) }
+        AlertDialog(
+            onDismissRequest = { renameFrom = null },
+            title = { Text("Rename file") },
+            text = {
+                Column {
+                    Text("A path inside the plugin's files.", style = MaterialTheme.typography.bodySmall, color = Aurora.InkDim)
+                    OutlinedTextField(value = to, onValueChange = { to = it }, label = { Text("New path") }, singleLine = true)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val target = to.trim()
+                    renameFrom = null
+                    scope.launch {
+                        val r = withContext(Dispatchers.IO) { registry.renameFile(plugin.manifest.id, from, target) }
+                        if (!r.ok) onToast(r.error ?: "Could not rename.") else onFilesChanged()
+                    }
+                }) { Text("Rename", color = Aurora.Cyan) }
+            },
+            dismissButton = { TextButton(onClick = { renameFrom = null }) { Text("Cancel") } },
+        )
+    }
+
+    deletePath?.let { path ->
+        AlertDialog(
+            onDismissRequest = { deletePath = null },
+            title = { Text("Delete file?") },
+            text = { Text("$path will be removed from the plugin. A file the manifest or page still uses is refused.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    deletePath = null
+                    scope.launch {
+                        val r = withContext(Dispatchers.IO) { registry.deleteFile(plugin.manifest.id, path) }
+                        if (!r.ok) onToast(r.error ?: "Could not delete.") else onFilesChanged()
+                    }
+                }) { Text("Delete", color = Aurora.Amber) }
+            },
+            dismissButton = { TextButton(onClick = { deletePath = null }) { Text("Keep") } },
+        )
+    }
+
+    if (addingFile) {
+        AlertDialog(
+            onDismissRequest = { addingFile = false },
+            title = { Text("New file") },
+            text = {
+                Column {
+                    Text(
+                        "A path inside the plugin's files, like scripts/run.py or ui/page.json. It opens in the editor; Save writes it.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Aurora.InkDim,
+                    )
+                    OutlinedTextField(value = newFilePath, onValueChange = { newFilePath = it }, label = { Text("Path") }, singleLine = true)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val path = newFilePath.trim()
+                    addingFile = false
+                    if (path.isNotEmpty()) onNewFile(path)
+                }) { Text("Create", color = Aurora.Cyan) }
+            },
+            dismissButton = { TextButton(onClick = { addingFile = false }) { Text("Cancel") } },
+        )
+    }
 }
 
-/** One plugin file: scripts are edited and saved in place; the manifest opens read-only. */
+/** plugin.json hand-edited: Save validates with the real built-in names, snapshots and keeps enabled. */
+@Composable
+private fun ManifestScreen(
+    plugin: PluginRegistry.PluginInfo,
+    registry: PluginRegistry,
+    onClose: () -> Unit,
+    onSaved: () -> Unit,
+    onToast: (String) -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val content = remember(plugin.manifest.id, plugin.revision) {
+        runCatching { plugin.manifest.toJson().toString(2) }.getOrDefault(plugin.manifest.toJson().toString())
+    }
+    var text by remember(plugin.manifest.id, plugin.revision) { mutableStateOf(content) }
+    var baseline by remember(plugin.manifest.id, plugin.revision) { mutableStateOf(content) }
+    var problems by remember { mutableStateOf<List<String>>(emptyList()) }
+    var confirmDiscard by remember { mutableStateOf(false) }
+    val dirty = text != baseline
+    val canEdit = content.toByteArray(Charsets.UTF_8).size <= EDIT_MAX_BYTES
+
+    BackHandler { if (dirty) confirmDiscard = true else onClose() }
+
+    Column(Modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "Save runs the full validator and the file checks; a bad manifest is refused and nothing changes.",
+                style = MaterialTheme.typography.labelSmall,
+                color = Aurora.InkFaint,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(onClick = { copyToClipboard(context, text); onToast("Copied.") }) { Text("Copy", color = Aurora.Cyan) }
+            TextButton(enabled = dirty && canEdit, onClick = {
+                scope.launch {
+                    val r = withContext(Dispatchers.IO) { registry.saveManifest(plugin.manifest.id, text) }
+                    if (r.ok) {
+                        baseline = text
+                        problems = emptyList()
+                        onSaved()
+                        onToast("Saved plugin.json.")
+                    } else {
+                        problems = (r.error ?: "Could not save.").split("; ").map { it.trim() }.filter { it.isNotEmpty() }
+                    }
+                }
+            }) { Text("Save", color = if (dirty && canEdit) Aurora.Cyan else Aurora.InkFaint) }
+        }
+        if (problems.isNotEmpty()) {
+            Column(
+                Modifier.fillMaxWidth().padding(vertical = 6.dp).background(Aurora.Danger.copy(alpha = 0.12f), RoundedCornerShape(12.dp)).padding(12.dp),
+            ) {
+                Text("Refused — nothing changed:", style = MaterialTheme.typography.labelMedium, color = Aurora.Danger)
+                problems.forEach { Text("• $it", style = MaterialTheme.typography.bodySmall, color = Aurora.InkDim) }
+            }
+        }
+        OutlinedTextField(
+            value = text,
+            onValueChange = { text = it; problems = emptyList() },
+            modifier = Modifier.fillMaxWidth().height(460.dp),
+            textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+        )
+    }
+
+    if (confirmDiscard) {
+        AlertDialog(
+            onDismissRequest = { confirmDiscard = false },
+            title = { Text("Discard changes?") },
+            text = { Text("plugin.json has unsaved changes.") },
+            confirmButton = { TextButton(onClick = { confirmDiscard = false; onClose() }) { Text("Discard", color = Aurora.Amber) } },
+            dismissButton = { TextButton(onClick = { confirmDiscard = false }) { Text("Keep editing") } },
+        )
+    }
+}
+
+/** The plugin's page, drawn by the one renderer; buttons run plugin tools through the shared call path. */
+@Composable
+private fun PageScreen(
+    plugin: PluginRegistry.PluginInfo,
+    registry: PluginRegistry,
+    onCall: (String, String) -> Unit,
+) {
+    Column(Modifier.fillMaxWidth()) {
+        Text(
+            "Drawn from ${plugin.manifest.contributes.ui?.page ?: "a page"} by the app's renderer.",
+            style = MaterialTheme.typography.labelSmall,
+            color = Aurora.InkFaint,
+        )
+        PluginPageView(plugin = plugin, store = registry.store) { tool, args -> onCall(tool, args) }
+    }
+}
+
+/** One plugin file: scripts and the page are edited and saved in place. */
 @Composable
 private fun FileScreen(
     plugin: PluginRegistry.PluginInfo,
@@ -446,9 +653,10 @@ private fun FileScreen(
         Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(
                 when {
-                    canEdit -> "Edits save into the plugin's own folder."
-                    editable -> "Over ${EDIT_MAX_BYTES / 1024} KB: read-only on the phone."
-                    else -> "Read-only."
+                    !editable -> "Read-only."
+                    !canEdit -> "Over ${EDIT_MAX_BYTES / 1024} KB: too large to edit on the phone."
+                    content.toByteArray(Charsets.UTF_8).size > SLOW_EDIT_BYTES -> "Large file: opening and saving may be slow. Saves into the plugin's own folder."
+                    else -> "Edits save into the plugin's own folder."
                 },
                 style = MaterialTheme.typography.labelSmall,
                 color = Aurora.InkFaint,

@@ -88,6 +88,10 @@ import com.aurora.agent.model.formatTokens
 import com.aurora.agent.model.formatUsd
 import com.aurora.agent.model.checkAttachment
 import com.aurora.agent.session.SessionActivity
+import com.aurora.agent.data.AppGraph
+import com.aurora.agent.plugins.PluginPresets
+import com.aurora.agent.ui.plugins.PluginCallHost
+import com.aurora.agent.ui.plugins.PluginCallRequest
 import com.aurora.agent.ui.theme.Aurora
 import com.aurora.agent.ui.theme.glass
 import kotlinx.coroutines.launch
@@ -251,6 +255,27 @@ fun ChatScreen(
     val mode = workspace?.mode ?: demoMode
     val isDemo = model?.providerId == Providers.DEMO.id
 
+    // Plugin surfaces: quick-action chips over the composer and the model-picker presets. Both read
+    // the registry's live view, so the boot window and safe mode silence them exactly like tools.
+    val pluginRegistry = remember { AppGraph.plugins(context) }
+    val pluginList by pluginRegistry.plugins.collectAsStateWithLifecycle()
+    val pluginSafe by pluginRegistry.safeMode.collectAsStateWithLifecycle()
+    val pluginGrace by pluginRegistry.bootGrace.collectAsStateWithLifecycle()
+    val quickActions = remember(pluginList, pluginSafe, pluginGrace) {
+        pluginRegistry.enabled().flatMap { p ->
+            p.manifest.contributes.ui?.quickActions.orEmpty().map { a -> ComposerAction(p.manifest.id, p.manifest.name, a) }
+        }
+    }
+    val pluginPresets = remember(pluginList, pluginSafe, pluginGrace) {
+        if (pluginSafe || pluginGrace > 0) emptyList() else PluginPresets.resolve(pluginList)
+    }
+    var activeCall by remember { mutableStateOf<PluginCallRequest?>(null) }
+    val callWorkspacePath = remember(wsState, state.workspaceId) {
+        state.workspaceId?.let { id ->
+            wsState.workspaces.find { it.id == id }?.let { com.aurora.agent.tools.WorkspaceFs.realPathOf(it.treeUri) }
+        }
+    }
+
     var showAttach by remember { mutableStateOf(false) }
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         vm.addAttachments(uris.map { attachmentFromUri(context, it) })
@@ -406,6 +431,10 @@ fun ChatScreen(
                 setDraft("")
             },
             onStop = vm::stop,
+            quickActions = quickActions,
+            onQuickAction = { a ->
+                activeCall = PluginCallRequest(a.pluginId, a.action.tool, a.action.args?.toString() ?: "{}", "${a.pluginName}: ${a.action.name}")
+            },
             modifier = Modifier.padding(bottom = 10.dp),
         )
     }
@@ -498,6 +527,8 @@ fun ChatScreen(
             settings = settings,
             lists = lists,
             current = model,
+            presets = pluginPresets,
+            onReasoning = vm::setReasoning,
             onSelect = {
                 vm.selectModel(it)
                 showPicker = false
@@ -510,6 +541,8 @@ fun ChatScreen(
             onDismiss = { showPicker = false },
         )
     }
+
+    PluginCallHost(pluginRegistry, { callWorkspacePath }, activeCall) { activeCall = null }
 }
 
 @Composable

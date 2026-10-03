@@ -112,6 +112,31 @@ class PluginRegistry(
         return result
     }
 
+    /**
+     * The built-in tool names seen when a chat last built its tools. The editor validates a manifest
+     * against these so a plugin written by hand cannot shadow a built-in either; before any chat has
+     * run, a plugin tool could take a built-in's name, and the chat's own install path refuses it.
+     */
+    @Volatile
+    private var builtIns: Set<String> = emptySet()
+
+    val builtInToolNames: Set<String> get() = builtIns
+
+    fun noteBuiltInToolNames(names: Set<String>) {
+        if (names.isNotEmpty()) builtIns = names
+    }
+
+    /** Saves an edited manifest: full validation, references checked, enabled state kept, snapshot taken. */
+    fun saveManifest(id: String, manifestText: String): PluginStore.PluginResult {
+        val result = store.saveManifest(id, manifestText, builtIns)
+        refresh()
+        return result
+    }
+
+    fun deleteFile(id: String, path: String): PluginStore.PluginResult = store.deleteFile(id, path)
+
+    fun renameFile(id: String, from: String, to: String): PluginStore.PluginResult = store.renameFile(id, from, to)
+
     /** The plugins whose contributions are active right now (none while booting; none in safe mode). */
     fun enabled(): List<PluginInfo> =
         if (_bootGrace.value > 0) emptyList() else _plugins.value.filter { it.enabled }

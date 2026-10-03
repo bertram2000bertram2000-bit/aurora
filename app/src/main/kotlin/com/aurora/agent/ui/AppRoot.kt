@@ -138,6 +138,11 @@ fun AuroraApp() {
         val pluginRegistry = remember { AppGraph.plugins(context) }
         val pluginGrace by pluginRegistry.bootGrace.collectAsStateWithLifecycle()
         val pluginSafe by pluginRegistry.safeMode.collectAsStateWithLifecycle()
+        val pluginList by pluginRegistry.plugins.collectAsStateWithLifecycle()
+        // Plugin themes apply to the whole app; safe mode and the boot window restore stock colours.
+        LaunchedEffect(pluginList, pluginSafe, pluginGrace) {
+            Aurora.applyTheme(com.aurora.agent.ui.theme.PluginThemeResolver.resolve(pluginList, pluginSafe, pluginGrace))
+        }
         if (pluginGrace > 0 && !pluginSafe) {
             Row(
                 Modifier

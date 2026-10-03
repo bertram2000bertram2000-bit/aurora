@@ -155,20 +155,40 @@ class PluginAdminTools(
         if (update) {
             val id = o.optString("id", "")
             if (id.isEmpty()) return "id is required for plugin_update"
-            if (store.manifestOf(id) == null) return "no such plugin: $id"
+            val current = store.manifestOf(id) ?: return "no such plugin: $id"
             if (manifestText.isEmpty() && !o.has("files")) return "give a manifest, files, or both"
-            if (manifestText.isEmpty()) return problemsOf(PluginValidation.validateFiles(files ?: emptyMap()))
-        } else if (manifestText.isEmpty()) {
+            // Omitted files keep the installed set; anything the manifest or page still points at must exist.
+            val effectiveFiles = if (o.has("files")) files ?: emptyMap() else store.readAllFiles(id)
+            val effectiveManifest = if (manifestText.isEmpty()) {
+                current
+            } else {
+                runCatching { PluginManifest.from(JSONObject(manifestText)) }.getOrNull()
+                    ?: return "the manifest is not a JSON object"
+            }
+            val problems = ArrayList<String>(PluginValidation.validateFiles(effectiveFiles))
+            if (manifestText.isNotEmpty()) problems.addAll(PluginValidation.validate(manifestText, builtInNames()))
+            if (problems.isEmpty()) problems.addAll(PluginValidation.validateReferences(effectiveManifest, effectiveFiles))
+            return problemsOf(problems)
+        }
+        if (manifestText.isEmpty()) {
             return "manifest is required (or use plugin_scaffold for a one-tool plugin)"
         }
-        return problemsOf(PluginValidation.validate(manifestText, builtInNames()) + PluginValidation.validateFiles(files ?: emptyMap()))
+        val problems = PluginValidation.validate(manifestText, builtInNames()) + PluginValidation.validateFiles(files ?: emptyMap())
+        if (problems.isNotEmpty()) return problemsOf(problems)
+        val manifest = runCatching { PluginManifest.from(JSONObject(manifestText)) }.getOrNull()
+            ?: return "the manifest is not a JSON object"
+        return problemsOf(PluginValidation.validateReferences(manifest, files ?: emptyMap()))
     }
 
     private fun scaffoldProblem(args: String): String? {
         val (built, problem) = scaffoldOf(args)
         if (problem != null) return problem
         val scaffold = built ?: return "could not build the plugin"
-        return problemsOf(PluginValidation.validate(scaffold.manifest, builtInNames()) + PluginValidation.validateFiles(scaffold.files))
+        val manifest = runCatching { PluginManifest.from(JSONObject(scaffold.manifest)) }.getOrNull()
+            ?: return "the generated manifest could not be read"
+        val problems = ArrayList<String>(PluginValidation.validate(scaffold.manifest, builtInNames()) + PluginValidation.validateFiles(scaffold.files))
+        if (problems.isEmpty()) problems.addAll(PluginValidation.validateReferences(manifest, scaffold.files))
+        return problemsOf(problems)
     }
 
     private fun importProblem(args: String): String? {
@@ -176,7 +196,12 @@ class PluginAdminTools(
         if (b64.isBlank()) return "zip_base64 is required (from plugin_export)"
         val parsed = parseZip(b64) ?: return "the zip is not readable base64 of a plugin_export zip"
         val (manifestText, files) = parsed
-        return problemsOf(PluginValidation.validate(manifestText, builtInNames()) + PluginValidation.validateFiles(files))
+        val problems = ArrayList<String>(PluginValidation.validate(manifestText, builtInNames()) + PluginValidation.validateFiles(files))
+        if (problems.isEmpty()) {
+            val manifest = runCatching { PluginManifest.from(JSONObject(manifestText)) }.getOrNull()
+            if (manifest != null) problems.addAll(PluginValidation.validateReferences(manifest, files))
+        }
+        return problemsOf(problems)
     }
 
     /** One clean sentence the model can act on instead of the wall of "; " joined problems. */
@@ -196,6 +221,15 @@ class PluginAdminTools(
                     out += DiffLine(DiffLine.Kind.GAP, "Plugin: ${m.name} (${m.id}) version ${m.version}, by ${m.author}")
                     out += DiffLine(DiffLine.Kind.GAP, "Permissions it asks for: ${m.permissions.joinToString(", ").ifEmpty { "none" }}")
                     out += DiffLine(DiffLine.Kind.GAP, "Tools: ${m.contributes.tools.joinToString(", ") { it.name }.ifEmpty { "none" }}")
+                    val surfaces = buildList {
+                        m.contributes.ui?.page?.let { add("page $it") }
+                        val actions = m.contributes.ui?.quickActions.orEmpty()
+                        if (actions.isNotEmpty()) add("${actions.size} quick action(s)")
+                        if (m.contributes.hooks.isNotEmpty()) add("hooks: " + m.contributes.hooks.joinToString(", ") { it.event })
+                        m.contributes.theme?.let { add("theme: ${it.colors.size} colour slot(s)") }
+                        if (m.contributes.presets.isNotEmpty()) add("${m.contributes.presets.size} preset(s)")
+                    }
+                    if (surfaces.isNotEmpty()) out += DiffLine(DiffLine.Kind.GAP, "Surfaces: " + surfaces.joinToString("; "))
                     val promptText = m.contributes.prompt?.text
                     if (promptText != null) out += DiffLine(DiffLine.Kind.GAP, "Prompt snippet: ${promptText.take(200)}")
                 }
@@ -314,7 +348,13 @@ class PluginAdminTools(
                 ?: return fail("plugin_validate", "Error: no such plugin: $id")
             else -> return fail("plugin_validate", "Error: give a manifest or the id of an installed plugin.")
         }
-        val problems = PluginValidation.validate(manifest, builtInNames()) + PluginValidation.validateFiles(files ?: emptyMap())
+        val problems = ArrayList<String>(PluginValidation.validate(manifest, builtInNames()) + PluginValidation.validateFiles(files ?: emptyMap()))
+        // With files in hand, the references must resolve too: that is what "this would install" means.
+        if (problems.isEmpty() && o.has("files")) {
+            val parsed = runCatching { PluginManifest.from(JSONObject(manifest)) }.getOrNull()
+            if (parsed == null) problems.add("the manifest is not a JSON object")
+            else problems.addAll(PluginValidation.validateReferences(parsed, files ?: emptyMap()))
+        }
         return if (problems.isEmpty()) done("plugin_validate", "OK: this would install.")
         else fail("plugin_validate", "Problems:\n- " + problems.joinToString("\n- "))
     }

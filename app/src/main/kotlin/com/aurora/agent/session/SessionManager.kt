@@ -137,6 +137,21 @@ class SessionManager(
     internal val connectorHub = AppGraph.connectors(app)
     internal val plugins = AppGraph.plugins(app)
 
+    /**
+     * Observing hooks. Events fire from the chat; enabled and already-approved plugins' tools run
+     * in the background. A hook tool's workspace is the one of the chat the event came from.
+     */
+    internal val hooks = com.aurora.agent.plugins.PluginHooks(
+        app, plugins, plugins.store, scope,
+        workspacePath = { chatId ->
+            chatId?.let { sessionId ->
+                session(sessionId)?.workspace()?.let { ws ->
+                    com.aurora.agent.tools.WorkspaceFs.realPathOf(ws.treeUri)
+                }
+            }
+        },
+    )
+
     /** Mode used by the offline demo and chats without a workspace. */
     private val _demoMode = MutableStateFlow(PermissionMode.ASK)
     val demoMode: StateFlow<PermissionMode> = _demoMode.asStateFlow()

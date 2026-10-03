@@ -3,6 +3,7 @@ package com.aurora.agent.ui.chat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -35,11 +37,15 @@ import androidx.compose.ui.unit.sp
 import com.aurora.agent.model.Attachment
 import com.aurora.agent.model.ModelInfo
 import com.aurora.agent.model.QueuedSteer
+import com.aurora.agent.plugins.PluginQuickAction
 import com.aurora.agent.ui.theme.Aurora
 import com.aurora.agent.ui.theme.glass
 
+/** One quick-action chip a plugin adds above the composer. */
+data class ComposerAction(val pluginId: String, val pluginName: String, val action: PluginQuickAction)
+
 /**
- * Composer: attachment strip, then [attach] [text] [stop] [send / steer].
+ * Composer: quick-action chips, attachment strip, then [attach] [text] [stop] [send / steer].
  * While the agent runs, send becomes "Steer" and Stop appears next to it.
  */
 @Composable
@@ -54,9 +60,12 @@ fun InputBar(
     onRemoveAttachment: (String) -> Unit,
     onSend: () -> Unit,
     onStop: () -> Unit,
+    quickActions: List<ComposerAction> = emptyList(),
+    onQuickAction: (ComposerAction) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (quickActions.isNotEmpty()) QuickActionStrip(quickActions, onQuickAction)
         AttachmentStrip(attachments, model, onRemoveAttachment)
 
         Row(
@@ -138,10 +147,33 @@ fun InputBar(
     }
 }
 
+/** The strip of plugin quick actions above the composer; tapping one runs its tool. */
+@Composable
+private fun QuickActionStrip(actions: List<ComposerAction>, onTap: (ComposerAction) -> Unit) {
+    Row(
+        Modifier
+            .padding(horizontal = 12.dp)
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        for (a in actions) {
+            Row(
+                Modifier
+                    .glass(RoundedCornerShape(50), tint = 0.5f, glow = Aurora.Cyan)
+                    .clickable { onTap(a) }
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(a.action.name, style = MaterialTheme.typography.labelMedium, color = Aurora.Ink)
+            }
+        }
+    }
+}
+
 /** Steers that are waiting for the current tool call to finish. Editable until delivered. */
 @Composable
-fun QueuePanel(
-    queue: List<QueuedSteer>,
+fun QueuePanel(    queue: List<QueuedSteer>,
     onEdit: (String) -> Unit,
     onCancel: (String) -> Unit,
     modifier: Modifier = Modifier,

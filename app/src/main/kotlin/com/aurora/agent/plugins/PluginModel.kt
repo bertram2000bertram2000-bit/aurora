@@ -30,6 +30,14 @@ object PluginLimits {
     const val RUN_TIMEOUT_MIN = 1
     const val RUN_TIMEOUT_MAX = 600
     const val MANIFEST_SCHEMA = 1
+    const val PAGE_MAX_BYTES = 64 * 1024
+    const val PAGE_DEPTH_MAX = 8
+    const val PAGE_NODES_MAX = 400
+    const val QUICK_ACTIONS_MAX = 12
+    const val HOOKS_MAX = 16
+    const val PRESETS_MAX = 12
+    const val PRESET_NAME_MAX = 40
+    const val PRESET_MODEL_MAX = 200
 }
 
 /** The permissions a plugin may declare. The user sees these on first use and on import. */
@@ -131,14 +139,85 @@ data class PluginSettingField(
     }
 }
 
-/** The declarative UI contribution (L3 draws it later; M1 only validates the shape). */
-data class PluginUi(val page: String?, val quickActions: List<JSONObject>) {
+/** One quick-action chip in the chat: [name] shows, [tool] runs, [args] are its arguments. */
+data class PluginQuickAction(val name: String, val tool: String, val args: JSONObject?) {
+    fun toJson(): JSONObject {
+        val o = JSONObject().put("name", name).put("tool", tool)
+        args?.let { o.put("args", it) }
+        return o
+    }
+
+    companion object {
+        fun from(o: JSONObject) = PluginQuickAction(
+            name = o.optString("name", ""),
+            tool = o.optString("tool", ""),
+            args = o.optJSONObject("args"),
+        )
+    }
+}
+
+/**
+ * An observing hook: when [event] fires, run [tool] in the background with the event as its
+ * arguments. Events are the fixed [EVENT_IDS]; hooks never block the chat.
+ */
+data class PluginHook(val event: String, val tool: String) {
+    fun toJson(): JSONObject = JSONObject().put("event", event).put("tool", tool)
+
+    companion object {
+        val EVENT_IDS = setOf("onMessageSent", "onAnswerRendered", "onToolResult", "onChatCreated")
+
+        fun from(o: JSONObject) = PluginHook(
+            event = o.optString("event", ""),
+            tool = o.optString("tool", ""),
+        )
+    }
+}
+
+/** The theme contribution: named colour slots, hex only ([SLOT_IDS] are the names the app draws). */
+data class PluginTheme(val colors: Map<String, String>) {
+    fun toJson(): JSONObject {
+        val c = JSONObject()
+        for ((key, value) in colors) c.put(key, value)
+        return JSONObject().put("colors", c)
+    }
+
+    companion object {
+        /** The 13 slots a theme may set; every one is a colour the stock palette draws somewhere. */
+        val SLOT_IDS = setOf(
+            "bg", "ink", "ink_dim", "ink_faint", "magenta", "violet", "cyan", "peach", "mint", "amber", "danger",
+            "panel", "code_bg",
+        )
+
+        fun from(o: JSONObject): PluginTheme {
+            val colors = LinkedHashMap<String, String>()
+            val c = o.optJSONObject("colors")
+            if (c != null) for (key in c.keys()) colors[key] = c.optString(key, "")
+            return PluginTheme(colors)
+        }
+    }
+}
+
+/** One model-preset chip: [name] shows, [model] is matched against the fetched lists, [reasoning] a level id. */
+data class PluginPreset(val name: String, val model: String, val reasoning: String) {
+    fun toJson(): JSONObject = JSONObject().put("name", name).put("model", model).put("reasoning", reasoning)
+
+    companion object {
+        fun from(o: JSONObject) = PluginPreset(
+            name = o.optString("name", ""),
+            model = o.optString("model", ""),
+            reasoning = o.optString("reasoning", ""),
+        )
+    }
+}
+
+/** The declarative UI contribution: the page file to draw and the chat's quick-action chips. */
+data class PluginUi(val page: String?, val quickActions: List<PluginQuickAction>) {
     fun toJson(): JSONObject {
         val o = JSONObject()
         page?.let { o.put("page", it) }
         if (quickActions.isNotEmpty()) {
             val a = JSONArray()
-            quickActions.forEach { a.put(it) }
+            quickActions.forEach { a.put(it.toJson()) }
             o.put("quick_actions", a)
         }
         return o
@@ -146,9 +225,9 @@ data class PluginUi(val page: String?, val quickActions: List<JSONObject>) {
 
     companion object {
         fun from(o: JSONObject): PluginUi {
-            val actions = ArrayList<JSONObject>()
+            val actions = ArrayList<PluginQuickAction>()
             val a = o.optJSONArray("quick_actions")
-            if (a != null) for (i in 0 until a.length()) a.optJSONObject(i)?.let { actions.add(it) }
+            if (a != null) for (i in 0 until a.length()) a.optJSONObject(i)?.let { actions.add(PluginQuickAction.from(it)) }
             return PluginUi(if (o.has("page")) o.optString("page", "") else null, actions)
         }
     }
@@ -160,6 +239,9 @@ data class PluginContributions(
     val prompt: PluginPrompt?,
     val settings: List<PluginSettingField>,
     val ui: PluginUi?,
+    val hooks: List<PluginHook>,
+    val theme: PluginTheme?,
+    val presets: List<PluginPreset>,
 ) {
     fun toJson(): JSONObject {
         val o = JSONObject()
@@ -175,6 +257,17 @@ data class PluginContributions(
             o.put("settings", a)
         }
         ui?.let { o.put("ui", it.toJson()) }
+        if (hooks.isNotEmpty()) {
+            val a = JSONArray()
+            hooks.forEach { a.put(it.toJson()) }
+            o.put("hooks", a)
+        }
+        theme?.let { o.put("theme", it.toJson()) }
+        if (presets.isNotEmpty()) {
+            val a = JSONArray()
+            presets.forEach { a.put(it.toJson()) }
+            o.put("presets", a)
+        }
         return o
     }
 
@@ -186,11 +279,20 @@ data class PluginContributions(
             val settings = ArrayList<PluginSettingField>()
             val sa = o.optJSONArray("settings")
             if (sa != null) for (i in 0 until sa.length()) sa.optJSONObject(i)?.let { settings.add(PluginSettingField.from(it)) }
+            val hooks = ArrayList<PluginHook>()
+            val ha = o.optJSONArray("hooks")
+            if (ha != null) for (i in 0 until ha.length()) ha.optJSONObject(i)?.let { hooks.add(PluginHook.from(it)) }
+            val presets = ArrayList<PluginPreset>()
+            val pa = o.optJSONArray("presets")
+            if (pa != null) for (i in 0 until pa.length()) pa.optJSONObject(i)?.let { presets.add(PluginPreset.from(it)) }
             return PluginContributions(
                 tools = tools,
                 prompt = o.optJSONObject("prompt")?.let { PluginPrompt.from(it) },
                 settings = settings,
                 ui = o.optJSONObject("ui")?.let { PluginUi.from(it) },
+                hooks = hooks,
+                theme = o.optJSONObject("theme")?.let { PluginTheme.from(it) },
+                presets = presets,
             )
         }
     }

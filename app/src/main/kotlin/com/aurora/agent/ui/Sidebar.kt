@@ -94,10 +94,11 @@ import java.util.Locale
 /** How many recent chats the sidebar lists before pointing to the full chat list. */
 private const val RECENT_LIMIT = 60
 
-private val ProjectPalette = listOf(Aurora.Magenta, Aurora.Cyan, Aurora.Violet, Aurora.Peach, Aurora.Mint, Aurora.Amber)
-
-/** A project's color, stable for its id. */
-fun projectColor(id: String): Color = ProjectPalette[Math.floorMod(id.hashCode(), ProjectPalette.size)]
+/** A project's color, stable for its id; read at call time so a plugin theme re-tints it too. */
+fun projectColor(id: String): Color {
+    val palette = listOf(Aurora.Magenta, Aurora.Cyan, Aurora.Violet, Aurora.Peach, Aurora.Mint, Aurora.Amber)
+    return palette[Math.floorMod(id.hashCode(), palette.size)]
+}
 
 /**
  * The side panel: new chat, search, projects, recent chats with what they're doing right now, and

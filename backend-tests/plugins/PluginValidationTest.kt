@@ -119,7 +119,10 @@ fun main() {
     ok("a ui page with .. is rejected", problems(rewrite(base, "\"contributes\": {", "\"contributes\": { \"ui\": { \"page\": \"../../x.json\" }, ")).isNotEmpty())
     ok("an unknown ui key is rejected", problems(rewrite(base, "\"contributes\": {", "\"contributes\": { \"ui\": { \"screen\": \"main\" }, ")).isNotEmpty())
     ok("a quick action without a name is rejected", problems(rewrite(base, "\"contributes\": {", "\"contributes\": { \"ui\": { \"quick_actions\": [{ \"tool\": \"x\" }] }, ")).isNotEmpty())
-    ok("an unknown contributes key is rejected", problems(rewrite(base, "\"contributes\": {", "\"contributes\": { \"hooks\": [], ")).isNotEmpty())
+    ok("a quick action whose tool is not the plugin's is rejected", problems(rewrite(base, "\"contributes\": {", "\"contributes\": { \"ui\": { \"quick_actions\": [{ \"name\": \"Go\", \"tool\": \"ghost\" }] }, ")).isNotEmpty())
+    ok("a quick action naming the plugin's own tool passes", problems(rewrite(base, "\"contributes\": {", "\"contributes\": { \"ui\": { \"quick_actions\": [{ \"name\": \"Go\", \"tool\": \"pdf_text\", \"args\": {\"path\": \"a\"} }] }, ")).isEmpty())
+    ok("a quick action with non-object args is rejected", problems(rewrite(base, "\"contributes\": {", "\"contributes\": { \"ui\": { \"quick_actions\": [{ \"name\": \"Go\", \"tool\": \"pdf_text\", \"args\": [1] }] }, ")).isNotEmpty())
+    ok("an unknown contributes key is rejected", problems(rewrite(base, "\"contributes\": {", "\"contributes\": { \"sidebar\": [], ")).isNotEmpty())
 
     // The argument schema's shape: only what a tool call can actually use.
     fun schemaProblems(inner: String) = problems(manifest(toolsJson = """[{"name":"t","description":"x","schema":$inner,"kind":"READ","run":{"runtime":"python","entry":"a.py","timeout_sec":5}}]"""))

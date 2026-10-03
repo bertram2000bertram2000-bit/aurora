@@ -141,6 +141,15 @@ class ChatSession internal constructor(
     /** Waiting on the user: a permission prompt or an unanswered question. */
     val awaitingApproval: Boolean get() = approvals.isNotEmpty() || questions.isNotEmpty()
 
+    // Observing hooks: a new session object exists (a new chat, a subagent, or one being loaded).
+    // Fired through the manager so the boot window and safe mode silence it like every plugin tool.
+    init {
+        mgr.hooks.fire(
+            com.aurora.agent.plugins.PluginHooks.ON_CHAT_CREATED, id,
+            org.json.JSONObject().put("chat_id", id).put("subagent", isSubagent),
+        )
+    }
+
     /** Shows an ask_user card and suspends until it's answered, skipped, or [timeoutSec] runs out. */
     internal suspend fun awaitAnswer(toolId: String, timeoutSec: Int): AskOutcome {
         val answer = CompletableDeferred<String?>()
@@ -233,6 +242,10 @@ class ChatSession internal constructor(
             )
         }
         persist()
+        mgr.hooks.fire(
+            com.aurora.agent.plugins.PluginHooks.ON_MESSAGE_SENT, id,
+            org.json.JSONObject().put("chat_id", id).put("text", t.take(4_000)).put("attachments", atts.size),
+        )
         startAgent()
     }
 
@@ -519,6 +532,7 @@ class ChatSession internal constructor(
         parts += device
         parts += mgr.systemTools()
         parts += com.aurora.agent.tools.PhoneTools(mgr.phoneBackend) { mgr.settings() }
+        parts += com.aurora.agent.tools.SourceTools(mgr.app)
         parts += com.aurora.agent.tools.SafetyTools(mgr.app) { workspace()?.let { com.aurora.agent.tools.WorkspaceFs.realPathOf(it.treeUri) } }
         parts += mgr.locationTools()
         parts += ArtifactTools(mgr.artifacts, id)
@@ -532,6 +546,7 @@ class ChatSession internal constructor(
         parts += ConnectorTools(mgr.connectorHub) { mgr.settings() }
         // Plugins last: a built-in keeps its name even if a plugin tried for it (the validator refuses that anyway).
         val builtIns = parts.flatMap { p -> p.specs.map { it.name } }.toSet()
+        mgr.plugins.noteBuiltInToolNames(builtIns)
         val pluginStore = mgr.plugins.store
         parts += com.aurora.agent.plugins.PluginAdminTools(mgr.plugins, pluginStore) { builtIns }
         parts += com.aurora.agent.plugins.PluginTools(
@@ -1016,6 +1031,12 @@ class ChatSession internal constructor(
                 outcome.map?.let { m -> updateTool(call.id) { it.copy(map = m) } }
                 if (outcome.images.isNotEmpty()) updateTool(call.id) { it.copy(images = outcome.images) }
                 if (ws != null) logAudit(ws, call.name, call.args, if (outcome.isError) "ERROR" else "DONE", outcome.summary)
+                mgr.hooks.fire(
+                    com.aurora.agent.plugins.PluginHooks.ON_TOOL_RESULT, id,
+                    org.json.JSONObject().put("chat_id", id).put("tool", call.name)
+                        .put("status", if (outcome.isError) "error" else "done")
+                        .put("summary", outcome.summary.take(300)).put("output", outcome.output.take(2_000)),
+                )
                 if (outcome.isError) {
                     DebugLog.warn(
                         "tool", "${call.name} failed",
@@ -1245,9 +1266,21 @@ class ChatSession internal constructor(
             return
         }
         lastRunClean = clean
+        if (clean) fireAnswerRendered()
         mgr.onActivity(this, null)
         // A job may have finished while the last request was still being answered.
         maybeWake()
+    }
+
+    /** The run ended with a finished answer: let observing hooks see it (never blocking anything). */
+    private fun fireAnswerRendered() {
+        val last = _state.value.messages.lastOrNull { it.role == Role.ASSISTANT } ?: return
+        val text = last.blocks.filterIsInstance<TextBlock>().joinToString("\n\n") { it.text }.trim()
+        if (text.isEmpty()) return
+        mgr.hooks.fire(
+            com.aurora.agent.plugins.PluginHooks.ON_ANSWER_RENDERED, id,
+            org.json.JSONObject().put("chat_id", id).put("text", text.take(8_000)).put("model", last.modelKey ?: ""),
+        )
     }
 
     private val saves = kotlinx.coroutines.channels.Channel<ChatUiState>(kotlinx.coroutines.channels.Channel.CONFLATED)
