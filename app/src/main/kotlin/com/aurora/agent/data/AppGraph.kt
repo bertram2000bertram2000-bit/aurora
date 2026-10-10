@@ -59,6 +59,9 @@ object AppGraph {
             sessionsRef ?: SessionManager(context.applicationContext as Application).also { sessionsRef = it }
         }
 
+    /** The live chats if the app process already created them; never creates them (a notification button must not start a session). */
+    fun sessionsOrNull(): SessionManager? = sessionsRef
+
     /** Detached Termux jobs Aurora is still waiting for (see [DurableJobStore]). */
     fun durableJobs(context: Context): DurableJobStore =
         durableJobsRef ?: synchronized(this) {

@@ -24,6 +24,21 @@ class AndroidPhoneBackend(private val context: Context) : PhoneBackend {
         )
     }
 
+    override fun appPackage(): String = context.packageName
+
+    override suspend fun displayStart(width: Int, height: Int, dpi: Int): Int = SystemAccess.displayCreate(context, width, height, dpi)
+
+    override suspend fun displayStop() = SystemAccess.displayDestroy(context)
+
+    override suspend fun displayShot(): com.aurora.agent.model.Attachment {
+        val bytes = SystemAccess.displayShot(context)
+        val f = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val dir = java.io.File(context.filesDir, "tool-images").apply { mkdirs() }
+            java.io.File(dir, "background-" + newId() + ".jpg").apply { writeBytes(bytes) }
+        }
+        return com.aurora.agent.model.Attachment(newId(), android.net.Uri.fromFile(f).toString(), f.name, "image/jpeg", f.length(), com.aurora.agent.model.AttachmentKind.IMAGE)
+    }
+
     override suspend fun termux(command: String, timeoutSec: Int): ShellOut {
         val r = TermuxRunner.run(context, command, null, timeoutSec)
         return ShellOut(r.exitCode, r.stdout, r.stderr, r.error, r.exitCode == 124, r.stdoutTruncated)

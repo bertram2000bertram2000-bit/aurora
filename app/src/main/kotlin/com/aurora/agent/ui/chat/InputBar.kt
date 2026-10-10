@@ -163,7 +163,7 @@ fun InputBar(
 /**
  * The composer's text box. A plain EditText, because only views can take images from the keyboard: the keyboard offers a
  * picture to the app through the view's content-receive listener, and Compose's text field never registers for that, so
- * keyboards such as Yandex's report "can't paste images in this app". Restricted to image/* so text keeps its usual path.
+ * keyboards such as Yandex's report "can't paste images in this app". Restricted to image MIME types so text keeps its usual path.
  */
 private class ComposerField(context: Context) : EditText(context) {
     /** Called with the typed text on every change from the user. */
@@ -228,7 +228,8 @@ private fun QuickActionStrip(actions: List<ComposerAction>, onTap: (ComposerActi
 
 /** Steers that are waiting for the current tool call to finish. Editable until delivered. */
 @Composable
-fun QueuePanel(    queue: List<QueuedSteer>,
+fun QueuePanel(
+    queue: List<QueuedSteer>,
     onEdit: (String) -> Unit,
     onCancel: (String) -> Unit,
     modifier: Modifier = Modifier,

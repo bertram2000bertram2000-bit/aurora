@@ -7,7 +7,7 @@ cd "$project_dir"
 test_dir=${AURORA_TEST_CACHE:-${TMPDIR:-/tmp}/aurora-kotlin-tests}
 mkdir -p "$test_dir"
 only=${1:-}
-groups="safety search termux jobs governor directstore workspace phone reply reasoning plugins source attachments"
+groups="safety search termux jobs governor directstore workspace phone reply reasoning plugins source attachments context approval"
 if [ -n "$only" ] && ! printf '%s\n' $groups | grep -qx "$only"; then
   echo "unknown group: $only (groups: $groups)"
   exit 2
@@ -61,7 +61,7 @@ fi
 if want phone; then
   # Screen reading, the step language, Termux:API actions, the toolbox (ScreenUiTest) and the three tools against a scripted phone
   # (PhoneToolsTest). The real model, tool framework and tool files are compiled; AndroidPhoneBackend only has to compile here.
-  compile "$src/model/Model.kt" "$src/model/Providers.kt" "$src/model/ReasoningLevel.kt" "$src/provider/UsageMath.kt" "$src/tools/Tools.kt" "$src/tools/ScreenUi.kt" "$src/tools/PhoneActions.kt" "$src/tools/PhoneTools.kt" "$src/tools/AndroidPhoneBackend.kt" backend-tests/phone/*.kt -d "$test_dir/phone.jar"
+  compile "$src/model/Model.kt" "$src/model/Providers.kt" "$src/model/ReasoningLevel.kt" "$src/provider/UsageMath.kt" "$src/tools/Tools.kt" "$src/tools/ScreenUi.kt" "$src/tools/PhoneActions.kt" "$src/tools/DeviceControl.kt" "$src/tools/PhoneTools.kt" "$src/tools/AndroidPhoneBackend.kt" backend-tests/phone/*.kt -d "$test_dir/phone.jar"
   for suite in ScreenUiTest PhoneToolsTest; do java -cp "$test_dir/phone.jar:$test_dir/*" "${suite}Kt"; done
 fi
 if want reply; then
@@ -122,4 +122,15 @@ if want attachments; then
   compile "$src/provider/Turns.kt" "$src/model/Model.kt" "$src/model/Providers.kt" "$src/model/ReasoningLevel.kt" "$src/provider/UsageMath.kt" \
     backend-tests/attachments/StubsAndroidNet.kt backend-tests/attachments/TurnsAttachmentTest.kt -d "$test_dir/turns-attachments.jar"
   java -cp "$test_dir/turns-attachments.jar:$test_dir/*" TurnsAttachmentTestKt
+fi
+if want context; then
+  # The context ring: fill from the last request's reported size, colour thresholds, rewinds, unknown windows, cost and cache saving.
+  compile "$src/model/ContextStats.kt" "$src/model/Model.kt" "$src/model/Providers.kt" "$src/model/ReasoningLevel.kt" "$src/provider/UsageMath.kt" \
+    backend-tests/context/ContextStatsTest.kt -d "$test_dir/context.jar"
+  java -cp "$test_dir/context.jar:$test_dir/*" ContextStatsTestKt
+fi
+if want approval; then
+  # The approval notification: one id per waiting request, distinct Accept and Deny addresses, short text.
+  compile "$src/service/ApprovalNotice.kt" backend-tests/approval/ApprovalNoticeTest.kt -d "$test_dir/approval.jar"
+  java -cp "$test_dir/approval.jar:$test_dir/*" ApprovalNoticeTestKt
 fi

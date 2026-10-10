@@ -146,6 +146,11 @@ object TermuxRunner {
         return TermuxResult(null, "", "", why, false)
     }
 
+    /** Starts the Aurora bridge in Termux through the RUN_COMMAND route (the bridge itself can't be asked while it is down). */
+    internal suspend fun startBridge(context: Context): TermuxResult = runViaIntent(
+        context, "[ -f ~/.aurora/bridge.py ] && (nohup python ~/.aurora/bridge.py >/dev/null 2>&1 &); sleep 1; true", null, 20,
+    )
+
     private suspend fun runViaIntent(context: Context, command: String, workdir: String?, timeoutSec: Int): TermuxResult {
         val id = newId()
         val done = CompletableDeferred<Bundle?>()
@@ -477,6 +482,23 @@ object TermuxBridge {
         trustFor30s()
         DebugLog.info("termux", "Bridge updated to version ${h.version}")
         return "ok"
+    }
+
+    /**
+     * Makes sure the bridge is running: a no-op when it answers, otherwise starts it through Termux's RUN_COMMAND permission (only
+     * if Termux was set up before and the permission is granted) and waits a few seconds for it to answer.
+     */
+    suspend fun ensureRunning(context: Context): Boolean {
+        if (health(context) != null) return true
+        if (!everSeen(context)) return false // never set up: there is nothing to start
+        TermuxRunner.problem(context)?.let { DebugLog.info("termux", "Bridge not started automatically: $it"); return false }
+        runCatching { kotlinx.coroutines.withTimeoutOrNull(25_000) { TermuxRunner.startBridge(context) } }
+        repeat(12) {
+            delay(1000)
+            if (health(context) != null) { DebugLog.info("termux", "Bridge started when Aurora opened"); return true }
+        }
+        DebugLog.warn("termux", "Bridge didn't start when Aurora opened")
+        return false
     }
 
     suspend fun run(context: Context, command: String, workdir: String?, timeoutSec: Int): TermuxResult {

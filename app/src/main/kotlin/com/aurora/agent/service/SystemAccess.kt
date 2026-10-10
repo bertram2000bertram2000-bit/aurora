@@ -82,6 +82,11 @@ object SystemAccess {
             throw e
         }
     }
+    /** Connects the bridge ahead of the first command, so it is ready when the agent needs it. Does nothing without permission. */
+    suspend fun warmUp(context: Context) {
+        if (status().permitted) bridge(context)
+    }
+
     suspend fun run(context: Context, id: String, command: String, cwd: String?, seconds: Int): JSONObject {
         val remote = bridge(context)
         return cancellableCall(remote, id) { JSONObject(remote.runCommand(id, command, cwd, seconds)) }
@@ -89,6 +94,19 @@ object SystemAccess {
     suspend fun screenshot(context: Context, id: String): ByteArray {
         val remote = bridge(context)
         return cancellableCall(remote, id) { remote.screenshot(id) }
+    }
+    /** Creates the invisible second screen in the bridge and returns its display number. */
+    suspend fun displayCreate(context: Context, width: Int, height: Int, dpi: Int): Int {
+        val remote = bridge(context)
+        return withContext(Dispatchers.IO) { remote.displayCreate(width, height, dpi) }
+    }
+    suspend fun displayShot(context: Context): ByteArray {
+        val remote = bridge(context)
+        return withContext(Dispatchers.IO) { remote.displayShot() }
+    }
+    suspend fun displayDestroy(context: Context) {
+        val remote = bridge(context)
+        withContext(Dispatchers.IO) { remote.displayDestroy() }
     }
     private suspend fun <T> cancellableCall(remote: ISystemBridge, id: String, block: () -> T): T =
         suspendCancellableCoroutine { cont ->

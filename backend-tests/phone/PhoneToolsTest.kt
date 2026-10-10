@@ -1,6 +1,8 @@
 import com.aurora.agent.data.Settings
 import com.aurora.agent.model.ModelEvent
 import com.aurora.agent.model.PermissionMode
+import com.aurora.agent.tools.ControlRisk
+import com.aurora.agent.tools.DeviceControl
 import com.aurora.agent.tools.Gate
 import com.aurora.agent.tools.PhoneBackend
 import com.aurora.agent.tools.PhoneTools
@@ -38,6 +40,18 @@ private class FakePhone : PhoneBackend {
     var termuxHandler: (String) -> ShellOut = { ShellOut(0, "", "") }
 
     override fun systemProblem(): String? = problem
+
+    var displayFails: String? = null
+    var displayStarts = 0
+    var displayStops = 0
+    override suspend fun displayStart(width: Int, height: Int, dpi: Int): Int {
+        displayFails?.let { throw IllegalStateException(it) }
+        displayStarts++
+        return 7
+    }
+    override suspend fun displayStop() { displayStops++ }
+    override suspend fun displayShot(): com.aurora.agent.model.Attachment =
+        com.aurora.agent.model.Attachment("a1", "file:///x.jpg", "x.jpg", "image/jpeg", 10, com.aurora.agent.model.AttachmentKind.IMAGE)
 
     override suspend fun system(command: String, timeoutSec: Int): ShellOut {
         system.add(command)
@@ -86,12 +100,12 @@ private suspend fun body() {
     // ---------------------------------------------------------------- the tools and their schemas
     val phone = FakePhone()
     val tools = PhoneTools(phone, settings)
-    ok("three tools", tools.specs.map { it.name } == listOf("screen_ui", "phone", "ensure_tools"))
+    ok("five tools", tools.specs.map { it.name } == listOf("screen_ui", "background_display", "device_control", "phone", "ensure_tools"))
     val actionsProp = tools.specs[0].schema.optJSONObject("properties")!!.optJSONObject("actions")!!
     ok("actions is an array of strings", actionsProp.optString("type") == "array" && actionsProp.optJSONObject("items")!!.optString("type") == "string")
-    ok("phone requires its action", tools.specs[1].schema.optJSONArray("required")!!.optString(0) == "action")
-    ok("the descriptions are short enough to carry on every request", tools.specs.sumOf { it.description.length + it.schema.toString().length } < 6500, tools.specs.sumOf { it.description.length + it.schema.toString().length })
-    ok("the app's tool catalog knows them", ToolCatalog.kind("screen_ui") == ToolKind.EXEC && ToolCatalog.kind("ensure_tools") == ToolKind.EXEC)
+    ok("phone requires its action", tools.specs.first { it.name == "phone" }.schema.optJSONArray("required")!!.optString(0) == "action")
+    ok("the descriptions are short enough to carry on every request", tools.specs.sumOf { it.description.length + it.schema.toString().length } < 10500, tools.specs.sumOf { it.description.length + it.schema.toString().length })
+    ok("the app's tool catalog knows them", ToolCatalog.kind("screen_ui") == ToolKind.EXEC && ToolCatalog.kind("device_control") == ToolKind.EXEC && ToolCatalog.kind("ensure_tools") == ToolKind.EXEC)
     ok("installing gets a long time limit", timeoutFor("ensure_tools", "{}", Settings(), false) >= 600)
     ok("screen_ui gets at least a minute", timeoutFor("screen_ui", "{}", Settings(toolTimeoutSec = 30), false) >= 60)
 
@@ -254,4 +268,143 @@ private suspend fun body() {
     pv = te.preview(call("ensure_tools", "tools" to listOf("node"), "install" to true))
     ok("the approval card shows the install command", pv.map { it.text } == listOf("Installs in Termux whatever of these is missing:", "pkg install -y nodejs-lts"), pv.map { it.text })
     ok("undo has nothing to do", te.undo("x") == "Nothing to undo.")
+
+    // ---------------------------------------------------------------- touch input through the tool
+    val pt = FakePhone(); val tt = PhoneTools(pt, settings)
+    r = tt.execute(call("screen_ui", "actions" to listOf("tap 50% 50%", "hold 100 200 1000", "double_tap 10% 10%", "drag 100 900 100 300", "touch down 5 6", "touch move 5 60", "touch up 5 60", "combo ctrl+a", "clear"), "look" to false))
+    ok("touch steps run as one shell call", !r.isError && pt.system.size == 2 && pt.system[0] == "wm size", pt.system.toString())
+    val script = pt.system.last()
+    ok("percent taps become pixels of the real screen", script.contains("input tap 539 1109"), script)
+    ok("hold stays on the spot for its time", script.contains("input swipe 100 200 100 200 1000"))
+    ok("a double tap is two taps", script.contains("input tap 107 221\ninput tap 107 221"), script)
+    ok("drag uses drag and drop", script.contains("input draganddrop 100 900 100 300 800"))
+    ok("raw touch events go in order", script.indexOf("input motionevent DOWN 5 6") in 0 until script.indexOf("input motionevent MOVE 5 60") && script.indexOf("input motionevent MOVE 5 60") < script.indexOf("input motionevent UP 5 60"), script)
+    ok("combo presses the keys together", script.contains("input keycombination 113 29"))
+    ok("clear selects all and deletes", script.contains("input keycombination 113 29\ninput keyevent 67"), script)
+    ok("every touch step is reported", r.output.contains("2. hold 100 200 1000 → done") && r.output.contains("9. clear → done"), r.output)
+
+    val pa = FakePhone(); val ta = PhoneTools(pa, settings)
+    r = ta.execute(call("screen_ui", "actions" to listOf("open_app com.android.settings", "aurora"), "look" to false))
+    ok("aurora can't come back when its name is unknown", r.isError && r.output.contains("package name isn't known"), r.output)
+    class OwnPhone : PhoneBackend by pa { override fun appPackage(): String = "com.aurora.agent" }
+    val po = OwnPhone(); val to = PhoneTools(po, settings)
+    r = to.execute(call("screen_ui", "actions" to listOf("aurora"), "look" to false))
+    ok("aurora brings the app back with its launcher", !r.isError && pa.system.last().startsWith("monkey -p com.aurora.agent -c android.intent.category.LAUNCHER 1"), pa.system.toString())
+    ok("and says so", r.output.contains("Aurora is in front again"), r.output)
+
+    // ---------------------------------------------------------------- device_control
+    val pd = FakePhone(); val td = PhoneTools(pd, settings)
+    ok("reading never asks", modes.all { gate(call("device_control", "action" to "foreground"), it) == Gate.ALLOW && gate(call("device_control", "action" to "screen_info"), it) == Gate.ALLOW })
+    ok("a read-out of the volume never asks", modes.all { gate(call("device_control", "action" to "volume"), it) == Gate.ALLOW })
+    ok("brightness follows the command rules", modes.all { gate(call("device_control", "action" to "brightness", "value" to "100"), it) == gateFor(ToolKind.EXEC, it) })
+    ok("Wi-Fi always asks and is blocked in read-only", gate(call("device_control", "action" to "wifi", "value" to "off"), PermissionMode.FULL_AUTO) == Gate.ASK && gate(call("device_control", "action" to "wifi", "value" to "off"), PermissionMode.READ_ONLY) == Gate.BLOCK)
+    ok("mobile data and airplane mode always ask too", listOf("mobile_data", "airplane").all { gate(call("device_control", "action" to it, "value" to "off"), PermissionMode.FULL_AUTO) == Gate.ASK })
+    ok("a malformed call simply fails when run", gate(call("device_control", "action" to "wifi"), PermissionMode.FULL_AUTO) == Gate.ALLOW && td.execute(call("device_control", "action" to "wifi")).isError)
+    r = td.execute(call("device_control", "action" to "brightness", "value" to "128"))
+    ok("brightness runs two settings", !r.isError && pd.system.last() == "settings put system screen_brightness_mode 0\nsettings put system screen_brightness 128" && r.output == "Done: Brightness 128 of 255.", pd.system.toString() + r.output)
+    r = td.execute(call("device_control", "action" to "force_stop", "package" to "com.example.app; reboot"))
+    ok("a package with shell syntax never reaches the shell", r.isError && pd.system.none { it.contains("reboot") }, r.output)
+    pd.systemHandler = { c -> if (c.startsWith("dumpsys activity")) ShellOut(0, "  mResumedActivity: ActivityRecord{1 u0 com.android.settings/.Settings t5}\n", "") else null }
+    r = td.execute(call("device_control", "action" to "foreground"))
+    ok("foreground returns what the phone said", !r.isError && r.output.contains("com.android.settings"), r.output)
+    pd.systemHandler = { c -> if (c.startsWith("svc wifi")) ShellOut(0, "", "Exception occurred while executing 'wifi': SecurityException") else null }
+    r = td.execute(call("device_control", "action" to "wifi", "value" to "on"))
+    ok("a refusal printed on stderr is not reported as success", r.isError && r.output.contains("SecurityException"), r.output)
+    pd.systemHandler = { null }
+    pd.problem = "Shizuku is not running. Connect it in Settings → Device access."
+    r = td.execute(call("device_control", "action" to "screen", "value" to "off"))
+    ok("without Shizuku nothing is run", r.isError && r.output.contains("Settings → Device access"), r.output)
+    pd.problem = null
+    val pg = FakePhone(); val tg = PhoneTools(object : PhoneBackend by pg { override fun appPackage(): String = "com.aurora.agent" }, settings)
+    r = tg.execute(call("device_control", "action" to "force_stop", "package" to "com.aurora.agent"))
+    ok("Aurora can't stop itself", r.isError && r.output.contains("Aurora itself") && pg.system.isEmpty(), r.output)
+    r = tg.execute(call("device_control", "action" to "force_stop", "package" to "com.aurora.agent.debug"))
+    ok("nor its debug build", r.isError && pg.system.isEmpty(), r.output)
+    var pv2 = td.preview(call("device_control", "action" to "wifi", "value" to "off"))
+    ok("the approval card names the change", pv2.map { it.text } == listOf("Phone setting (Shizuku)", "Wi-Fi off"), pv2.map { it.text })
+    ok("the running line says what is happening", td.runningSummary(call("device_control", "action" to "rotation", "value" to "landscape")) == "Phone: Rotation locked to landscape")
+
+    // the builder on its own
+    fun built(a: String, vararg kv: Pair<String, String>) = DeviceControl.build(a, kv.toMap())
+    fun badDc(a: String, vararg kv: Pair<String, String>) = try { DeviceControl.build(a, kv.toMap()); null } catch (e: IllegalArgumentException) { e.message }
+    ok("wifi on", built("wifi", "value" to "on").command == "svc wifi enable")
+    ok("words for on and off are understood", listOf("ON", "true", "enable", "1").all { DeviceControl.onOff(it) == true } && listOf("Off", "false", "disable", "0").all { DeviceControl.onOff(it) == false } && DeviceControl.onOff("maybe") == null)
+    ok("airplane mode", built("airplane", "value" to "off").command == "cmd connectivity airplane-mode disable")
+    ok("dnd total is none", built("dnd", "value" to "total").command == "cmd notification set_dnd none")
+    ok("an unknown dnd mode lists the choices", badDc("dnd", "value" to "loud")?.contains("off, priority, alarms or total") == true)
+    ok("brightness auto", built("brightness", "value" to "auto").command == "settings put system screen_brightness_mode 1")
+    ok("brightness out of range is refused", badDc("brightness", "value" to "300") != null && badDc("brightness", "value" to "-1") != null && badDc("brightness", "value" to "; reboot") != null)
+    ok("rotation lock", built("rotation", "value" to "reverse_landscape").command.endsWith("user_rotation 3") && built("rotation", "value" to "auto").command == "settings put system accelerometer_rotation 1")
+    ok("volume defaults to music", built("volume", "value" to "7").command == "cmd media_session volume --stream 3 --set 7")
+    ok("volume names a stream", built("volume", "value" to "3", "stream" to "alarm").command.contains("--stream 4"))
+    ok("volume without a value reads", built("volume").let { it.risk == ControlRisk.READ && it.command.endsWith("--get") })
+    ok("a bad volume stream or level is refused", badDc("volume", "stream" to "x") != null && badDc("volume", "value" to "99") != null)
+    ok("animations off sets three scales to 0", built("animations", "value" to "off").command.lines().let { l -> l.size == 3 && l.all { it.endsWith(" 0") && it.startsWith("settings put global ") } })
+    ok("screen off is the sleep key", built("screen", "value" to "off").command == "input keyevent 223" && built("screen", "value" to "on").command == "input keyevent 224")
+    ok("stay awake", built("stay_awake", "value" to "on").command == "svc power stayon true")
+    ok("force_stop with a good package", built("force_stop", "package" to "com.example.app").command == "am force-stop com.example.app")
+    ok("package names with shell syntax are refused", listOf("a b.c", "a.b;ls", "a.b\$(id)", "x", "a.b&&c.d", "").all { badDc("force_stop", "package" to it) != null })
+    ok("risks: only network changes are the strictest", built("wifi", "value" to "on").risk == ControlRisk.NETWORK && built("bluetooth", "value" to "on").risk == ControlRisk.EFFECT && built("foreground").risk == ControlRisk.READ)
+    ok("no action lists them all", badDc("")?.contains("wifi") == true && badDc("fly")?.contains("Unknown action") == true)
+    ok("every listed action builds with sensible input", DeviceControl.NAMES.all { n -> runCatching { DeviceControl.build(n, mapOf("value" to (if (n in setOf("brightness")) "10" else if (n == "dnd") "off" else if (n == "rotation") "auto" else if (n == "volume") "5" else "on"), "package" to "com.example.app")) }.isSuccess })
+
+    // ---------------------------------------------------------------- the background screen
+    val pb = FakePhone(); val tb = PhoneTools(pb, settings)
+    ok("a picture or status never needs more than the command rules", modes.all { gate(call("background_display", "action" to "status"), it) == Gate.ALLOW && gate(call("background_display", "action" to "start"), it) == gateFor(ToolKind.EXEC, it) && gate(call("background_display", "action" to "look"), it) == gateFor(ToolKind.EXEC, it) })
+    ok("the catalog knows it", ToolCatalog.kind("background_display") == ToolKind.EXEC)
+    r = tb.execute(call("background_display", "action" to "look"))
+    ok("looking before starting is explained", r.isError && r.output.contains("No background screen is open"), r.output)
+    r = tb.execute(call("background_display", "action" to "start"))
+    ok("start returns the display number and how to use it", !r.isError && r.output.contains("Background screen 7 is open (720x1280)") && r.output.contains("display=7"), r.output)
+    ok("start sets the resizable setting first and remembers the old one", pb.system.first() == "settings get global force_resizable_activities" && pb.system.contains("settings put global force_resizable_activities 1") && pb.displayStarts == 1, pb.system.toString())
+    r = tb.execute(call("background_display", "action" to "status"))
+    ok("status says it is open", r.output.contains("Background screen 7 is open"))
+    r = tb.execute(call("background_display", "action" to "look"))
+    ok("look returns a picture", !r.isError && r.images.size == 1, r.output)
+
+    pb.system.clear()
+    r = tb.execute(call("screen_ui", "display" to 7, "actions" to listOf("open_app com.android.settings", "tap 50% 50%", "key back", "type hi"), "look" to false))
+    ok("open_app on a display uses am start --display", pb.system.first().startsWith("am start --display 7 -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p com.android.settings"), pb.system.toString())
+    val blind = pb.system.last()
+    ok("input commands go to that display", blind.contains("input -d 7 tap 359 639") && blind.contains("input -d 7 keyevent 4") && blind.contains("input -d 7 text 'hi'"), blind)
+    ok("no input command is left on the main screen", blind.lines().none { it.startsWith("input ") && !it.startsWith("input -d 7 ") }, blind)
+    ok("the size comes from the open display, not wm size", pb.system.none { it == "wm size" || it.startsWith("wm size") }, pb.system.toString())
+    ok("steps on the display succeed", !r.isError, r.output)
+
+    pb.system.clear(); pb.dumpFailure = "ERROR: null root node returned by UiTestAutomationBridge."
+    r = tb.execute(call("screen_ui", "display" to 7, "actions" to listOf("key home")))
+    ok("when its text can't be read the note says so and a picture comes along", r.images.size == 1 && r.output.contains("Couldn't read the text of display 7") && !r.isError, r.output)
+    ok("the dump asked for that display", pb.system.any { it.contains("uiautomator dump --display 7 --compressed") }, pb.system.toString())
+    pb.dumpFailure = null
+    r = tb.execute(call("screen_ui", "display" to 7, "actions" to listOf("aurora"), "look" to false))
+    ok("the aurora step does not apply to a background screen", r.isError && r.output.contains("doesn't apply to a background screen"), r.output)
+    r = tb.execute(call("screen_ui", "display" to 0, "actions" to listOf("key home")))
+    ok("a bad display number is refused", r.isError && r.output.contains("display must be"), r.output)
+    pb.system.clear()
+    r = tb.execute(call("screen_ui", "actions" to listOf("tap 5 6"), "look" to false))
+    ok("without display everything is as before", pb.system.single() == "input tap 5 6\nsleep 0.35", pb.system.toString())
+
+    r = tb.execute(call("background_display", "action" to "stop"))
+    ok("stop closes it and puts the setting back", !r.isError && pb.displayStops >= 1 && pb.system.last().startsWith("settings "), pb.system.toString())
+    r = tb.execute(call("background_display", "action" to "status"))
+    ok("and status agrees", r.output == "No background screen is open.")
+
+    val pf = FakePhone().also { it.displayFails = "Android refused the background screen (SecurityException)" }; val tf = PhoneTools(pf, settings)
+    r = tf.execute(call("background_display", "action" to "start"))
+    ok("a phone that refuses gets a plain explanation and the setting is restored", r.isError && r.output.contains("Android refused the background screen") && r.output.contains("visible screen still works") && pf.system.last().startsWith("settings "), r.output)
+    r = tf.execute(call("background_display", "action" to "start", "width" to 50))
+    ok("a silly size is refused", r.isError && r.output.contains("200 to 4000"), r.output)
+    r = tf.execute(call("background_display", "action" to "dance"))
+    ok("an unknown action is explained", r.isError && r.output.contains("start, look, status or stop"))
+    val bare = object : PhoneBackend {
+        override fun systemProblem(): String? = null
+        override suspend fun system(command: String, timeoutSec: Int) = ShellOut(0, "", "")
+        override suspend fun termux(command: String, timeoutSec: Int) = ShellOut(0, "", "")
+    }
+    val pn = FakePhone(); val tn = PhoneTools(bare, settings)
+    r = tn.execute(call("background_display", "action" to "start"))
+    ok("a backend without the feature says so", r.isError && r.output.contains("can't create a background screen"), r.output)
+    pn.problem = "Shizuku is not running."
+    ok("without Shizuku nothing starts", PhoneTools(pn, settings).execute(call("background_display", "action" to "start")).isError)
+
 }

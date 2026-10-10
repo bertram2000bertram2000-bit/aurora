@@ -165,7 +165,7 @@ class ChatSession internal constructor(
             }
         } finally {
             questions.remove(toolId)
-            AgentService.cancelApproval(mgr.app)
+            AgentService.cancelQuestion(mgr.app)
             mgr.onActivity(this, null)
         }
     }
@@ -274,7 +274,7 @@ class ChatSession internal constructor(
 
     fun decide(toolId: String, approve: Boolean) {
         approvals[toolId]?.complete(approve)
-        AgentService.cancelApproval(mgr.app)
+        AgentService.cancelApproval(mgr.app, id, toolId)
     }
 
     /** Stop or background one running tool call from its card. */
@@ -969,11 +969,15 @@ class ChatSession internal constructor(
                 val decision = CompletableDeferred<Boolean>()
                 approvals[call.id] = decision
                 mgr.onActivity(this, "Waiting for your approval")
-                AgentService.notifyApproval(mgr.app, (if (isSubagent) "Subagent: " else "") + tools.runningSummary(call))
+                AgentService.notifyApproval(
+                    mgr.app, (if (isSubagent) "Subagent: " else "") + tools.runningSummary(call),
+                    chatId = id, toolId = call.id, preview = preview.map { it.text },
+                )
                 val approved = try {
                     decision.await()
                 } finally {
                     approvals.remove(call.id)
+                    AgentService.cancelApproval(mgr.app, id, call.id)
                     mgr.onActivity(this, null)
                 }
                 if (!approved) {

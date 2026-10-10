@@ -8,6 +8,8 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.graphics.drawable.Icon
+import android.net.Uri
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
@@ -117,21 +119,69 @@ class AgentService : Service() {
             cancelApproval(context)
         }
 
-        fun notifyApproval(context: Context, what: String) {
+        /**
+         * Tells the user something is waiting for them while the app is not on screen. With [chatId] and [toolId] the notification
+         * is an approval request for that tool call and carries Deny and Accept buttons (Accept asks for the phone to be unlocked
+         * first); without them it is a plain "tap to answer" alert, as for a question from the agent.
+         */
+        fun notifyApproval(context: Context, what: String, chatId: String? = null, toolId: String? = null, preview: List<String> = emptyList()) {
             if (appVisible) return
             ensureChannels(context)
-            val n = Notification.Builder(context, CHANNEL_APPROVAL)
+            val actionable = chatId != null && toolId != null
+            val b = Notification.Builder(context, CHANNEL_APPROVAL)
                 .setSmallIcon(R.drawable.ic_launcher_monochrome)
                 .setContentTitle("Aurora needs your approval")
-                .setContentText(what)
+                .setContentText(ApprovalNotice.headline(what))
                 .setContentIntent(openApp(context))
                 .setAutoCancel(true)
                 .setCategory(Notification.CATEGORY_REMINDER)
-                .build()
-            runCatching { manager(context).notify(APPROVAL_ID, n) }
+                // What a command says can be private: the lock screen shows only the title, with no buttons.
+                .setVisibility(Notification.VISIBILITY_PRIVATE)
+                .setPublicVersion(
+                    Notification.Builder(context, CHANNEL_APPROVAL)
+                        .setSmallIcon(R.drawable.ic_launcher_monochrome)
+                        .setContentTitle("Aurora needs your approval")
+                        .build(),
+                )
+            if (chatId != null && toolId != null) {
+                b.setStyle(Notification.BigTextStyle().bigText(ApprovalNotice.detail(what, preview)))
+                b.addAction(decisionAction(context, chatId, toolId, approve = false))
+                b.addAction(decisionAction(context, chatId, toolId, approve = true))
+            }
+            val id = if (actionable) ApprovalNotice.notificationId(chatId!!, toolId!!) else APPROVAL_ID
+            runCatching { manager(context).notify(id, b.build()) }
         }
 
+        private fun decisionAction(context: Context, chatId: String, toolId: String, approve: Boolean): Notification.Action {
+            val intent = Intent(ApprovalNotice.ACTION)
+                .setClass(context, ApprovalActionReceiver::class.java)
+                // The address only makes the two buttons different PendingIntents; the receiver reads the extras.
+                .setData(Uri.parse(ApprovalNotice.addressFor(chatId, toolId, approve)))
+                .putExtra(ApprovalNotice.EXTRA_CHAT, chatId)
+                .putExtra(ApprovalNotice.EXTRA_TOOL, toolId)
+                .putExtra(ApprovalNotice.EXTRA_APPROVE, approve)
+            val pending = PendingIntent.getBroadcast(context, 0, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+            return Notification.Action.Builder(Icon.createWithResource(context, R.drawable.ic_launcher_monochrome), if (approve) "Accept" else "Deny", pending)
+                .setAuthenticationRequired(approve)
+                .build()
+        }
+
+        /** Removes every approval and question alert. */
         fun cancelApproval(context: Context) {
+            runCatching {
+                val m = manager(context)
+                m.cancel(APPROVAL_ID)
+                m.activeNotifications.filter { ApprovalNotice.isApprovalId(it.id) }.forEach { m.cancel(it.id) }
+            }
+        }
+
+        /** Removes the alert of one approval request, leaving the others. */
+        fun cancelApproval(context: Context, chatId: String, toolId: String) {
+            runCatching { manager(context).cancel(ApprovalNotice.notificationId(chatId, toolId)) }
+        }
+
+        /** Removes the "tap to answer" alert of an agent question. */
+        fun cancelQuestion(context: Context) {
             runCatching { manager(context).cancel(APPROVAL_ID) }
         }
 

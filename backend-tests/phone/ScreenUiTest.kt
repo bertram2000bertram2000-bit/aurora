@@ -286,6 +286,60 @@ fun main() {
     ok("the report is read back", rep.installedNow == listOf("node") && rep.failed == listOf("ffmpeg"), "${rep.installedNow} ${rep.failed}")
     root.deleteRecursively()
 
+    // ---------------------------------------------------------------- touch input: hold, double tap, drag, raw touch, percentages, combos
+    val pc = steps("tap 50% 90%")[0] as Step.TapAt
+    ok("a percentage tap is marked as percent", pc.pct && pc.x == 50 && pc.y == 90)
+    ok("pixels stay pixels", !(steps("tap 50 90")[0] as Step.TapAt).pct)
+    ok("tap with one percent is looked for as text", steps("tap 50%")[0] is Step.TapFind)
+    ok("pixels and percentages can't be mixed", refused("tap 50% 90")?.contains("either pixels or percentages") == true, refused("tap 50% 90"))
+    ok("over 100% is refused", refused("tap 120% 10%")?.contains("0% to 100%") == true)
+    val sp = steps("swipe 10% 80% 10% 20% 500")[0] as Step.Swipe
+    ok("a percentage swipe keeps its time", sp.pct && sp.x1 == 10 && sp.y2 == 20 && sp.ms == 500)
+    ok("percent positions use the whole screen", ScreenScript.px(0, 1080, true) == 0 && ScreenScript.px(100, 1080, true) == 1079 && ScreenScript.px(50, 1081, true) == 540)
+    ok("pixel positions pass through", ScreenScript.px(333, 1080, false) == 333)
+
+    val h = steps("hold 300 400")[0] as Step.Hold
+    ok("hold has a default time", h.ms == ScreenScript.HOLD_MS && h.x == 300)
+    ok("hold takes a time and it is limited", (steps("hold 1 2 3000")[0] as Step.Hold).ms == 3000 && (steps("hold 1 2 999999")[0] as Step.Hold).ms == 10_000 && (steps("hold 1 2 5")[0] as Step.Hold).ms == 200)
+    ok("hold works with percentages and a time", (steps("hold 50% 50% 2000")[0] as Step.Hold).let { it.pct && it.ms == 2000 })
+    ok("hold without a point is explained", refused("hold")?.contains("hold needs x y") == true)
+    ok("hold command keeps the finger on the spot", ScreenScript.hold(10, 20, 1500) == "input swipe 10 20 10 20 1500")
+
+    val dt = steps("double_tap 200 300")[0] as Step.DoubleTap
+    ok("double_tap has a point", dt.x == 200 && dt.y == 300 && !dt.pct)
+    ok("double_tap needs two numbers", refused("double_tap 200")?.contains("double_tap needs x y") == true)
+
+    val dr = steps("drag 100 900 100 300")[0] as Step.Drag
+    ok("drag has a default time", dr.ms == ScreenScript.DRAG_MS && dr.y1 == 900)
+    ok("drag time is limited", (steps("drag 1 2 3 4 10")[0] as Step.Drag).ms == 200 && (steps("drag 1 2 3 4 99999")[0] as Step.Drag).ms == 8000)
+    ok("drag command is a drag and drop", ScreenScript.drag(1, 2, 3, 4, 800) == "input draganddrop 1 2 3 4 800")
+    ok("drag needs four numbers", refused("drag 1 2 3")?.contains("drag needs") == true)
+
+    val tc = steps("touch down 500 900", "touch MOVE 500 700", "touch up 500 700")
+    ok("touch events are DOWN, MOVE, UP", tc.map { (it as Step.Touch).action } == listOf("DOWN", "MOVE", "UP"))
+    ok("touch command is a motion event", ScreenScript.touch("DOWN", 5, 6) == "input motionevent DOWN 5 6")
+    ok("a touch action must be known", refused("touch press 1 2")?.contains("touch needs down, move, up or cancel") == true)
+    ok("a touch needs a position", refused("touch down")?.contains("needs x y") == true)
+    ok("a percentage touch works", (steps("touch move 50% 25%")[0] as Step.Touch).pct)
+
+    ok("ctrl+a is the modifier then the key", ScreenScript.combo("ctrl+a") == listOf(113, 29))
+    ok("modifiers come first whatever the order", ScreenScript.combo("a+shift+ctrl") == listOf(59, 113, 29))
+    ok("digits and named keys work", ScreenScript.combo("alt+tab") == listOf(57, 61) && ScreenScript.combo("ctrl+1") == listOf(113, 8))
+    ok("combo command", ScreenScript.combo(listOf(113, 29)) == "input keycombination 113 29")
+    ok("a combo needs two keys", refused("combo a")?.contains("2 to 4 keys") == true)
+    ok("a combo of only modifiers is refused", refused("combo ctrl+shift")?.contains("besides the modifiers") == true)
+    ok("an unknown key in a combo is named", refused("combo ctrl+banana")?.contains("\"banana\"") == true)
+    ok("clear and aurora parse", steps("clear")[0] is Step.Clear && steps("aurora")[0] is Step.Aurora)
+    ok("the unknown-verb message lists the new steps", refused("fly")?.contains("double_tap") == true && refused("fly")?.contains("aurora") == true)
+
+    // ---------------------------------------------------------------- another display
+    ok("dump command for the main screen is unchanged", ScreenUi.dumpCommand(null) == ScreenUi.DUMP_COMMAND)
+    ok("dump command for a display names it", ScreenUi.dumpCommand(7).startsWith("uiautomator dump --display 7 --compressed /dev/stdout"), ScreenUi.dumpCommand(7))
+    ok("input lines are redirected", ScreenScript.onDisplay("input tap 1 2", 7) == "input -d 7 tap 1 2" && ScreenScript.onDisplay("input keycombination 113 29", 3) == "input -d 3 keycombination 113 29")
+    ok("other lines are left alone", ScreenScript.onDisplay("sleep 0.35", 7) == "sleep 0.35" && ScreenScript.onDisplay("cmd statusbar collapse", 7) == "cmd statusbar collapse")
+    ok("an app is opened on a display with am start", ScreenScript.openAppOn("com.a.b", 7) == "am start --display 7 -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p com.a.b")
+    ok("a link can be opened on a display", ScreenScript.openUrl("https://x.y", 7) == "am start --display 7 -a android.intent.action.VIEW -d 'https://x.y'" && ScreenScript.openUrl("https://x.y") == "am start -a android.intent.action.VIEW -d 'https://x.y'")
+
     println(if (failures == 0) "\nALL PASSED" else "\n$failures FAILED")
     kotlin.system.exitProcess(if (failures == 0) 0 else 1)
 }

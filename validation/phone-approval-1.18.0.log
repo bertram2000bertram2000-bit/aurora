@@ -1,0 +1,360 @@
+ok   the screen parses
+ok   its size comes from the root
+ok   it is not cut
+ok   the app in front is not the system bar
+ok   XML entities are decoded
+ok   numeric entities are decoded too
+ok   a password field's text is dropped at once
+ok   children know their parent
+ok   an error message is not a screen
+ok   empty output is not a screen
+ok   a dump cut off in the middle of a tag still gives what came before
+ok   a dump without its closing tag is marked as cut
+     | Screen 1080x2220 ? com.android.settings ? 14 of 14 items
+     | "12:30"  (110,40)
+     | "Navigate up"  button  (75,175)
+     | "Settings"  (350,175)
+     | "Search settings"  button  (975,175)
+     | (no label)  list  scrolls  (540,1200)  id=list
+     | "Network & internet / Wi-Fi, mobile network, hotspot"  view  tap  (540,410)
+     | "Connected devices / Bluetooth, pairing"  view  tap  (540,630)
+     | "Airplane mode"  view  tap  (540,850)
+     | (no label)  toggle  off  (970,850)  id=switch_widget
+     | "Tom & Jerry's "Zoo" <beta>"  (540,1030)
+     | "Search apps"  input  focused  (540,1150)
+     | (no label)  input  password  (540,1270)  id=pw
+     | "Reset"  button  disabled  (300,1450)
+     | "Reset"  button  (750,1450)
+ok   the header names size, app and count
+ok   a container's label is made from what is inside it
+ok   the words inside it are not listed a second time
+ok   an icon button is named by its description
+ok   the switch shows its state, and its id when it has no label
+ok   the row around the switch is named by its text
+ok   a plain text is listed with its position
+ok   an input shows that it is one and that it has focus
+ok   a password field is marked and its text is not there
+ok   a disabled button is marked
+ok   a list says that it scrolls and does not borrow its rows' words
+ok   things off the screen are left out
+ok   things without any area are left out
+ok   the status bar clock is still readable
+ok   the line limit is respected and said
+ok   a cut dump is said to be cut
+ok   an empty screen says so
+ok   the filter makes the dump much smaller
+ok   and the filtered dump reads the same
+ok   including disabled
+ok   and checkable/checked
+ok   text matches ignore case and give every match in screen order
+ok   exact matches come before partial ones
+ok   a partial match works
+ok   a description is found as text too
+ok   desc: looks at descriptions only
+ok   id: matches the short name
+ok   id: matches the full name
+ok   nothing matches nothing
+ok   hidden (zero-size) things are not found
+ok   a password field can't be found by what was typed
+ok   a text inside a row is tapped through the row
+ok   a tappable item is tapped itself
+ok   a text with nothing tappable around it is tapped itself
+ok   a clickable that fills the screen is not used as the target
+ok   tap X Y is a point
+ok   tap words looks for text
+ok   tap id: with #2 picks the second
+ok   quotes are removed
+ok   a single number is a calculator key, not a point
+ok   long and desc: combine
+ok   long X Y is a long press at a point
+ok   swipe has a default time
+ok   swipe time is limited
+ok   scroll has a direction and a count
+ok   scroll count is limited
+ok   type keeps the rest of the line as it is
+ok   key names and numbers work
+ok   open_app takes a package
+ok   wait takes seconds
+ok   wait is limited to ten seconds
+ok   wait_for has text and a time
+ok   wait_for defaults to ten seconds
+ok   a url keeps its text
+ok   an unknown verb is explained
+ok   the message names the step
+ok   a bad key is explained
+ok   a bad package is explained
+ok   a javascript url is refused
+ok   a file url is refused
+ok   a url with a space is refused
+ok   negative coordinates are refused
+ok   too many steps are refused
+ok   an empty tap is refused
+ok   nothing is run when one step is bad
+ok   tap
+ok   long press is a swipe on the spot
+ok   scroll down moves the finger up
+ok   scroll up moves the finger down
+ok   scroll right moves the finger left
+ok   keys
+ok   open app
+ok   open url is quoted
+ok   typing writes spaces as %s and quotes the rest
+ok   a newline becomes the Enter key
+ok   a trailing newline presses Enter
+ok   non-ASCII can't be typed and says what to do
+ok   %s can't be typed and says so
+ok   wm size is read
+ok   an override size wins
+ok   no size gives null
+ok   a hostile text arrives as plain characters
+ok   a hostile url arrives as plain characters
+ok   battery
+ok   notify quotes its texts
+ok   notify has a default title
+ok   notify needs text
+ok   vibrate defaults and limits
+ok   torch needs on or off
+ok   brightness takes auto or 0-255
+ok   volume_set names the stream
+ok   sensors without a name lists them
+ok   clipboard_get is personal
+ok   clipboard_set is an effect
+ok   contacts, sms and call log are personal
+ok   sms_list limits the count
+ok   sending a message is its own risk
+ok   sms_send checks the number
+ok   sms_send needs a text
+ok   a photo is personal and writes a file
+ok   a ~ path becomes $HOME
+ok   a path with .. is refused
+ok   a relative path is refused
+ok   an unknown action lists the known ones
+ok   every action name builds or explains itself
+ok   the command is wrapped in a time limit
+ok   a missing command is explained
+ok   a silent timeout is explained
+ok   a normal failure has no hint
+ok   a hostile toast text arrives as plain characters
+ok   the catalog has node first
+ok   ids are unique
+ok   every id fits the report format
+ok   no ids means all
+ok   ids pick in catalog order
+ok   an unknown id is refused with the list
+ok   the script has no unexpanded markers
+ok   the script parses in bash
+ok   the whole catalog script parses in bash
+ok   check only reports node and ffmpeg missing
+ok   and runs no installer
+ok   install puts node in
+ok   a failed package is reported with the reason
+ok   the package lists are refreshed once
+ok   node is installed with the LTS package
+ok   a second run finds node installed and leaves it alone
+ok   the report is read back
+ok   a percentage tap is marked as percent
+ok   pixels stay pixels
+ok   tap with one percent is looked for as text
+ok   pixels and percentages can't be mixed
+ok   over 100% is refused
+ok   a percentage swipe keeps its time
+ok   percent positions use the whole screen
+ok   pixel positions pass through
+ok   hold has a default time
+ok   hold takes a time and it is limited
+ok   hold works with percentages and a time
+ok   hold without a point is explained
+ok   hold command keeps the finger on the spot
+ok   double_tap has a point
+ok   double_tap needs two numbers
+ok   drag has a default time
+ok   drag time is limited
+ok   drag command is a drag and drop
+ok   drag needs four numbers
+ok   touch events are DOWN, MOVE, UP
+ok   touch command is a motion event
+ok   a touch action must be known
+ok   a touch needs a position
+ok   a percentage touch works
+ok   ctrl+a is the modifier then the key
+ok   modifiers come first whatever the order
+ok   digits and named keys work
+ok   combo command
+ok   a combo needs two keys
+ok   a combo of only modifiers is refused
+ok   an unknown key in a combo is named
+ok   clear and aurora parse
+ok   the unknown-verb message lists the new steps
+ok   dump command for the main screen is unchanged
+ok   dump command for a display names it
+ok   input lines are redirected
+ok   other lines are left alone
+ok   an app is opened on a display with am start
+ok   a link can be opened on a display
+
+ALL PASSED
+ok   five tools
+ok   actions is an array of strings
+ok   phone requires its action
+ok   the descriptions are short enough to carry on every request
+ok   the app's tool catalog knows them
+ok   installing gets a long time limit
+ok   screen_ui gets at least a minute
+ok   screen_ui follows the command rules in every mode
+ok   screen_ui with steps follows them too
+ok   battery never asks
+ok   a notification follows the file-edit rules
+ok   the clipboard always asks
+ok   contacts and messages always ask
+ok   a photo asks, and is blocked in read-only
+ok   sending a message asks even in full auto
+ok   and is blocked in read-only
+ok   a malformed phone call is not a way around asking: it simply fails when run
+ok   checking tools needs no approval
+ok   installing follows the command rules
+ok   no actions: one look, nothing pressed
+ok   the screen is in the result
+ok   there is no Steps section without steps
+ok   the summary says what happened
+ok   without Shizuku nothing is run and the way out is named
+ok   blind steps run as ONE shell call
+ok   with the settle pauses in between
+ok   and no look was asked for
+ok   each step is reported
+ok   success is not an error
+ok   open, wait, tap by text, wait for the next screen
+ok   the app is opened with monkey
+ok   the tap lands on the centre of the matched row
+ok   the new screen is what comes back
+ok   the tap is reported with what was hit
+ok   the finished wait does not cause one more dump than needed
+ok   a missing target fails the call
+ok   and says what is on the screen instead
+ok   the step after it did not run
+ok   #2 taps the second match
+ok   without #n the first one is used and the others are mentioned
+ok   a match number that is too high is explained
+ok   scroll asks wm size once and builds its gestures from it
+ok   a double scroll is two gestures
+ok   untypable text stops the group before the first tap
+ok   a bad step means nothing is run
+ok   wait_for gives up after its time
+ok   an unreadable screen is tried twice, then explained
+ok   a missing app is explained and nothing follows
+ok   a shell failure is shown with its reason
+ok   a link is opened through am with quotes
+ok   the approval card lists the steps in order
+ok   and says that a bare call reads the screen
+ok   running summaries
+ok   battery is read through Termux with a time limit
+ok   an action with no output says what it did
+ok   a missing termux-api is explained with the fix
+ok   a silent Termux:API is explained
+ok   a stopped bridge is reported as it is
+ok   very long output is cut and says so
+ok   an unknown action lists the known ones
+ok   the approval card for a message shows who and what
+ok   check only: reports and says how to install
+ok   the script it sent only checks
+ok   install: reports what happened
+ok   a failure makes the result an error
+ok   a clean install is not an error and names what came in
+ok   running out of time says what wasn't reached and how to recover
+ok   an unknown tool never reaches a shell
+ok   no tools means all, and all present is a clean answer
+ok   the approval card shows the install command
+ok   undo has nothing to do
+ok   touch steps run as one shell call
+ok   percent taps become pixels of the real screen
+ok   hold stays on the spot for its time
+ok   a double tap is two taps
+ok   drag uses drag and drop
+ok   raw touch events go in order
+ok   combo presses the keys together
+ok   clear selects all and deletes
+ok   every touch step is reported
+ok   aurora can't come back when its name is unknown
+ok   aurora brings the app back with its launcher
+ok   and says so
+ok   reading never asks
+ok   a read-out of the volume never asks
+ok   brightness follows the command rules
+ok   Wi-Fi always asks and is blocked in read-only
+ok   mobile data and airplane mode always ask too
+ok   a malformed call simply fails when run
+ok   brightness runs two settings
+ok   a package with shell syntax never reaches the shell
+ok   foreground returns what the phone said
+ok   a refusal printed on stderr is not reported as success
+ok   without Shizuku nothing is run
+ok   Aurora can't stop itself
+ok   nor its debug build
+ok   the approval card names the change
+ok   the running line says what is happening
+ok   wifi on
+ok   words for on and off are understood
+ok   airplane mode
+ok   dnd total is none
+ok   an unknown dnd mode lists the choices
+ok   brightness auto
+ok   brightness out of range is refused
+ok   rotation lock
+ok   volume defaults to music
+ok   volume names a stream
+ok   volume without a value reads
+ok   a bad volume stream or level is refused
+ok   animations off sets three scales to 0
+ok   screen off is the sleep key
+ok   stay awake
+ok   force_stop with a good package
+ok   package names with shell syntax are refused
+ok   risks: only network changes are the strictest
+ok   no action lists them all
+ok   every listed action builds with sensible input
+ok   a picture or status never needs more than the command rules
+ok   the catalog knows it
+ok   looking before starting is explained
+ok   start returns the display number and how to use it
+ok   start sets the resizable setting first and remembers the old one
+ok   status says it is open
+ok   look returns a picture
+ok   open_app on a display uses am start --display
+ok   input commands go to that display
+ok   no input command is left on the main screen
+ok   the size comes from the open display, not wm size
+ok   steps on the display succeed
+ok   when its text can't be read the note says so and a picture comes along
+ok   the dump asked for that display
+ok   the aurora step does not apply to a background screen
+ok   a bad display number is refused
+ok   without display everything is as before
+ok   stop closes it and puts the setting back
+ok   and status agrees
+ok   a phone that refuses gets a plain explanation and the setting is restored
+ok   a silly size is refused
+ok   an unknown action is explained
+ok   a backend without the feature says so
+ok   without Shizuku nothing starts
+
+ALL PASSED
+ok   the id is stable for the same request
+ok   another tool gets another id
+ok   another chat gets another id
+ok   ids stay clear of the progress and question notifications
+ok   ids are never negative, whatever the hash
+ok   1 and 2 are not approval ids
+ok   accept and deny have different addresses
+ok   a different request has a different address
+ok   odd characters can't break the address
+ok   headline is the first line
+ok   a blank summary still says something
+ok   headline is clipped
+ok   detail is the summary then the preview
+ok   blank preview lines are dropped
+ok   no preview is just the headline
+ok   only the first lines show, with a count of the rest
+ok   a long line is clipped
+ok   the whole text stays short
+ok   carriage returns don't leak into the text
+
+ALL PASSED

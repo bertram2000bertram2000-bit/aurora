@@ -37,7 +37,7 @@ object ToolCatalog {
         "edit_file", "write_file" -> ToolKind.WRITE
         "delete_file", "move_file" -> ToolKind.DESTRUCTIVE
         "web_fetch", "web_search" -> ToolKind.NETWORK
-        "run_command", "run_system_command", "system_setting", "system_recovery", "system_screenshot", "screen_ui", "ensure_tools" -> ToolKind.EXEC
+        "run_command", "run_system_command", "system_setting", "system_recovery", "system_screenshot", "screen_ui", "device_control", "background_display", "ensure_tools" -> ToolKind.EXEC
         "device_write", "device_edit", "device_delete" -> ToolKind.STRICT
         "get_location", "find_places", "show_route" -> ToolKind.LOCATION
         "source_status", "source_read", "source_search", "source_diff" -> ToolKind.READ

@@ -59,6 +59,10 @@ object ScreenUi {
     const val DUMP_COMMAND = "uiautomator dump --compressed /dev/stdout 2>&1 | sed -e 's/ index=\"[0-9]*\"//g' -e 's/ enabled=\"false\"/ dis=\"1\"/g' " +
         "-e 's/ [a-z-]*=\"false\"//g' -e 's/ enabled=\"true\"//g' -e 's/ focusable=\"true\"//g' -e 's/ [a-z-]*=\"\"//g'"
 
+    /** The dump command for another screen (the background screen) when [display] is set. */
+    fun dumpCommand(display: Int?): String =
+        if (display == null) DUMP_COMMAND else DUMP_COMMAND.replaceFirst("uiautomator dump ", "uiautomator dump --display $display ")
+
     // ------------------------------------------------------------ parsing
 
     /** Null when [raw] has no screen in it (an error message, or nothing). */
@@ -295,9 +299,23 @@ object ScreenUi {
 sealed interface Step {
     val source: String
 
-    class TapAt(override val source: String, val x: Int, val y: Int, val long: Boolean) : Step
+    /** [pct]: x and y are percentages of the screen (0..100) instead of pixels. */
+    class TapAt(override val source: String, val x: Int, val y: Int, val long: Boolean, val pct: Boolean = false) : Step
     class TapFind(override val source: String, val sel: Selector, val long: Boolean) : Step
-    class Swipe(override val source: String, val x1: Int, val y1: Int, val x2: Int, val y2: Int, val ms: Int) : Step
+    class Swipe(override val source: String, val x1: Int, val y1: Int, val x2: Int, val y2: Int, val ms: Int, val pct: Boolean = false) : Step
+    /** Press, hold, then move: reorders a list, moves an icon. */
+    class Drag(override val source: String, val x1: Int, val y1: Int, val x2: Int, val y2: Int, val ms: Int, val pct: Boolean) : Step
+    /** Press and keep the finger down for [ms] without moving. */
+    class Hold(override val source: String, val x: Int, val y: Int, val ms: Int, val pct: Boolean) : Step
+    class DoubleTap(override val source: String, val x: Int, val y: Int, val pct: Boolean) : Step
+    /** One raw touch event (DOWN, MOVE, UP or CANCEL): chain them for any gesture the other steps can't draw. */
+    class Touch(override val source: String, val action: String, val x: Int, val y: Int, val pct: Boolean) : Step
+    /** Keys pressed together, as key codes (modifiers first), e.g. ctrl+a. */
+    class Combo(override val source: String, val codes: List<Int>) : Step
+    /** Empties the focused text field. */
+    class Clear(override val source: String) : Step
+    /** Brings Aurora back to the front. */
+    class Aurora(override val source: String) : Step
     class Scroll(override val source: String, val dir: String, val times: Int) : Step
     class Type(override val source: String, val text: String) : Step
     class Key(override val source: String, val name: String) : Step
@@ -329,6 +347,11 @@ object ScreenScript {
         "collapse" to "cmd statusbar collapse",
     )
 
+    /** Keys that hold while another is pressed. */
+    val MODIFIERS: Map<String, Int> = mapOf("ctrl" to 113, "control" to 113, "shift" to 59, "alt" to 57, "meta" to 117, "super" to 117)
+    const val HOLD_MS = 1500
+    const val DRAG_MS = 800
+
     private val PACKAGE = Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+")
     private val URL_SCHEMES = setOf("http", "https", "geo", "tel", "mailto", "sms", "market")
 
@@ -339,12 +362,24 @@ object ScreenScript {
         }
     }
 
-    private fun ints(s: String): List<Int>? {
-        val parts = s.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
-        if (parts.isEmpty()) return null
-        val out = parts.map { it.toIntOrNull() ?: return null }
-        return out
+    /** [n] coordinates, all pixels or all percentages ("50% 80%"), then optionally a plain number of milliseconds. */
+    private class Coords(val v: List<Int>, val pct: Boolean, val ms: Int?)
+
+    private fun coords(rest: String, n: Int, allowMs: Boolean): Coords? {
+        val parts = rest.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        if (parts.size != n && !(allowMs && parts.size == n + 1)) return null
+        val head = parts.take(n)
+        val pct = head.all { it.endsWith("%") }
+        if (!pct && head.any { it.endsWith("%") }) throw IllegalArgumentException("use either pixels or percentages for all coordinates, not both.")
+        val v = head.map { (if (pct) it.dropLast(1) else it).toIntOrNull() ?: return null }
+        val ms = if (parts.size > n) (parts[n].toIntOrNull() ?: return null) else null
+        if (v.any { it < 0 }) throw IllegalArgumentException("coordinates can't be negative.")
+        if (pct && v.any { it > 100 }) throw IllegalArgumentException("percentages go from 0% to 100%.")
+        return Coords(v, pct, ms)
     }
+
+    /** A pixel (or percent of [total]) position, never outside the screen. */
+    fun px(v: Int, total: Int, pct: Boolean): Int = if (pct) ((total - 1).coerceAtLeast(0).toLong() * v / 100).toInt() else v
 
     private fun selector(rest: String): Selector {
         var s = rest.trim()
@@ -370,19 +405,35 @@ object ScreenScript {
         return when (verb) {
             "tap", "click", "long", "longpress", "long_press" -> {
                 val long = verb.startsWith("long")
-                val xy = ints(rest)
-                // Two numbers are a point; anything else (a single number such as a calculator key, or words) is looked for on the screen.
-                if (xy != null && xy.size == 2) {
-                    if (xy[0] < 0 || xy[1] < 0) throw IllegalArgumentException("coordinates can't be negative.")
-                    Step.TapAt(src, xy[0], xy[1], long)
-                } else Step.TapFind(src, selector(rest), long)
+                val xy = coords(rest, 2, false)
+                // Two numbers are a point (50% 80% too); anything else (a single number such as a calculator key, or words) is looked for on the screen.
+                if (xy != null) Step.TapAt(src, xy.v[0], xy.v[1], long, xy.pct) else Step.TapFind(src, selector(rest), long)
             }
             "swipe" -> {
-                val n = ints(rest)
-                if (n == null || (n.size != 4 && n.size != 5)) throw IllegalArgumentException("swipe needs x1 y1 x2 y2 and optionally the time in milliseconds.")
-                if (n.any { it < 0 }) throw IllegalArgumentException("coordinates can't be negative.")
-                Step.Swipe(src, n[0], n[1], n[2], n[3], (n.getOrNull(4) ?: 300).coerceIn(50, 5000))
+                val c = coords(rest, 4, true) ?: throw IllegalArgumentException("swipe needs x1 y1 x2 y2 and optionally the time in milliseconds.")
+                Step.Swipe(src, c.v[0], c.v[1], c.v[2], c.v[3], (c.ms ?: 300).coerceIn(50, 5000), c.pct)
             }
+            "drag" -> {
+                val c = coords(rest, 4, true) ?: throw IllegalArgumentException("drag needs x1 y1 x2 y2 and optionally the time in milliseconds.")
+                Step.Drag(src, c.v[0], c.v[1], c.v[2], c.v[3], (c.ms ?: DRAG_MS).coerceIn(200, 8000), c.pct)
+            }
+            "hold" -> {
+                val c = coords(rest, 2, true) ?: throw IllegalArgumentException("hold needs x y and optionally the time in milliseconds (default $HOLD_MS).")
+                Step.Hold(src, c.v[0], c.v[1], (c.ms ?: HOLD_MS).coerceIn(200, 10_000), c.pct)
+            }
+            "double_tap", "doubletap", "double" -> {
+                val c = coords(rest, 2, false) ?: throw IllegalArgumentException("double_tap needs x y (pixels, or percentages like 50% 40%).")
+                Step.DoubleTap(src, c.v[0], c.v[1], c.pct)
+            }
+            "touch" -> {
+                val action = rest.trim().substringBefore(' ').uppercase()
+                if (action !in setOf("DOWN", "MOVE", "UP", "CANCEL")) throw IllegalArgumentException("touch needs down, move, up or cancel, then x y: touch down 500 900.")
+                val c = coords(rest.trim().substringAfter(' ', ""), 2, false) ?: throw IllegalArgumentException("touch $action needs x y.")
+                Step.Touch(src, action, c.v[0], c.v[1], c.pct)
+            }
+            "combo", "chord" -> Step.Combo(src, combo(rest))
+            "clear", "clear_field" -> Step.Clear(src)
+            "aurora", "back_to_aurora" -> Step.Aurora(src)
             "scroll" -> {
                 val parts = rest.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
                 val dir = parts.firstOrNull()?.lowercase() ?: throw IllegalArgumentException("scroll needs a direction: up, down, left or right.")
@@ -422,7 +473,7 @@ object ScreenScript {
                 Regex("\\s@(\\d{1,2})$").find(r)?.let { seconds = it.groupValues[1].toInt().coerceIn(1, 30); r = r.substring(0, it.range.first) }
                 Step.WaitFor(src, selector(r), seconds)
             }
-            else -> throw IllegalArgumentException("unknown action \"$verb\". Use tap, long, swipe, scroll, type, key, open_app, url, wait or wait_for.")
+            else -> throw IllegalArgumentException("unknown action \"$verb\". Use tap, long, hold, double_tap, swipe, drag, touch, scroll, type, key, combo, clear, open_app, url, aurora, wait or wait_for.")
         }
     }
 
@@ -446,6 +497,32 @@ object ScreenScript {
         }
     }
 
+    /** "ctrl+shift+z" as key codes, modifiers first. */
+    fun combo(spec: String): List<Int> {
+        val names = spec.trim().lowercase().split('+').map { it.trim() }.filter { it.isNotEmpty() }
+        if (names.size < 2 || names.size > 4) throw IllegalArgumentException("combo needs 2 to 4 keys joined with +, e.g. ctrl+a or alt+tab.")
+        val mods = ArrayList<Int>()
+        val keys = ArrayList<Int>()
+        for (n in names) {
+            val m = MODIFIERS[n]
+            if (m != null) { mods.add(m); continue }
+            val code = when {
+                n.length == 1 && n[0] in 'a'..'z' -> 29 + (n[0] - 'a')
+                n.length == 1 && n[0] in '0'..'9' -> 7 + (n[0] - '0')
+                else -> KEYS[n] ?: n.toIntOrNull()?.takeIf { it in 0..400 } ?: throw IllegalArgumentException("unknown key \"$n\" in the combo.")
+            }
+            keys.add(code)
+        }
+        if (keys.isEmpty()) throw IllegalArgumentException("a combo needs a key besides the modifiers, e.g. ctrl+a.")
+        return mods + keys
+    }
+
+    fun combo(codes: List<Int>) = "input keycombination " + codes.joinToString(" ")
+
+    fun drag(x1: Int, y1: Int, x2: Int, y2: Int, ms: Int) = "input draganddrop $x1 $y1 $x2 $y2 $ms"
+    fun hold(x: Int, y: Int, ms: Int) = "input swipe $x $y $x $y $ms"
+    fun touch(action: String, x: Int, y: Int) = "input motionevent $action $x $y"
+
     /** `input text` types ASCII only, writes a space as %s, and can't type the two characters "%s". */
     fun type(input: String): List<String> {
         val text = input.replace("\r", "")
@@ -465,5 +542,11 @@ object ScreenScript {
 
     fun openApp(pkg: String) = "monkey -p $pkg -c android.intent.category.LAUNCHER 1"
 
-    fun openUrl(url: String) = "am start -a android.intent.action.VIEW -d " + quote(url)
+    fun openUrl(url: String, display: Int? = null) = "am start " + (if (display != null) "--display $display " else "") + "-a android.intent.action.VIEW -d " + quote(url)
+
+    /** Opens an app's launcher screen on another display (monkey can't pick a display). */
+    fun openAppOn(pkg: String, display: Int) = "am start --display $display -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p $pkg"
+
+    /** Sends an `input` command to another display: `input tap 1 2` becomes `input -d 5 tap 1 2`. Other lines are left alone. */
+    fun onDisplay(line: String, display: Int): String = if (line.startsWith("input ")) "input -d $display " + line.removePrefix("input ") else line
 }

@@ -56,5 +56,17 @@ public final class SystemBridgeService extends ISystemBridge.Stub {
             f.delete();
         }
     }
-    @Override public void destroy() { runner.close(); System.exit(0); }
+    private final VirtualDisplayHost display = new VirtualDisplayHost();
+    @Override public int displayCreate(int width, int height, int dpi) {
+        try { return display.create(width, height, dpi); }
+        catch (RuntimeException e) { throw e; }
+        catch (Exception e) { throw new IllegalStateException(e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage(), e); }
+    }
+    @Override public byte[] displayShot() {
+        try { return display.shot(); }
+        catch (RuntimeException e) { throw e; }
+        catch (Exception e) { throw new IllegalStateException(e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage(), e); }
+    }
+    @Override public void displayDestroy() { display.destroy(); }
+    @Override public void destroy() { display.destroy(); runner.close(); System.exit(0); }
 }

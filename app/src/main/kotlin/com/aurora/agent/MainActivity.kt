@@ -28,6 +28,7 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         AgentService.appVisible = true
         AgentService.cancelApproval(this)
+        com.aurora.agent.service.BridgeStarter.start(this)
     }
 
     override fun onTrimMemory(level: Int) {

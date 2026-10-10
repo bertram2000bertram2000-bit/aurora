@@ -80,6 +80,11 @@
             android:name=".service.TermuxResultReceiver"
             android:exported="false" />
 
+        <!-- The Accept and Deny buttons of the approval notification; they carry PendingIntents only Aurora's own notification holds. -->
+        <receiver
+            android:name=".service.ApprovalActionReceiver"
+            android:exported="false" />
+
         <!-- Only the Shizuku system service may deliver its Binder here. -->
         <provider
             android:name="rikka.shizuku.ShizukuProvider"

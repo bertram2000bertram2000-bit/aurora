@@ -1,0 +1,59 @@
+ok   empty chat is unknown
+ok   empty chat uses nothing
+ok   empty chat has no cost
+ok   window still known without usage
+ok   used is input plus reply
+ok   fraction is used over window
+ok   free is what is left
+ok   21% is not warm
+ok   fill follows the last request
+ok   three requests counted
+ok   input adds up
+ok   cached adds up
+ok   cache writes add up
+ok   output adds up
+ok   cache hit rate over the chat
+ok   last request cache rate
+ok   last request uncached part
+ok   59% is OK
+ok   60% is warm
+ok   84% is warm
+ok   85% is hot
+ok   over the window caps at 100%
+ok   before rewind is warm
+ok   after rewind the fill goes back
+ok   after rewind one request is left
+ok   unknown window has no fraction
+ok   unknown window still counts tokens
+ok   unknown window is OK level
+ok   window of 0 counts as unknown
+ok   no model at all
+ok   zero reported input is not known
+ok   it is still one request
+ok   replies without usage are skipped
+ok   fill comes from the last reply that has usage
+ok   cost is the sum of priced requests
+ok   one estimate makes the total an estimate
+ok   exact costs stay exact
+ok   no priced request gives no cost
+ok   free model costs zero, not unknown
+ok   subscription flag carries over
+ok   1M cached tokens at $3 saves $2.70
+ok   published cache price is used
+ok   saving uses the model's own prices
+ok   no price gives no saving
+ok   zero price gives no saving
+ok   no cached tokens saves nothing
+ok   requests by another model are not priced with this one's prices
+ok   but they still count in the totals
+ok   cache price above input price never gives a negative saving
+ok   recent is capped
+ok   recent is newest first
+ok   recent ends at the 9th
+ok   model name loses provider and vendor
+ok   recent cache percent
+ok   one model is not mixed
+ok   two models are mixed
+ok   a reply with no model key is tolerated
+ALL PASSED
+exit status: 0

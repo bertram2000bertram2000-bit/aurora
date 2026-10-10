@@ -9,6 +9,9 @@ object SystemAccess {
     }
     fun status(): Status = Status(false, false, null)
     suspend fun run(context: android.content.Context, id: String, command: String, cwd: String?, seconds: Int): JSONObject = JSONObject()
+    suspend fun displayCreate(context: android.content.Context, width: Int, height: Int, dpi: Int): Int = 0
+    suspend fun displayShot(context: android.content.Context): ByteArray = ByteArray(0)
+    suspend fun displayDestroy(context: android.content.Context) {}
 }
 
 data class TermuxResult(val exitCode: Int?, val stdout: String, val stderr: String, val error: String?, val stdoutTruncated: Boolean)

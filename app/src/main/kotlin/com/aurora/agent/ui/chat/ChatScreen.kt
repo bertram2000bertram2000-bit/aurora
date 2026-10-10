@@ -87,6 +87,7 @@ import com.aurora.agent.model.Workspace
 import com.aurora.agent.model.formatTokens
 import com.aurora.agent.model.formatUsd
 import com.aurora.agent.model.checkAttachment
+import com.aurora.agent.model.contextStatsOf
 import com.aurora.agent.session.SessionActivity
 import com.aurora.agent.data.AppGraph
 import com.aurora.agent.plugins.PluginPresets
@@ -233,6 +234,7 @@ fun ChatScreen(
         Unit
     }
     var showPicker by remember { mutableStateOf(false) }
+    var showContext by remember { mutableStateOf(false) }
     var showWorkspaces by remember { mutableStateOf(false) }
     var rewinding by remember { mutableStateOf<Pair<ChatMessage, ChatSession.Rewind>?>(null) }
     var showProjects by remember { mutableStateOf(false) }
@@ -241,6 +243,8 @@ fun ChatScreen(
     val project = projects.firstOrNull { it.id == state.projectId }
     val clipboard = LocalClipboardManager.current
     val model = state.modelOverride ?: settings.selectedModel
+    // How full the model's context is, from what the provider reported for each request (see ContextStats).
+    val contextStats = remember(state.messages, model) { contextStatsOf(state.messages, model) }
     val actions = remember(vm) {
         ToolActions(
             onDecision = vm::decide,
@@ -351,6 +355,13 @@ fun ChatScreen(
                             MessageAction.REVERT -> rewinding = m to ChatSession.Rewind.REVERT
                         }
                     },
+                )
+            }
+            if (state.messages.isNotEmpty()) {
+                ContextRing(
+                    stats = contextStats,
+                    onClick = { showContext = true },
+                    modifier = Modifier.align(Alignment.TopEnd).padding(top = 8.dp, end = 10.dp),
                 )
             }
         }
@@ -530,6 +541,10 @@ fun ChatScreen(
             },
             onDismiss = { rewinding = null },
         )
+    }
+
+    if (showContext) {
+        ContextSheet(stats = contextStats, modelName = model?.name, onDismiss = { showContext = false })
     }
 
     if (showPicker) {
