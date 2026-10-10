@@ -1417,7 +1417,7 @@ private fun AttachTray(
         AttachTile("📷", "Camera", Aurora.Cyan, onCamera, Modifier.weight(1f))
         AttachTile("📍", "Location", Aurora.Mint, onLocation, Modifier.weight(1f))
         AttachTile("📄", "Files", Aurora.Violet, onFiles, Modifier.weight(1f))
-        AttachTile("📋", "Paste", Aurora.Accent, onPaste, Modifier.weight(1f))
+        AttachTile("📋", "Paste", Aurora.Amber, onPaste, Modifier.weight(1f))
     }
 }
 
