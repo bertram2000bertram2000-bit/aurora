@@ -96,6 +96,11 @@ The totals add up every reply that is still in the chat, so rewound requests dro
 
 Host tests: `phone` group (ScreenUiTest, PhoneToolsTest) extended, new `approval` group (ApprovalNoticeTest). The notification, the receiver and the start-up code are Android-only and have not run on a phone; the APK build is their first compile.
 
+## No step limit; a loop guard instead
+
+- The 60-step cap per run is gone. A run now goes on as long as the model has work to do.
+- In its place, a loop guard stops a run when the model makes the **same tool call (same tool, same arguments) 50 times in a row**, or alternates between the same two steps 50 times. Anything different in between starts the count again; polling a background job (`job_output`) is exempt. The chat then shows "Stopped: it made the same … call 50 times in a row, which looks like a loop", and sending a message continues with a fresh count. Host tests: `backend-tests/run-kotlin.sh loopguard`.
+
 ## Validation
 
 Host tests, all green: `backend-tests/run-kotlin.sh attachments` runs three programs, 126 checks.

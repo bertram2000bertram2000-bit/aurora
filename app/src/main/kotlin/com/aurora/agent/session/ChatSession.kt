@@ -694,8 +694,8 @@ class ChatSession internal constructor(
         val ws = workspace()
         val prompt = systemPrompt(ws, tools)
 
-        var step = 0
-        while (step++ < MAX_STEPS) {
+        val loopGuard = LoopGuard()
+        while (true) {
             val history = _state.value.messages
             val assistantId = newId()
             val batch = ++batchCounter
@@ -840,6 +840,10 @@ class ChatSession internal constructor(
             if (shownError != null) return@coroutineScope false
 
             if (calls.isNotEmpty()) {
+                loopGuard.record(calls.map { it.name to it.args })?.let { trip ->
+                    editBlocksLastAssistant { it + ErrorBlock(newId(), trip.message) }
+                    return@coroutineScope false
+                }
                 mgr.onActivity(this@ChatSession, "Running ${calls.size} tool" + (if (calls.size == 1) "" else "s") + "…")
                 runTools(calls, tools, ws)
                 persist()
@@ -847,9 +851,7 @@ class ChatSession internal constructor(
             if (takeSteers()) continue
             if (calls.isEmpty()) return@coroutineScope true
         }
-        editBlocksLastAssistant {
-            it + ErrorBlock(newId(), "Stopped after $MAX_STEPS steps in one run. Send a message to let it continue.")
-        }
+        @Suppress("UNREACHABLE_CODE")
         false
     }
 
@@ -1525,7 +1527,6 @@ class ChatSession internal constructor(
     private fun formatSecs(s: Int): String = if (s >= 120 && s % 60 == 0) "${s / 60} min" else "${s}s"
 
     internal companion object {
-        const val MAX_STEPS = 60
         const val MAX_RETRIES = 8
         const val FLUSH_MS = 80L
         const val COMMAND_GRACE_MS = 10_000L

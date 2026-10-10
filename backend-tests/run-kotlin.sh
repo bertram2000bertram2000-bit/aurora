@@ -7,7 +7,7 @@ cd "$project_dir"
 test_dir=${AURORA_TEST_CACHE:-${TMPDIR:-/tmp}/aurora-kotlin-tests}
 mkdir -p "$test_dir"
 only=${1:-}
-groups="safety search termux jobs governor directstore workspace phone reply reasoning plugins source attachments context approval"
+groups="safety search termux jobs governor directstore workspace phone reply reasoning plugins source attachments context approval loopguard"
 if [ -n "$only" ] && ! printf '%s\n' $groups | grep -qx "$only"; then
   echo "unknown group: $only (groups: $groups)"
   exit 2
@@ -133,4 +133,9 @@ if want approval; then
   # The approval notification: one id per waiting request, distinct Accept and Deny addresses, short text.
   compile "$src/service/ApprovalNotice.kt" backend-tests/approval/ApprovalNoticeTest.kt -d "$test_dir/approval.jar"
   java -cp "$test_dir/approval.jar:$test_dir/*" ApprovalNoticeTestKt
+fi
+if want loopguard; then
+  # The loop guard that replaced the 60-step cap: the same tool call 50 times in a row stops the run.
+  compile "$src/session/LoopGuard.kt" backend-tests/loopguard/LoopGuardTest.kt -d "$test_dir/loopguard.jar"
+  java -cp "$test_dir/loopguard.jar:$test_dir/*" LoopGuardTestKt
 fi
