@@ -440,6 +440,7 @@ fun ChatScreen(
                 setDraft("")
             },
             onStop = vm::stop,
+            onImages = { images -> vm.addAttachments(images) },
             quickActions = quickActions,
             onQuickAction = { a ->
                 activeCall = PluginCallRequest(a.pluginId, a.action.tool, a.action.args?.toString() ?: "{}", "${a.pluginName}: ${a.action.name}")

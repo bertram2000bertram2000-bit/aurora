@@ -1,5 +1,11 @@
 package com.aurora.agent.ui.chat
 
+import android.content.Context
+import android.text.Editable
+import android.text.InputType
+import android.text.TextWatcher
+import android.util.TypedValue
+import android.widget.EditText
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -16,7 +22,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
@@ -29,11 +34,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import com.aurora.agent.model.Attachment
 import com.aurora.agent.model.ModelInfo
 import com.aurora.agent.model.QueuedSteer
@@ -60,6 +64,8 @@ fun InputBar(
     onRemoveAttachment: (String) -> Unit,
     onSend: () -> Unit,
     onStop: () -> Unit,
+    /** Images the keyboard or the system pasted into the text box, already copied into the app. */
+    onImages: (List<Attachment>) -> Unit = {},
     quickActions: List<ComposerAction> = emptyList(),
     onQuickAction: (ComposerAction) -> Unit = {},
     modifier: Modifier = Modifier,
@@ -104,12 +110,19 @@ fun InputBar(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                BasicTextField(
-                    value = value,
-                    onValueChange = onValueChange,
-                    textStyle = TextStyle(color = Aurora.Ink, fontSize = 16.sp, lineHeight = 22.sp),
-                    cursorBrush = SolidColor(Aurora.Magenta),
-                    maxLines = 6,
+                AndroidView(
+                    factory = { context -> ComposerField(context) },
+                    update = { field ->
+                        field.onText = onValueChange
+                        field.onImages = onImages
+                        if (field.text.toString() != value) {
+                            // The state changed from outside (sent, edited, restored): show it without echoing it back.
+                            field.syncing = true
+                            field.setText(value)
+                            field.setSelection(value.length)
+                            field.syncing = false
+                        }
+                    },
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
@@ -143,6 +156,48 @@ fun InputBar(
                     )
                 }
             }
+        }
+    }
+}
+
+/**
+ * The composer's text box. A plain EditText, because only views can take images from the keyboard: the keyboard offers a
+ * picture to the app through the view's content-receive listener, and Compose's text field never registers for that, so
+ * keyboards such as Yandex's report "can't paste images in this app". Restricted to image/* so text keeps its usual path.
+ */
+private class ComposerField(context: Context) : EditText(context) {
+    /** Called with the typed text on every change from the user. */
+    var onText: (String) -> Unit = {}
+
+    /** Called with images the user pasted from the keyboard. */
+    var onImages: (List<Attachment>) -> Unit = {}
+
+    /** True while the field is being filled from state, so that change is not reported back. */
+    var syncing = false
+
+    init {
+        background = null
+        setPadding(0, 0, 0, 0)
+        setTextColor(Aurora.Ink.toArgb())
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+        maxLines = 6
+        addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                if (!syncing) onText(s?.toString().orEmpty())
+            }
+        })
+        setOnReceiveContentListener(arrayOf("image/*")) { _, payload ->
+            val clip = payload.clip
+            val fallbackMime = clip.description.getMimeType(0)
+            val images = (0 until clip.itemCount).mapNotNull { i ->
+                clip.getItemAt(i).uri?.let { attachmentFromContentUri(context, it, fallbackMime) }
+            }
+            if (images.isNotEmpty()) onImages(images)
+            // Whatever was not an image goes on to the field's usual paste handling.
+            if (images.size == clip.itemCount) null else payload
         }
     }
 }

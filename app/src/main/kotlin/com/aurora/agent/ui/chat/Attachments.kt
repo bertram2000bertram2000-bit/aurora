@@ -84,10 +84,17 @@ fun attachmentFromClipboard(context: Context): Attachment? {
     val clip = cm.primaryClip ?: return null
     if (clip.itemCount == 0) return null
     val src = clip.getItemAt(0).uri ?: return null
+    return attachmentFromContentUri(context, src, clip.description.getMimeType(0))
+}
+
+/**
+ * An image behind a content URI (the clipboard, or the keyboard's own image paste), copied into the app's files so it stays
+ * readable after the other app's permission ends. [fallbackMime] is used when the provider doesn't say what the file is.
+ * Null when the content isn't an image or can't be read.
+ */
+fun attachmentFromContentUri(context: Context, src: Uri, fallbackMime: String? = null): Attachment? {
     val resolver = context.contentResolver
-    val mime = resolver.getType(src)?.takeIf { it.startsWith("image/") }
-        ?: clip.description.getMimeType(0)?.takeIf { it.startsWith("image/") }
-        ?: return null
+    val mime = (resolver.getType(src) ?: fallbackMime)?.takeIf { it.startsWith("image/") } ?: return null
     val ext = when (mime) {
         "image/png" -> "png"
         "image/gif" -> "gif"
@@ -96,8 +103,13 @@ fun attachmentFromClipboard(context: Context): Attachment? {
     }
     val dir = java.io.File(context.filesDir, "pasted").apply { mkdirs() }
     val file = java.io.File(dir, "pasted-${newId()}.$ext")
-    val copied = resolver.openInputStream(src)?.use { input -> file.outputStream().use { input.copyTo(it) } }
-    if (copied == null) return null
+    val copied = runCatching {
+        resolver.openInputStream(src)?.use { input -> file.outputStream().use { input.copyTo(it) } }
+    }.getOrNull()
+    if (copied == null) {
+        file.delete()
+        return null
+    }
     return Attachment(newId(), Uri.fromFile(file).toString(), file.name, mime, file.length(), classifyAttachment(file.name, mime))
 }
 

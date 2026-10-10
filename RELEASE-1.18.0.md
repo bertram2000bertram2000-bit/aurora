@@ -54,7 +54,7 @@ The tool never writes anything. Files are copied once into the app's cache so th
 - Reading a zip or tar entry, a gzip file, or a Word, Excel, PowerPoint or OpenDocument file writes a plain-text copy into the app's cache, once, and pages from that copy. A large file therefore uses disk space about the size of its text. Nothing cleans that cache up yet.
 - Audio and video are not opened. 7z and RAR have no reader in the app.
 - `show_file` copies each file into the app's storage (`shared/`), so a shared file takes its own disk space. Nothing cleans that up yet. Open and Share go through the app's FileProvider, and a file with no app that can open it gets a message instead.
-- Pasting takes an image the clipboard holds as a picture. Plain text pastes go into the message box as before; the composer itself is not changed to accept images straight from the keyboard.
+- Images can be pasted into the message box from the keyboard (for example Yandex's clipboard strip, or a GIF or sticker picker) or from the Paste tile. The message box is now a native text view, which is the only way for a keyboard to deliver an image. Keyboards that offer only text, and text pasted as before, are unaffected. The keyboard path is not host-tested, and the new text box has not been run on a phone yet.
 - PDF pages are pictures, so the model reads them the way it reads a photo of a page. Scanned and text PDFs both work, if the model reads images well.
 - Excel charts, images and comments are not read; formulas are not recalculated.
 - Pages render at about 1200 px wide, capped at 1800 px tall, as JPEG at quality 85.
