@@ -124,6 +124,16 @@ internal object ChatCodec {
                     }
                     o.put("imgs", imgs)
                 }
+                if (b.files.isNotEmpty()) {
+                    val files = JSONArray()
+                    b.files.forEach { a ->
+                        files.put(
+                            JSONObject().put("id", a.id).put("uri", a.uri).put("name", a.name)
+                                .put("mime", a.mime).put("size", a.sizeBytes).put("kind", a.kind.name),
+                        )
+                    }
+                    o.put("files", files)
+                }
                 val diff = JSONArray()
                 b.diff.forEach { d -> diff.put(JSONArray().put(d.kind.name).put(d.text)) }
                 o.put("diff", diff)
@@ -185,6 +195,16 @@ internal object ChatCodec {
                             Attachment(
                                 id = a.optString("id"), uri = a.optString("uri"), name = a.optString("name"),
                                 mime = a.optString("mime", "image/jpeg"), sizeBytes = a.optLong("size", 0L), kind = AttachmentKind.IMAGE,
+                            )
+                        }
+                    }.orEmpty(),
+                    files = o.optJSONArray("files")?.let { arr ->
+                        (0 until arr.length()).mapNotNull { i ->
+                            val a = arr.optJSONObject(i) ?: return@mapNotNull null
+                            Attachment(
+                                id = a.optString("id"), uri = a.optString("uri"), name = a.optString("name"),
+                                mime = a.optString("mime", "application/octet-stream"), sizeBytes = a.optLong("size", 0L),
+                                kind = runCatching { AttachmentKind.valueOf(a.optString("kind")) }.getOrDefault(AttachmentKind.OTHER),
                             )
                         }
                     }.orEmpty(),

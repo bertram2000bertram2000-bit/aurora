@@ -220,7 +220,7 @@ class ChatSession internal constructor(
         val model = model() ?: return
         val atts = s.draftAttachments
         if (t.isEmpty() && atts.isEmpty()) return
-        // The only limits on attachments are what the selected model can read.
+        // No count or size limit. A file is refused only when no route can read it (see checkAttachment).
         if (atts.any { checkAttachment(it, model) is AttachCheck.Blocked }) return
         if (s.running) {
             // A question the agent is waiting on (not one it moved to the background) is answered by
@@ -536,6 +536,14 @@ class ChatSession internal constructor(
         parts += com.aurora.agent.tools.SafetyTools(mgr.app) { workspace()?.let { com.aurora.agent.tools.WorkspaceFs.realPathOf(it.treeUri) } }
         parts += mgr.locationTools()
         parts += ArtifactTools(mgr.artifacts, id)
+        // Opens the files attached to this chat (archives, documents, PDFs, unknown types) in every chat, with or without a folder.
+        parts += com.aurora.agent.tools.AttachmentTools(mgr.app) { _state.value.messages.flatMap { it.attachments } }
+        // Shares a file from the chat's folder or the attachments with the user, as an embed in the chat.
+        parts += com.aurora.agent.tools.ShowFileTool(
+            mgr.app,
+            { workspace()?.let { com.aurora.agent.tools.WorkspaceFs(mgr.app, it) } },
+            { _state.value.messages.flatMap { it.attachments } },
+        )
         parts += AskTools(mgr, id) { mgr.settings() }
         // Workspace chats already have web_fetch; others get it here, and every chat gets web_search.
         // The model's own provider search wins; Aurora's web_search is for models without one.
@@ -1030,6 +1038,7 @@ class ChatSession internal constructor(
                 outcome.artifactRef?.let { ref -> updateTool(call.id) { it.copy(artifactRef = ref) } }
                 outcome.map?.let { m -> updateTool(call.id) { it.copy(map = m) } }
                 if (outcome.images.isNotEmpty()) updateTool(call.id) { it.copy(images = outcome.images) }
+                if (outcome.files.isNotEmpty()) updateTool(call.id) { it.copy(files = outcome.files) }
                 if (ws != null) logAudit(ws, call.name, call.args, if (outcome.isError) "ERROR" else "DONE", outcome.summary)
                 mgr.hooks.fire(
                     com.aurora.agent.plugins.PluginHooks.ON_TOOL_RESULT, id,

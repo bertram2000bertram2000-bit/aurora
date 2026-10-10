@@ -75,6 +75,32 @@ fun attachmentFromUri(context: Context, uri: Uri): Attachment {
     return Attachment(newId(), uri.toString(), name, mime, size, classifyAttachment(name, mime))
 }
 
+/**
+ * An image from the clipboard, copied into the app's files so it stays readable after the clipboard changes. Null when the
+ * clipboard holds no image with a readable address.
+ */
+fun attachmentFromClipboard(context: Context): Attachment? {
+    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager ?: return null
+    val clip = cm.primaryClip ?: return null
+    if (clip.itemCount == 0) return null
+    val src = clip.getItemAt(0).uri ?: return null
+    val resolver = context.contentResolver
+    val mime = resolver.getType(src)?.takeIf { it.startsWith("image/") }
+        ?: clip.description.getMimeType(0)?.takeIf { it.startsWith("image/") }
+        ?: return null
+    val ext = when (mime) {
+        "image/png" -> "png"
+        "image/gif" -> "gif"
+        "image/webp" -> "webp"
+        else -> "jpg"
+    }
+    val dir = java.io.File(context.filesDir, "pasted").apply { mkdirs() }
+    val file = java.io.File(dir, "pasted-${newId()}.$ext")
+    val copied = resolver.openInputStream(src)?.use { input -> file.outputStream().use { input.copyTo(it) } }
+    if (copied == null) return null
+    return Attachment(newId(), Uri.fromFile(file).toString(), file.name, mime, file.length(), classifyAttachment(file.name, mime))
+}
+
 private fun kindLabel(k: AttachmentKind): String = when (k) {
     AttachmentKind.TEXT -> "TXT"
     AttachmentKind.IMAGE -> "IMG"
@@ -82,6 +108,13 @@ private fun kindLabel(k: AttachmentKind): String = when (k) {
     AttachmentKind.AUDIO -> "AUD"
     AttachmentKind.VIDEO -> "VID"
     AttachmentKind.OTHER -> "FILE"
+}
+
+/** The small label on a file chip: the extension for files Aurora opens with read_attachment (ZIP, DOCX…), else the kind. */
+private fun chipLabel(a: Attachment): String {
+    if (a.kind != AttachmentKind.OTHER) return kindLabel(a.kind)
+    val ext = a.name.substringAfterLast('.', "").uppercase()
+    return if (ext.isNotEmpty() && ext.length <= 4) ext else "FILE"
 }
 
 @Composable
@@ -141,7 +174,7 @@ fun AttachmentChip(
                 } else if (blocked) {
                     Icon(Icons.Default.Warning, null, tint = Aurora.Danger, modifier = Modifier.size(18.dp))
                 } else {
-                    Text(kindLabel(attachment.kind), style = MaterialTheme.typography.labelSmall, color = Aurora.Cyan)
+                    Text(chipLabel(attachment), style = MaterialTheme.typography.labelSmall, color = Aurora.Cyan)
                 }
             }
             Spacer(Modifier.width(8.dp))

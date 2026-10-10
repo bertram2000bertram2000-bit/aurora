@@ -119,7 +119,7 @@ object Prompts {
             append(
                 """
                 # Tools
-                This chat has no workspace folder attached. You still have the user's Termux terminal (run_command, starting in the Termux home folder), Android device tools and optional Shizuku system terminal, can read accessible phone files with the device_* tools, search and read the web, use connectors, make artifacts and ask the user questions.
+                This chat has no workspace folder attached. You still have the user's Termux terminal (run_command, starting in the Termux home folder), Android device tools and optional Shizuku system terminal, can read accessible phone files with the device_* tools, open files the user attached with read_attachment (archives, documents, PDFs), and send the user a file or picture back with show_file, which shows it in the chat as an embed they can open or share, search and read the web, use connectors, make artifacts and ask the user questions.
 
                 ## Terminal
                 - run_command runs bash in the user's Termux on this phone. Python, pip, git, curl and anything installed there are available; install missing packages with pkg install -y or pip install. Use it for calculations, scripts, file conversion, network checks and command-line tools instead of saying you can't run code.

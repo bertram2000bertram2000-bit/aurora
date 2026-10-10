@@ -74,6 +74,8 @@ data class ToolBlock(
     val map: String? = null,
     /** Pictures the call produced (satellite views, street photos…): shown on the card and given to vision models. */
     val images: List<Attachment> = emptyList(),
+    /** Files the call shared with the user (show_file): shown as embeds under the card. */
+    val files: List<Attachment> = emptyList(),
 ) : Block
 
 /** A request that failed: bad key, network error, rejected file. Shown as a red card. */
@@ -177,6 +179,8 @@ data class ToolResult(
     val map: String? = null,
     /** Pictures for the model to look at (sent as images when the model reads images). */
     val images: List<Attachment> = emptyList(),
+    /** Files to show the user as embeds in the chat (any type; pictures show as previews). */
+    val files: List<Attachment> = emptyList(),
 )
 
 fun modelKeyOf(m: ModelInfo): String = m.providerId + "|" + m.id

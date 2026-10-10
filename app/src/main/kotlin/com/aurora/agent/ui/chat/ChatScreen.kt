@@ -396,6 +396,15 @@ fun ChatScreen(
                     showAttach = false
                     vm.attachLocation()
                 },
+                onPaste = {
+                    showAttach = false
+                    val image = attachmentFromClipboard(context)
+                    if (image != null) {
+                        vm.addAttachments(listOf(image))
+                    } else {
+                        android.widget.Toast.makeText(context, "The clipboard has no image.", android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                },
                 photosLabel = if (videoOk) "Media" else "Photos",
             )
         }
@@ -1392,7 +1401,14 @@ private fun RewindDialog(
 
 /** Where an attachment comes from: the photo picker, the camera, or any file. */
 @Composable
-private fun AttachTray(onPhotos: () -> Unit, onCamera: () -> Unit, onFiles: () -> Unit, onLocation: () -> Unit, photosLabel: String) {
+private fun AttachTray(
+    onPhotos: () -> Unit,
+    onCamera: () -> Unit,
+    onFiles: () -> Unit,
+    onLocation: () -> Unit,
+    onPaste: () -> Unit,
+    photosLabel: String,
+) {
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1401,6 +1417,7 @@ private fun AttachTray(onPhotos: () -> Unit, onCamera: () -> Unit, onFiles: () -
         AttachTile("📷", "Camera", Aurora.Cyan, onCamera, Modifier.weight(1f))
         AttachTile("📍", "Location", Aurora.Mint, onLocation, Modifier.weight(1f))
         AttachTile("📄", "Files", Aurora.Violet, onFiles, Modifier.weight(1f))
+        AttachTile("📋", "Paste", Aurora.Accent, onPaste, Modifier.weight(1f))
     }
 }
 

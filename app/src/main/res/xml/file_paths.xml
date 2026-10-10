@@ -2,4 +2,5 @@
 <!-- Photos taken with the camera button are stored here and shared only with the camera app. -->
 <paths>
     <files-path name="camera" path="camera/" />
+    <files-path name="shared" path="shared/" />
 </paths>

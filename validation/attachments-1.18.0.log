@@ -1,0 +1,129 @@
+ok   zip magic
+ok   empty zip magic
+ok   zip magic needs both bytes
+ok   gzip magic
+ok   pdf magic
+ok   7z magic
+ok   rar magic
+ok   tar magic
+ok   plain text is not tar
+ok   text has no NUL
+ok   NUL means not text
+ok   page: whole short text
+ok   page: a window with the next start
+ok   page: from start_line
+ok   page: CRLF lines lose the CR
+ok   page: empty file
+ok   page: start past the end says so
+ok   page: a long line is cut and the cut is said
+ok   page: stops at the character budget
+ok   page: a budget page is short
+ok   page: far lines are reached
+ok   page: a file with a final line but no newline
+ok   pages: a range
+ok   pages: one page
+ok   pages: open end
+ok   pages: clipped at the end
+ok   pages: past the end is empty
+ok   pages: words are not a range
+ok   pages: backwards is not a range
+ok   pages: zero is not a page
+ok   pages: spaces around the dash
+ok   zip: entry count
+ok   zip: folders are marked
+ok   zip: file sizes
+ok   zip: an entry is copied as text
+ok   zip: the entry pages back
+ok   zip: a missing entry
+ok   zip: a binary entry is refused
+ok   tar: names in order
+ok   tar: folder flag
+ok   tar: sizes
+ok   tar: read a file after a folder
+ok   tar: that file pages back
+ok   tar: read a long-named entry
+ok   tar: missing entry
+ok   tar.gz: same listing through gzip
+ok   gzip: a single file is copied as text
+ok   gzip: it pages back
+ok   tar: garbage is refused, not misread
+ok   docx: paragraphs, breaks, CDATA
+ok   entities: named, decimal, hexadecimal, unknown
+ok   entities: decodeEntity on a number out of range
+ok   entities: decodeEntity on a name
+ok   pptx: slides in numeric order, one blank line between
+ok   xlsx: cells keep their addresses
+ok   odt: spaces and headings
+ok   epub: pages in archive order, title skipped
+ok   office: an archive with no text parts is missing
+ok   zip is not blocked on a text-only model
+ok   zip is not blocked with no model
+ok   pdf passes on a model with PDF input
+ok   pdf passes on an image-only model (read as pages)
+ok   pdf is blocked on a text-only model
+ok   image is still blocked on a text-only model
+ok   text is never blocked
+ok   unknown capabilities block nothing
+ALL PASSED
+ok   list: not an error
+ok   list: names each file with its type
+ok   list: says how to open one
+ok   list: nothing attached
+ok   missing name is an error
+ok   missing name lists what is attached
+ok   a repeated name opens the newest
+ok   a bad argument is an error, not a crash
+ok   text: numbered lines
+ok   text: summary names the file
+ok   text: paged from start_line
+ok   text: an unknown extension that is text is read
+ok   binary content is refused with its size
+ok   zip: counts files and folders
+ok   zip: lists an entry with its size
+ok   zip: says how to read one
+ok   zip: an entry's text
+ok   zip: a missing entry is an error
+ok   docx: the text, entities decoded
+ok   tar.gz: lists entries through gzip
+ok   tar.gz: reads an entry
+ok   old .doc: asks for the newer format
+ok   7z: says it is not supported yet
+ok   pictures are already in the chat
+ok   audio is not opened
+ok   pdf: not an error
+ok   pdf: says how many pages
+ok   pdf: one picture per page
+ok   pdf: pictures are named by page
+ok   pdf: pictures are JPEG files in the app's folder
+ok   pdf: a page range
+ok   pdf: one page
+ok   pdf: past the end is an error
+ok   pdf: a bad page spec is an error
+ok   big text: not an error
+ok   big text: pages from a line far in
+ok   big text: says the total and where to go on
+ok   big zip entry: not an error
+ok   big zip entry: pages from the end of a 6 MB entry
+ok   long line: cut and said
+ok   long line: the first 2000 characters are shown
+ok   long line: the next line still follows
+ok   budget: the footer says where to go on
+ok   budget: the reply stays under the tool result cap
+ok   listing: pages after the budget
+ok   listing: says where to go on
+ok   listing: a later page
+ok   listing: the last page has no footer
+ALL PASSED
+ok   zip: a note and the text, in that order
+ok   zip: the note names the file and the tool
+ok   zip: the note gives the size
+ok   zip: no file is sent to the model
+ok   pdf on a model without PDF input: a note, not a file
+ok   pdf on a model with PDF input: sent as the file
+ok   pictures are always sent as files
+ok   text is always sent as a file (the provider inlines it)
+ok   no tools: the note says the contents are unavailable
+ok   several files keep their order and the text comes last
+ok   acceptsPdf: a model without PDF input says no
+ok   acceptsPdf: unknown capabilities say yes
+ALL PASSED

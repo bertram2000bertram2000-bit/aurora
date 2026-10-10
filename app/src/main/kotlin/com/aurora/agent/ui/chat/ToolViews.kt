@@ -260,6 +260,11 @@ fun ToolCard(
             ToolImages(block.images, Modifier.padding(start = 12.dp, end = 12.dp, bottom = 10.dp))
         }
 
+        // Files the call shared with the user (show_file): embeds the user can open or share.
+        if (block.files.isNotEmpty()) {
+            FileEmbeds(block.files, Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp))
+        }
+
         // An install waiting for credentials or a sign-in: one tap to the connector's setup page.
         if (block.name == "connector_install" && block.status == ToolStatus.RUNNING) {
             val context = LocalContext.current

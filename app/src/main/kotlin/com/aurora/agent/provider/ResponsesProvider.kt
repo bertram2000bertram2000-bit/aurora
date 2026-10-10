@@ -36,7 +36,7 @@ class ResponsesProvider(
     override fun stream(history: List<ChatMessage>, systemPrompt: String, tools: List<ToolSpec>, sessionId: String): Flow<ModelEvent> = flow {
         val blobs = LinkedHashMap<String, Blob>()
         val input = JSONArray()
-        for (entry in toEntries(history, modelKeyOf(model), withTools = tools.isNotEmpty(), imageInput = acceptsImages(model))) {
+        for (entry in toEntries(history, modelKeyOf(model), withTools = tools.isNotEmpty(), imageInput = acceptsImages(model), pdfInput = acceptsPdf(model))) {
             when (entry) {
                 is Entry.User -> input.put(JSONObject().put("role", "user").put("content", userContent(entry.parts, blobs)))
                 is Entry.Assistant -> {

@@ -187,23 +187,23 @@ fun classifyAttachment(name: String, mime: String): AttachmentKind {
 }
 
 /**
- * The app imposes no limit on count or size. A file is only blocked when the provider says
- * the selected model can't read that kind of input. Text files are sent as plain text, so
- * every model accepts them. If a provider doesn't report capabilities, nothing is blocked
- * and the API itself decides.
+ * The app imposes no limit on count or size. A file is only blocked when no route can read it.
+ * Text is sent as plain text, so every model takes it. Everything else the model can't read natively
+ * (archives, Word/Excel/PowerPoint and OpenDocument files, unknown types, and PDFs for a model without
+ * PDF input) is opened by the read_attachment tool, so it is never blocked for its type. A PDF needs
+ * either PDF input or image input (the tool renders its pages as pictures). If a provider doesn't
+ * report capabilities, nothing is blocked and the API itself decides.
  */
 fun checkAttachment(a: Attachment, m: ModelInfo?): AttachCheck {
     if (m == null) return AttachCheck.Ok
+    val inputs = m.inputs ?: return AttachCheck.Ok
     val needed = when (a.kind) {
-        AttachmentKind.TEXT -> return AttachCheck.Ok
+        AttachmentKind.TEXT, AttachmentKind.OTHER -> return AttachCheck.Ok
+        AttachmentKind.PDF -> if (Modality.PDF in inputs || Modality.IMAGE in inputs) return AttachCheck.Ok else Modality.PDF
         AttachmentKind.IMAGE -> Modality.IMAGE
-        AttachmentKind.PDF -> Modality.PDF
         AttachmentKind.AUDIO -> Modality.AUDIO
         AttachmentKind.VIDEO -> Modality.VIDEO
-        AttachmentKind.OTHER ->
-            return AttachCheck.Blocked("No model reads this file type directly. Workspaces (next update) will let the agent open it with tools.")
     }
-    val inputs = m.inputs ?: return AttachCheck.Ok
     return if (needed in inputs) {
         AttachCheck.Ok
     } else {

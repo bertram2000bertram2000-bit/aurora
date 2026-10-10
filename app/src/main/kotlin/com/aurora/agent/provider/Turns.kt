@@ -1,12 +1,15 @@
 package com.aurora.agent.provider
 
 import com.aurora.agent.model.Attachment
+import com.aurora.agent.model.AttachmentKind
 import com.aurora.agent.model.ChatMessage
+import com.aurora.agent.model.Modality
 import com.aurora.agent.model.Role
 import com.aurora.agent.model.TextBlock
 import com.aurora.agent.model.ThinkingBlock
 import com.aurora.agent.model.ToolBlock
 import com.aurora.agent.model.ToolStatus
+import com.aurora.agent.model.formatBytes
 
 sealed interface Part {
     data class Text(val text: String) : Part
@@ -37,13 +40,19 @@ private const val MAX_RESULT_CHARS = 60_000
  * with the user, and every tool call gets exactly one result. When the request carries no tools,
  * earlier tool activity is folded into plain text, because APIs reject tool history without tools.
  */
-fun toEntries(history: List<ChatMessage>, modelKey: String, withTools: Boolean, imageInput: Boolean = true): List<Entry> {
+fun toEntries(
+    history: List<ChatMessage>,
+    modelKey: String,
+    withTools: Boolean,
+    imageInput: Boolean = true,
+    pdfInput: Boolean = true,
+): List<Entry> {
     val out = mutableListOf<Entry>()
     for (m in history) {
         if (m.role == Role.USER) {
             val parts = mutableListOf<Part>()
             m.note?.let { parts += Part.Text(it) }
-            m.attachments.forEach { parts += Part.File(it) }
+            m.attachments.forEach { parts += attachmentPart(it, pdfInput, withTools) }
             if (m.text.isNotBlank()) parts += Part.Text(m.text)
             if (parts.isEmpty()) continue
             val last = out.lastOrNull()
@@ -121,6 +130,32 @@ internal const val PROGRESS_STEP = 1536
 /** True when [model] accepts images (unknown capabilities count as yes, as for attachments). */
 fun acceptsImages(model: com.aurora.agent.model.ModelInfo): Boolean =
     model.inputs?.contains(com.aurora.agent.model.Modality.IMAGE) ?: true
+
+/** True when [model] reads PDF files natively (unknown capabilities count as yes, as for images). */
+fun acceptsPdf(model: com.aurora.agent.model.ModelInfo): Boolean =
+    model.inputs?.contains(Modality.PDF) ?: true
+
+/**
+ * What the model is sent for an attached file. A file the model reads natively goes as it is: text, pictures, and PDFs when
+ * the model takes them. Anything else (archives, documents, unknown types, PDFs for a model without PDF input) is named in a
+ * line that points to read_attachment, which opens it with the app's own readers. So no file type is a dead end for any model.
+ */
+internal fun attachmentPart(a: Attachment, pdfInput: Boolean, withTools: Boolean): Part {
+    val native = when (a.kind) {
+        AttachmentKind.OTHER -> false
+        AttachmentKind.PDF -> pdfInput
+        else -> true
+    }
+    if (native) return Part.File(a)
+    val size = formatBytes(a.sizeBytes)
+    if (!withTools) {
+        return Part.Text("[Attached file: ${a.name} (${a.mime}, $size). This model can't read the file directly, and tools are off here, so its contents aren't available.]")
+    }
+    return Part.Text(
+        "[Attached file: ${a.name} (${a.mime}, $size). This model can't read the file directly. Call read_attachment with name " +
+            "\"${a.name}\" to open it: archives list their entries, documents come out as text, PDFs come out as page pictures.]",
+    )
+}
 
 /** A tool image whose file was deleted is left out rather than failing the whole request. */
 private fun imageExists(a: Attachment): Boolean {

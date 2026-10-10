@@ -15,3 +15,8 @@ Lines marked `(info, emulated)` use simulated storage costs, not measurements on
 Two conventions this release: `run-kotlin.sh` now takes an optional group name (`plugins`, `source`, …) so `source_test` can run one area — CI and these logs call it with no argument, which runs everything. The plugins group's new suites run against real temporary folders; the source suite runs real `git` on a temporary checkout.
 
 There is **no Gradle/Android build log** in this release: no Android SDK is available in the development environment. The release build runs in GitHub Actions through `build-in-termux.sh`, and the new Compose UI is compiled there for the first time.
+
+## 1.18.0
+
+`attachments-1.18.0.log` is the new `attachments` group: `read_attachment`'s readers (FileReaders), the tool end to end on file-backed attachments (AttachmentTools, with the Android classes stood in by `backend-tests/attachments/StubsAndroid*.kt`), and what each model is sent per attached file (Turns). 106 checks. The full host suite also passed (1,800 checks, no failures) with the group included; that run used Kotlin 2.0.21 from the local Gradle install, because the Maven repository was not reachable. `all-kotlin-tests.log` is still the 1.17.0 run.
+

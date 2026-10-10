@@ -7,7 +7,7 @@ cd "$project_dir"
 test_dir=${AURORA_TEST_CACHE:-${TMPDIR:-/tmp}/aurora-kotlin-tests}
 mkdir -p "$test_dir"
 only=${1:-}
-groups="safety search termux jobs governor directstore workspace phone reply reasoning plugins source"
+groups="safety search termux jobs governor directstore workspace phone reply reasoning plugins source attachments"
 if [ -n "$only" ] && ! printf '%s\n' $groups | grep -qx "$only"; then
   echo "unknown group: $only (groups: $groups)"
   exit 2
@@ -104,4 +104,22 @@ if want source; then
     backend-tests/phone/StubJson.kt backend-tests/phone/StubSettings.kt \
     backend-tests/plugins/LocalRunner.kt backend-tests/source/SourceToolsTest.kt -d "$test_dir/source.jar"
   java -cp "$test_dir/source.jar:$test_dir/*" SourceToolsTestKt
+fi
+if want attachments; then
+  # read_attachment, host side. (1) FileReaders: what a file is from its first bytes, zip / tar / gzip listings and entries, Word,
+  # Excel, PowerPoint and OpenDocument text, line numbers, page ranges, and checkAttachment's rule. (2) AttachmentTools end to end
+  # against file-backed attachments, with the Android classes stood in by backend-tests/attachments/StubsAndroid*.kt (the flow and
+  # the messages are checked, not Android's own drawing; PDF pages come from a fake renderer). (3) What each model is sent for
+  # each attached file (toEntries). The real APK build compiles the same sources against the Android SDK.
+  android_stubs="backend-tests/attachments/StubsAndroid*.kt"
+  compile "$src/tools/FileReaders.kt" "$src/model/Model.kt" "$src/model/Providers.kt" "$src/model/ReasoningLevel.kt" "$src/provider/UsageMath.kt" \
+    backend-tests/attachments/AttachmentReadersTest.kt -d "$test_dir/attachments.jar"
+  java -cp "$test_dir/attachments.jar:$test_dir/*" AttachmentReadersTestKt
+  compile "$src/tools/FileReaders.kt" "$src/tools/AttachmentTools.kt" "$src/tools/Tools.kt" "$src/model/Model.kt" "$src/model/Providers.kt" \
+    "$src/model/ReasoningLevel.kt" "$src/provider/UsageMath.kt" backend-tests/phone/StubJson.kt backend-tests/phone/StubSettings.kt $android_stubs \
+    backend-tests/attachments/AttachmentToolsTest.kt -d "$test_dir/attachmenttool.jar"
+  java -cp "$test_dir/attachmenttool.jar:$test_dir/*" AttachmentToolsTestKt
+  compile "$src/provider/Turns.kt" "$src/model/Model.kt" "$src/model/Providers.kt" "$src/model/ReasoningLevel.kt" "$src/provider/UsageMath.kt" \
+    backend-tests/attachments/StubsAndroidNet.kt backend-tests/attachments/TurnsAttachmentTest.kt -d "$test_dir/turns-attachments.jar"
+  java -cp "$test_dir/turns-attachments.jar:$test_dir/*" TurnsAttachmentTestKt
 fi
