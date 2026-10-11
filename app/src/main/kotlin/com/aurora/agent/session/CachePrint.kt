@@ -36,6 +36,15 @@ data class RequestPrint(
      * null when unknown. Thinking on and off are different requests to the provider, even with the same messages.
      */
     val reasoning: String? = null,
+    /** What the answering server looked like (see ModelEvent.Route), or null when unknown. */
+    val route: String? = null,
+    /**
+     * Rough size of each part as sent, in characters: the system prompt and tools first, then one entry per message (a picture
+     * counts as [PICTURE_CHARS]). Used to say where in the request the provider's cache stopped. Empty when unknown.
+     */
+    val sizes: List<Long> = emptyList(),
+    /** The newest message is pictures a tool produced (sent to the model as a user turn of their own). */
+    val endsWithPictures: Boolean = false,
 )
 
 /** Why a request read less from cache than the one before it. [kind] is stable for tests and logs. */
@@ -45,6 +54,9 @@ object CachePrint {
 
     /** Below this many input tokens a miss is not worth explaining (some providers don't cache small prompts). */
     const val MIN_INPUT = 4_096
+
+    /** What one picture weighs in [RequestPrint.sizes]: about 1,000 tokens, the most DeepSeek and most others charge for one. */
+    const val PICTURE_CHARS = 4_000L
 
     fun of(
         history: List<ChatMessage>,
@@ -58,16 +70,54 @@ object CachePrint {
     ): RequestPrint {
         val hashes = ArrayList<Long>(history.size)
         val labels = ArrayList<String>(history.size)
+        val sizes = ArrayList<Long>(history.size + 1)
+        sizes += (systemPrompt.length + toolSignature.length).toLong()
         for (m in history) {
             // Messages are immutable: one already hashed (same object) keeps its hash, so a long chat costs only its new part.
             hashes += if (memo != null && !compat) memo.getOrPut(m) { messageHash(m, false) } else messageHash(m, compat)
             labels += label(m)
+            sizes += size(m)
         }
         if (memo != null && memo.size > history.size * 2 + 64) {
             val live = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<ChatMessage, Boolean>()).apply { addAll(history) }
             memo.keys.retainAll(live)
         }
-        return RequestPrint(at, modelKey, fnv(systemPrompt), fnv(toolSignature), hashes, labels, compat, ttlMs)
+        val last = history.lastOrNull()
+        val pictures = last != null && last.role == Role.ASSISTANT && last.blocks.any { it is ToolBlock && it.images.isNotEmpty() }
+        return RequestPrint(at, modelKey, fnv(systemPrompt), fnv(toolSignature), hashes, labels, compat, ttlMs, sizes = sizes, endsWithPictures = pictures)
+    }
+
+    /** About how many characters [m] adds to a request. */
+    private fun size(m: ChatMessage): Long {
+        var n = m.text.length.toLong() + (m.note?.length ?: 0) + (m.compact?.length ?: 0) + (m.reasoningContent?.length ?: 0)
+        n += m.attachments.size * PICTURE_CHARS
+        for (b in m.blocks) {
+            n += when (b) {
+                is TextBlock -> b.text.length.toLong()
+                is ToolBlock -> b.args.length.toLong() + minOf(b.output.length, 60_000) + (b.trailer?.length ?: 0) + b.images.size * PICTURE_CHARS
+                else -> 0L
+            }
+        }
+        return n
+    }
+
+    /**
+     * Where the provider's cache stopped, from the share of the input it read: "inside the system prompt and tools", or the
+     * message it fell in. Null when the sizes are unknown.
+     */
+    fun stopPoint(p: RequestPrint, input: Int, cached: Int): String? {
+        if (p.sizes.isEmpty() || input <= 0) return null
+        val total = p.sizes.sum().toDouble()
+        val target = total * cached / input
+        var sum = 0.0
+        for ((i, s) in p.sizes.withIndex()) {
+            sum += s
+            if (sum >= target) {
+                return if (i == 0) "inside the system prompt and tools, before your first message"
+                else "at about message $i of ${p.sizes.size - 1} (${p.labels.getOrNull(i - 1) ?: "a message"})"
+            }
+        }
+        return null
     }
 
     /**
@@ -115,6 +165,20 @@ object CachePrint {
      * that never caches has no misses to explain).
      */
     fun diagnose(
+        prev: RequestPrint?,
+        prevCachedOrWritten: Boolean,
+        now: RequestPrint,
+        input: Int,
+        cached: Int,
+    ): CacheMiss? {
+        val miss = cause(prev, prevCachedOrWritten, now, input, cached) ?: return null
+        // Where the cache stopped and whether new tool pictures led into the request: what the next diagnosis needs.
+        val where = stopPoint(now, input, cached)?.let { " The cache stopped $it." } ?: ""
+        val pics = if (now.endsWithPictures) " This request ended with new pictures from a tool." else ""
+        return if (miss.kind in setOf("route", "provider", "expired")) miss.copy(text = miss.text + where + pics) else miss
+    }
+
+    private fun cause(
         prev: RequestPrint?,
         prevCachedOrWritten: Boolean,
         now: RequestPrint,
@@ -175,6 +239,16 @@ object CachePrint {
         }
         if (now.messages.size < prev.messages.size) {
             return CacheMiss("rewind", "The chat was rewound or a reply was retried, so the request is shorter than the cached one.", at)
+        }
+        if (prev.route != null && now.route != null && prev.route != now.route) {
+            return CacheMiss(
+                "route",
+                "This request was answered by a different upstream server than the one before: its reply looks different " +
+                    "(${prev.route} → ${now.route}). That server didn't have this chat in its cache. Gateways such as OpenCode Go " +
+                    "spread one model over several upstream providers with separate caches; Aurora sends the session header that " +
+                    "asks the gateway to stay on one, but the gateway decides. Nothing in Aurora's request changed.",
+                at,
+            )
         }
         val gap = now.at - prev.at
         if (gap > now.ttlMs) {

@@ -256,7 +256,7 @@ class ExecSafety(
         for ((i, script) in scripts.withIndex()) {
             val text = heads[i]
             if (text.isBlank()) continue
-            val sa = cpu { CommandGuard.assessScript(text, GuardEnv(TermuxRunner.HOME, script.substringBeforeLast('/', TermuxRunner.HOME))) }
+            val sa = cpu { CommandGuard.assessScript(text, GuardEnv(TermuxRunner.HOME, script.substringBeforeLast('/', TermuxRunner.HOME)), script, a.scriptRunners[script]) }
             val name = script.substringAfterLast('/')
             if (sa.verdict == Verdict.BLOCK) throw ToolError("Blocked, the script $name: ${sa.reasonText()}. Aurora never runs this, in any mode. Do not retry or work around it.")
             sa.lines().filter { it.first in sa.askCodes && it.first !in o.acknowledge }.takeIf { it.isNotEmpty() }?.let { throw ToolError(notice(it, "The script $name")) }

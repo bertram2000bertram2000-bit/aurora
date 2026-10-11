@@ -90,6 +90,20 @@ public final class SystemBridgeService extends ISystemBridge.Stub {
         catch (RuntimeException e) { throw e; }
         catch (Exception e) { throw wrap(e); }
     }
+    /** Empty on success, otherwise why the fast route failed (the app then falls back to the `input` command). */
+    @Override public String displayTouch(int displayId, int x1, int y1, int x2, int y2, int durationMs) {
+        try { host(displayId); InputInjector.touch(displayId, x1, y1, x2, y2, durationMs); return ""; }
+        catch (Exception e) { return e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage(); }
+    }
+    @Override public String displayKey(int displayId, int keyCode) {
+        try { host(displayId); InputInjector.key(displayId, keyCode); return ""; }
+        catch (Exception e) { return e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage(); }
+    }
+    @Override public void displayResize(int displayId, int width, int height, int dpi) {
+        try { host(displayId).resize(width, height, dpi); }
+        catch (RuntimeException e) { throw e; }
+        catch (Exception e) { throw wrap(e); }
+    }
     @Override public String displayList() {
         StringBuilder sb = new StringBuilder("[");
         for (Integer id : displays.keySet()) { if (sb.length() > 1) sb.append(','); sb.append(id); }

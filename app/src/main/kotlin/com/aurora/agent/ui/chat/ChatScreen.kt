@@ -441,15 +441,6 @@ fun ChatScreen(
                     showAttach = false
                     vm.attachLocation()
                 },
-                onPaste = {
-                    showAttach = false
-                    val image = attachmentFromClipboard(context)
-                    if (image != null) {
-                        vm.addAttachments(listOf(image))
-                    } else {
-                        android.widget.Toast.makeText(context, "The clipboard has no image.", android.widget.Toast.LENGTH_SHORT).show()
-                    }
-                },
                 photosLabel = if (videoOk) "Media" else "Photos",
             )
         }
@@ -1515,7 +1506,6 @@ private fun AttachTray(
     onCamera: () -> Unit,
     onFiles: () -> Unit,
     onLocation: () -> Unit,
-    onPaste: () -> Unit,
     photosLabel: String,
 ) {
     Row(
@@ -1526,7 +1516,6 @@ private fun AttachTray(
         AttachTile("📷", "Camera", Aurora.Cyan, onCamera, Modifier.weight(1f))
         AttachTile("📍", "Location", Aurora.Mint, onLocation, Modifier.weight(1f))
         AttachTile("📄", "Files", Aurora.Violet, onFiles, Modifier.weight(1f))
-        AttachTile("📋", "Paste", Aurora.Amber, onPaste, Modifier.weight(1f))
     }
 }
 

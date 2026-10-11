@@ -151,6 +151,11 @@ class OpenAiCompatProvider(
         var truncated = false
         // DeepSeek-style reasoning, kept whether or not it is shown, so it can be sent back exactly as it came.
         val reasoningContent = StringBuilder()
+        // What the answering upstream looks like (see ModelEvent.Route).
+        var routeModel: String? = null
+        var routeId: String? = null
+        var routeProvider: String? = null
+        val usageKeys = java.util.TreeSet<String>()
 
         withReasoningFallback(
             open = { Http.postSse("$baseUrl/chat/completions", headers, JsonBody(body.toString(), blobs), "${preset.name} · ${model.id}") },
@@ -173,8 +178,17 @@ class OpenAiCompatProvider(
                 // OpenRouter reports upstream failures inside the stream with an HTTP-like code.
                 throw streamError("${preset.name} · ${model.id}", obj, err.optInt("code", 0).takeIf { it > 0 })
             }
+            if (routeModel == null) routeModel = obj.str("model")
+            if (routeId == null) routeId = obj.str("id")?.let { idShape(it) }
+            if (routeProvider == null) routeProvider = obj.str("provider")
             // Some gateways send usage more than once (and a later copy may leave the cache fields out): keep the largest of each.
-            obj.optJSONObject("usage")?.let { usage = mergeUsage(usage, parseUsage(it)) }
+            obj.optJSONObject("usage")?.let { u ->
+                usage = mergeUsage(usage, parseUsage(u))
+                // Only the input side: how a server reports its prompt and cache doesn't change from reply to reply, while
+                // output details (reasoning tokens and the like) come and go with what the model wrote.
+                u.keys().forEach { k -> if (!u.isNull(k) && (k.contains("prompt") || k.contains("cache"))) usageKeys += k }
+                u.optJSONObject("prompt_tokens_details")?.let { d -> d.keys().forEach { k -> if (!d.isNull(k)) usageKeys += "details.$k" } }
+            }
             if (obj.optJSONArray("choices")?.optJSONObject(0)?.str("finish_reason") == "length") truncated = true
             val delta = obj.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("delta") ?: return@collect
 
@@ -204,6 +218,18 @@ class OpenAiCompatProvider(
         }
 
         emit(ModelEvent.ReasoningSent(reasoningPlan.toString()))
+        if (usageKeys.isNotEmpty() || routeModel != null) {
+            emit(
+                ModelEvent.Route(
+                    listOfNotNull(
+                        routeProvider?.let { "provider $it" },
+                        routeModel?.let { "model $it" },
+                        routeId?.let { "id $it" },
+                        if (usageKeys.isEmpty()) "no usage" else "usage " + usageKeys.joinToString(","),
+                    ).joinToString(" · "),
+                ),
+            )
+        }
         usage?.let { emit(ModelEvent.Usage(it)) }
         if (truncated) emit(ModelEvent.Truncated)
         if (reasoningContent.isNotEmpty()) emit(ModelEvent.ReasoningContent(reasoningContent.toString()))
@@ -221,6 +247,14 @@ class OpenAiCompatProvider(
             emit(ModelEvent.ToolCall(id, call.name, call.args.toString().ifBlank { "{}" }))
         }
     }.flowOn(Dispatchers.IO)
+
+    /** The form of a reply id without the unique part: "chatcmpl-" + 29 characters, a bare UUID, and so on. */
+    private fun idShape(id: String): String {
+        val prefix = id.takeWhile { it.isLetter() || it == '-' || it == '_' }.take(16)
+        val rest = id.length - prefix.length
+        val uuid = Regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$").matches(id.removePrefix(prefix))
+        return prefix + if (uuid) "uuid" else "#$rest"
+    }
 
     private fun mergeUsage(a: Usage?, b: Usage): Usage = if (a == null) b else Usage(
         input = maxOf(a.input, b.input),
@@ -343,8 +377,10 @@ class OpenAiCompatProvider(
             AttachmentKind.IMAGE -> {
                 val img = encoder.image(a)
                 blobs[id] = Blob("data:${img.mime};base64,", img.source)
+                // detail pinned: with "auto" a server may pick a picture's resolution from how many pictures the request has, so
+                // adding one would re-encode every earlier picture and the cached prefix would end at the first of them.
                 JSONObject().put("type", "image_url")
-                    .put("image_url", JSONObject().put("url", JsonBody.token(id)))
+                    .put("image_url", JSONObject().put("url", JsonBody.token(id)).put("detail", "high"))
             }
             AttachmentKind.PDF -> {
                 blobs[id] = Blob("data:application/pdf;base64,", encoder.raw(a))

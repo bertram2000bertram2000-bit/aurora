@@ -28,7 +28,7 @@ compile() { java -cp "$test_dir/*" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler -n
 src=app/src/main/kotlin/com/aurora/agent
 if want safety; then
   compile "$src"/safety/*.kt backend-tests/common/*.kt backend-tests/stubs/*.kt backend-tests/safety/*.kt -d "$test_dir/safety.jar"
-  for suite in CommandGuardTest GuardPrecisionTest ReadOnlyGuardTest CheckpointTest ExecSafetyTest SearchHintTest CheckpointEfficiencyTest CheckpointWideTest CheckpointSpeedTest; do
+  for suite in CommandGuardTest GuardPrecisionTest FalseAlarmTest ReadOnlyGuardTest CheckpointTest ExecSafetyTest SearchHintTest CheckpointEfficiencyTest CheckpointWideTest CheckpointSpeedTest; do
     java -cp "$test_dir/safety.jar:$test_dir/*" "${suite}Kt"
   done
 fi
@@ -61,7 +61,7 @@ fi
 if want phone; then
   # Screen reading, the step language, Termux:API actions, the toolbox (ScreenUiTest) and the three tools against a scripted phone
   # (PhoneToolsTest). The real model, tool framework and tool files are compiled; AndroidPhoneBackend only has to compile here.
-  compile "$src/model/Model.kt" "$src/model/Providers.kt" "$src/model/ReasoningLevel.kt" "$src/provider/UsageMath.kt" "$src/tools/Tools.kt" "$src/tools/ScreenUi.kt" "$src/tools/BackgroundScreens.kt" "$src/tools/PhoneActions.kt" "$src/tools/DeviceControl.kt" "$src/tools/PhoneTools.kt" "$src/tools/AndroidPhoneBackend.kt" backend-tests/phone/*.kt -d "$test_dir/phone.jar"
+  compile "$src/model/Model.kt" "$src/model/Providers.kt" "$src/model/ReasoningLevel.kt" "$src/provider/UsageMath.kt" "$src/tools/Tools.kt" "$src/tools/ScreenUi.kt" "$src/tools/BackgroundScreens.kt" "$src/tools/PhoneActions.kt" "$src/tools/DeviceControl.kt" "$src/tools/PhoneTools.kt" "$src/tools/AndroidPhoneBackend.kt" "$src/tools/ShotGrid.kt" backend-tests/phone/*.kt -d "$test_dir/phone.jar"
   for suite in ScreenUiTest PhoneToolsTest; do java -cp "$test_dir/phone.jar:$test_dir/*" "${suite}Kt"; done
 fi
 if want reply; then

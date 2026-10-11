@@ -4,6 +4,12 @@ An Android AI agent: chat with any model through your own API keys, and let it w
 
 ## Features
 
+**Cache, background screens, bridges, guard false alarms (1.19.2)**
+- Attached files are frozen at first use, so a file changing on disk no longer breaks the prompt cache. Cache misses now name an upstream switch ("route") and say where the cache stopped.
+- Background screens open at the phone's native resolution, turn to landscape for landscape apps, and take real touches (taps, holds, swipes) from the live view and the agent. The agent's pictures carry a pixel grid. The live view has Back, Restart app and Rotate.
+- The Shizuku and Termux bridges start reliably when Aurora opens. The Paste tile is gone.
+- Safety guard: scripts are read in their own language, comments and plain text no longer set off rules, and read-only Android commands and local connections no longer ask. A 227-case corpus keeps both directions honest. See [RELEASE-1.19.2.md](RELEASE-1.19.2.md).
+
 **DeepSeek prompt-cache fix (1.19.1)**
 - DeepSeek's `reasoning_content` is now sent back as its API requires. Before, the refusal was hidden by the reasoning-level fallback, and every other request ran without thinking and missed the cache. A refused level now stays lowered for the chat, and the miss detector names a reasoning flip. See [RELEASE-1.19.1.md](RELEASE-1.19.1.md).
 

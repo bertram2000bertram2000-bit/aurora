@@ -118,6 +118,21 @@ object SystemAccess {
             (0 until a.length()).map { a.getInt(it) }
         }
     }
+    /** A finger on background screen [display], straight from the bridge. Null when sent, otherwise why not. */
+    suspend fun displayTouch(context: Context, display: Int, x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Int): String? {
+        val remote = bridge(context)
+        return withContext(Dispatchers.IO) { remote.displayTouch(display, x1, y1, x2, y2, durationMs).ifEmpty { null } }
+    }
+    /** One key press on background screen [display]. Null when sent, otherwise why not. */
+    suspend fun displayKey(context: Context, display: Int, keyCode: Int): String? {
+        val remote = bridge(context)
+        return withContext(Dispatchers.IO) { remote.displayKey(display, keyCode).ifEmpty { null } }
+    }
+    /** Changes background screen [display]'s size in place; the apps on it stay. */
+    suspend fun displayResize(context: Context, display: Int, width: Int, height: Int, dpi: Int) {
+        val remote = bridge(context)
+        withContext(Dispatchers.IO) { remote.displayResize(display, width, height, dpi) }
+    }
     suspend fun displayDestroy(context: Context, display: Int? = null) {
         val remote = bridge(context)
         withContext(Dispatchers.IO) { if (display == null) remote.displayDestroy() else remote.displayDestroyOne(display) }

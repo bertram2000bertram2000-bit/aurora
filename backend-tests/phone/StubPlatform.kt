@@ -14,6 +14,9 @@ object SystemAccess {
     suspend fun displayStats(context: android.content.Context, display: Int): org.json.JSONObject = org.json.JSONObject()
     suspend fun displayList(context: android.content.Context): List<Int> = emptyList()
     suspend fun displayDestroy(context: android.content.Context, display: Int? = null) {}
+    suspend fun displayTouch(context: android.content.Context, display: Int, x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Int): String? = null
+    suspend fun displayKey(context: android.content.Context, display: Int, keyCode: Int): String? = null
+    suspend fun displayResize(context: android.content.Context, display: Int, width: Int, height: Int, dpi: Int) {}
 }
 
 data class TermuxResult(val exitCode: Int?, val stdout: String, val stderr: String, val error: String?, val stdoutTruncated: Boolean)

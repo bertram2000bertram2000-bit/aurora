@@ -38,7 +38,15 @@ data class DisplayStats(
     val changedPercent: Int,
     /** Brightest minus darkest grey level: near 0 means one flat colour. */
     val contrast: Int,
+    /** How much of the width and height has content (not near-black), in percent; -1 when unknown. */
+    val contentWidthPercent: Int = -1,
+    val contentHeightPercent: Int = -1,
 ) {
+    /**
+     * A portrait screen showing the app as a full-width band with black above and below: the app runs in landscape and is
+     * letterboxed. (A dark game scene can look similar, so the caller checks twice before turning the screen.)
+     */
+    val looksLetterboxedLandscape: Boolean get() = contentWidthPercent >= 90 && contentHeightPercent in 1..62
     val blank: Boolean get() = brightness in 0..10 && contrast in 0..12
     val flat: Boolean get() = contrast in 0..6
 }
@@ -116,4 +124,16 @@ object Fuzz {
             }
         }
     }
+}
+
+/** Where the grid lines go. Pure, so the host tests check it. */
+object GridMath {
+    /** A round step that gives roughly 8 to 12 lines across the shorter side. */
+    fun step(w: Int, h: Int): Int {
+        val short = minOf(w, h).coerceAtLeast(1)
+        return listOf(50, 100, 200, 250, 500, 1000).firstOrNull { short / it <= 12 } ?: 1000
+    }
+
+    /** Line positions from one step in up to (not on) the edge. */
+    fun lines(size: Int, step: Int): List<Int> = (step until size step step).toList()
 }

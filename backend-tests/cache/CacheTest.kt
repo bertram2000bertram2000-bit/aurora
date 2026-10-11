@@ -127,6 +127,28 @@ fun main() {
     ok("the same setting both times is not a reasoning miss", CachePrint.diagnose(on, true, off.copy(reasoning = on.reasoning), 150_000, 27_000)?.kind == "provider")
     ok("an unknown setting is not a reasoning miss", CachePrint.diagnose(on.copy(reasoning = null), true, off, 150_000, 27_000)?.kind == "provider")
 
+    // ---- a gateway answering from another upstream server (OpenCode Go moves DeepSeek between two stacks)
+    val stackA = "model deepseek-v4.1-flash · id #36 · usage details.cached_tokens,prompt_cache_hit_tokens,prompt_cache_miss_tokens,prompt_tokens"
+    val stackB = "model deepseek-v4.1-flash · id chatcmpl-#29 · usage details.cached_tokens,prompt_tokens"
+    val onA = CachePrint.of(h1, "SYS", "TOOLS", "p|m", t0, false, 300_000L).copy(route = stackA)
+    val onB = CachePrint.of(h2, "SYS", "TOOLS", "p|m", t0 + 5_000L, false, 300_000L).copy(route = stackB)
+    val routeMiss = CachePrint.diagnose(onA, true, onB, 269_000, 29_000)
+    ok("another upstream is named as the cause, with both shapes", routeMiss?.kind == "route" && routeMiss.text.contains("prompt_cache_hit_tokens") && routeMiss.text.contains("chatcmpl-#29"), routeMiss)
+    ok("the same upstream twice is still a provider-side miss", CachePrint.diagnose(onA, true, onB.copy(route = stackA), 269_000, 29_000)?.kind == "provider")
+    ok("an unknown upstream is not a route miss", CachePrint.diagnose(onA.copy(route = null), true, onB, 269_000, 29_000)?.kind == "provider")
+    ok("a changed message still outranks the route (Aurora's own bug first)", CachePrint.diagnose(onA, true, CachePrint.of(listOf(user("u1", "other")) + h2.drop(1), "SYS", "TOOLS", "p|m", t0 + 1, false, 300_000L).copy(route = stackB), 269_000, 29_000)?.kind == "message")
+
+    // ---- where the cache stopped, and whether the request ended with tool pictures
+    val pic = Attachment("i1", "file:///shot.jpg", "shot.jpg", "image/jpeg", 10, AttachmentKind.IMAGE)
+    val big = listOf(user("u1", "x".repeat(1_000)), reply("a1", tool("c1", "read_file", "y".repeat(50_000))), reply("a2", tool("c2", "screen", "z").copy(images = listOf(pic))))
+    val pBig = CachePrint.of(big, "S".repeat(20_000), "T".repeat(80_000), "p|m", t0, false, 300_000L)
+    ok("the request knows it ended with tool pictures", pBig.endsWithPictures && !CachePrint.of(big.dropLast(1), "S", "T", "p|m", t0, false, 300_000L).endsWithPictures)
+    ok("a cache that read only the system part stopped before the first message", CachePrint.stopPoint(pBig, 155_000, 10_000)?.startsWith("inside the system prompt") == true, CachePrint.stopPoint(pBig, 155_000, 10_000))
+    ok("a cache that read most of it stopped at a later message", CachePrint.stopPoint(pBig, 155_000, 130_000)?.contains("message 2 of 3") == true, CachePrint.stopPoint(pBig, 155_000, 130_000))
+    val pBig2 = CachePrint.of(big, "S".repeat(20_000), "T".repeat(80_000), "p|m", t0 + 5_000, false, 300_000L)
+    val pm = CachePrint.diagnose(pBig.copy(endsWithPictures = false), true, pBig2, 155_000, 10_000)
+    ok("a provider-side miss says where the cache stopped and that pictures came last", pm?.kind == "provider" && pm.text.contains("The cache stopped inside the system prompt") && pm.text.contains("ended with new pictures"), pm)
+
     // ---- a refused level stays lowered for the chat, so requests keep one shape
     val R = com.aurora.agent.provider.Reasoning
     val lvl = com.aurora.agent.model.ReasoningLevel.HIGH

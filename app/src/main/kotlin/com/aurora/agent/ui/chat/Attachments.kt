@@ -76,19 +76,7 @@ fun attachmentFromUri(context: Context, uri: Uri): Attachment {
 }
 
 /**
- * An image from the clipboard, copied into the app's files so it stays readable after the clipboard changes. Null when the
- * clipboard holds no image with a readable address.
- */
-fun attachmentFromClipboard(context: Context): Attachment? {
-    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager ?: return null
-    val clip = cm.primaryClip ?: return null
-    if (clip.itemCount == 0) return null
-    val src = clip.getItemAt(0).uri ?: return null
-    return attachmentFromContentUri(context, src, clip.description.getMimeType(0))
-}
-
-/**
- * An image behind a content URI (the clipboard, or the keyboard's own image paste), copied into the app's files so it stays
+ * An image behind a content URI (the keyboard's own image paste), copied into the app's files so it stays
  * readable after the other app's permission ends. [fallbackMime] is used when the provider doesn't say what the file is.
  * Null when the content isn't an image or can't be read.
  */

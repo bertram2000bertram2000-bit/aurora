@@ -74,12 +74,25 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         private val phone get() = mgr.phoneBackend
         override suspend fun preview(id: Int, edge: Int): ByteArray? =
             (phone as? com.aurora.agent.tools.AndroidPhoneBackend)?.let { p -> runCatching { p.displayPreview(id, edge) }.getOrNull() }
-        override fun tap(id: Int, x: Int, y: Int) {
-            viewModelScope.launch { runCatching { phone.system("input -d $id tap $x $y", 10) } }
-        }
-        override fun key(id: Int, code: Int) {
-            viewModelScope.launch { runCatching { phone.system("input -d $id keyevent $code", 10) } }
-        }
+        override suspend fun touch(id: Int, x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Int): String? =
+            runCatching { phone.displayTouch(id, x1, y1, x2, y2, durationMs); null }.getOrElse { it.message ?: it.javaClass.simpleName }
+        override suspend fun key(id: Int, code: Int): String? =
+            runCatching { phone.displayKey(id, code); null }.getOrElse { it.message ?: it.javaClass.simpleName }
+        override suspend fun restart(id: Int): String? = runCatching {
+            val screens = com.aurora.agent.tools.BackgroundScreens.of(phone)
+            val pkg = screens.get(id)?.pkg ?: return@runCatching "No app is known on this screen."
+            phone.system("am force-stop $pkg", 15)
+            val r = phone.system(com.aurora.agent.tools.ScreenScript.openAppOn(pkg, id), 30)
+            if (!r.ok || r.stdout.contains("Error") || r.stderr.contains("Error")) (r.error ?: (r.stderr + r.stdout).trim().take(200)).ifEmpty { "am start failed" }
+            else { screens.update(id) { it.copy(launchedAt = System.currentTimeMillis()) }; null }
+        }.getOrElse { it.message ?: it.javaClass.simpleName }
+        override suspend fun rotate(id: Int): String? = runCatching {
+            val screens = com.aurora.agent.tools.BackgroundScreens.of(phone)
+            val s = screens.get(id) ?: return@runCatching "The screen is closed."
+            phone.displayResize(id, s.height, s.width, s.dpi)
+            screens.update(id) { it.copy(width = s.height, height = s.width) }
+            null
+        }.getOrElse { it.message ?: it.javaClass.simpleName }
         override fun stop(id: Int) {
             viewModelScope.launch { runCatching { com.aurora.agent.tools.BackgroundScreens.of(phone).close(phone, id) } }
         }

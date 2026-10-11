@@ -40,7 +40,7 @@ interface PhoneBackend {
     suspend fun displayStart(width: Int, height: Int, dpi: Int): Int = throw UnsupportedOperationException("This build can't create a background screen.")
 
     /** The newest picture of background screen [display], saved as a file for the chat. */
-    suspend fun displayShot(display: Int, maxEdge: Int = 1280): com.aurora.agent.model.Attachment =
+    suspend fun displayShot(display: Int, maxEdge: Int = 1600): com.aurora.agent.model.Attachment =
         throw UnsupportedOperationException("This build can't create a background screen.")
 
     /** Frames per second, brightness and change since the previous call; null when the bridge can't say. */
@@ -51,6 +51,40 @@ interface PhoneBackend {
 
     /** Closes background screen [display], or every one when null. */
     suspend fun displayStop(display: Int? = null) {}
+
+    /**
+     * Width, height and dpi a new background screen gets when the agent doesn't say: the phone's own screen (portrait), so an
+     * app on it looks and lays out the way it does on the phone. Tests keep the fixed 720x1280 at 240 dpi.
+     */
+    fun defaultScreen(): Triple<Int, Int, Int> = Triple(720, 1280, 240) // PhoneTools.BG_WIDTH, BG_HEIGHT, BG_DPI
+
+    /** Changes background screen [display]'s size in place (the apps on it stay). */
+    suspend fun displayResize(display: Int, width: Int, height: Int, dpi: Int): Unit =
+        throw UnsupportedOperationException("This build can't resize a background screen.")
+
+    /**
+     * A finger on background screen [display] from (x1, y1) to (x2, y2) over [durationMs]: a tap when both points match. Throws
+     * with the reason when it couldn't be sent. This default uses the `input` command; the app's backend sends it directly.
+     */
+    suspend fun displayTouch(display: Int, x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Int) {
+        val cmd = if (x1 == x2 && y1 == y2 && durationMs < 300) "input -d $display tap $x1 $y1"
+        else "input -d $display swipe $x1 $y1 $x2 $y2 ${durationMs.coerceAtLeast(1)}"
+        val r = system(cmd, 15)
+        if (!r.ok) throw IllegalStateException((r.error ?: r.stderr.trim().ifEmpty { r.stdout.trim() }).ifEmpty { "input exited with ${r.exitCode}" }.take(300))
+    }
+
+    /**
+     * True when [displayTouch] and [displayKey] reach a background screen directly (a Binder call per event, a real finger-down
+     * time) rather than through the `input` command. screen_ui then sends its taps, swipes, scrolls and keys on background
+     * screens that way: faster, and game engines that ignore a zero-length `input tap` see a proper press.
+     */
+    fun hasDirectInput(): Boolean = false
+
+    /** One key press on background screen [display] (4 = back). Throws with the reason when it couldn't be sent. */
+    suspend fun displayKey(display: Int, keyCode: Int) {
+        val r = system("input -d $display keyevent $keyCode", 15)
+        if (!r.ok) throw IllegalStateException((r.error ?: r.stderr.trim().ifEmpty { r.stdout.trim() }).ifEmpty { "input exited with ${r.exitCode}" }.take(300))
+    }
 
     /** Wall-clock time, so the tests can control it. */
     fun now(): Long = System.currentTimeMillis()
@@ -88,7 +122,7 @@ class PhoneTools(
                 "touch down|move|up|cancel X Y (raw touch events, chain them for any one-finger path; each takes about 0.2 s, so keep gestures short) · " +
                 "any X Y may be percentages of the screen, e.g. tap 50% 90% (use % on every number of that step) · " +
                 "combo ctrl+a|ctrl+c|ctrl+v|alt+tab|… (keys pressed together) · clear (empties the focused text field) · aurora (brings Aurora back to the front). " +
-                "No pinch or two-finger gestures: the phone's shell can't make them. With display=N every step runs on the background screen (see background_display) instead of the visible one, so apps work out of sight while Aurora stays in front. It stops at the first step that fails and then returns the " +
+                "No pinch or two-finger gestures: the phone's shell can't make them. With display=N every step runs on the background screen (see background_display) instead of the visible one, so apps work out of sight while Aurora stays in front; read tap spots off its pictures' pixel grid. It stops at the first step that fails and then returns the " +
                 "screen as it is. After the steps it returns the new screen (look=false skips that). Prefer tapping by text: coordinates differ " +
                 "between apps and phones. Secure screens (banking, password prompts) may show nothing.",
             schema(
@@ -104,9 +138,9 @@ class PhoneTools(
             "background_display",
             "Invisible second screens for apps: an app runs, is played and tested on one while the user keeps looking at Aurora " +
                 "(up to 4 at once, one per app; the user sees a live thumbnail of each in the chat and can tap it to watch). Actions:\n" +
-                "start: opens a screen (width, height, dpi; default 720x1280 portrait at 240 dpi; label). For a landscape game use " +
-                "width 1280, height 720, or it shows as a strip with black around it. With package it launches that app on it " +
-                "right away. Returns the display number N.\n" +
+                "start: opens a screen (width, height, dpi; default: the phone's own size, portrait; label); a landscape app turns it " +
+                "to landscape after launch. With package it launches that app on it right away. Returns the display number N.\n" +
+                "rotate: swaps screen N's width and height.\n" +
                 "launch: starts an app on screen N: package; optional activity; apk (an APK file in shared storage to install first, " +
                 "e.g. one you just built); restart (stop it first, default true); clear_data (wipe its data first, default false). Waits " +
                 "for its first frames and returns a picture and a health line.\n" +
@@ -122,7 +156,7 @@ class PhoneTools(
                 "app and go through them in turn. Reading the text of a background screen doesn't work on every phone; pictures always do. " +
                 "Some apps refuse a second screen. Screens close when the Shizuku bridge restarts. Needs Shizuku.",
             schema(
-                "action" to prop("string", "start, launch, look, check, logcat, fuzz, list, status or stop."),
+                "action" to prop("string", "start, launch, look, check, logcat, fuzz, rotate, list, status or stop."),
                 "display" to prop("integer", "The screen's number (from start). May be left out when exactly one screen is open."),
                 "package" to prop("string", "App package, e.g. com.example.game (start, launch; check/logcat default to the app launched there)."),
                 "activity" to prop("string", "launch: activity to start instead of the launcher one, e.g. .DebugActivity or com.example/.Main."),
@@ -130,9 +164,9 @@ class PhoneTools(
                 "restart" to prop("boolean", "launch: force-stop the app before starting it. Default true."),
                 "clear_data" to prop("boolean", "launch: wipe the app's data first (a fresh install state). Default false."),
                 "label" to prop("string", "start: a short name shown on the screen's thumbnail."),
-                "width" to prop("integer", "start: pixels (200-4000). Default 720."),
-                "height" to prop("integer", "start: pixels (200-4000). Default 1280."),
-                "dpi" to prop("integer", "start: density (80-800). Default 240."),
+                "width" to prop("integer", "start: pixels (200-4000). Default: the phone's."),
+                "height" to prop("integer", "start: pixels (200-4000). Default: the phone's."),
+                "dpi" to prop("integer", "start: density (80-800). Default: the phone's."),
                 "frames" to prop("integer", "look: pictures in a burst, 1-6. Default 1."),
                 "interval_ms" to prop("integer", "look: time between burst pictures, 100-5000. Default 500."),
                 "perf" to prop("boolean", "check: add frame jank and memory figures. Default false."),
@@ -283,7 +317,8 @@ class PhoneTools(
                 when (a.optString("action").trim().lowercase()) {
                     "start" -> {
                         lines += DiffLine(DiffLine.Kind.GAP, "Opens an invisible second screen (Shizuku); apps can then run on it out of sight")
-                        lines += DiffLine(DiffLine.Kind.ADD, "${a.optInt("width", BG_WIDTH)}x${a.optInt("height", BG_HEIGHT)}")
+                        val (dw, dh, _) = backend.defaultScreen()
+                        lines += DiffLine(DiffLine.Kind.ADD, "${a.optInt("width", dw)}x${a.optInt("height", dh)}")
                     }
                     "launch" -> lines += DiffLine(DiffLine.Kind.GAP, "Starts an app on a background screen")
                     "stop" -> lines += DiffLine(DiffLine.Kind.GAP, if (a.optBoolean("all", false)) "Closes every background screen and the apps on them" else "Closes the background screen and the apps on it")
@@ -368,9 +403,10 @@ class PhoneTools(
             "check" -> bgCheck(screenArg(a), a)
             "logcat" -> bgLogcat(screenArg(a), a)
             "fuzz" -> bgFuzz(screenArg(a), a)
+            "rotate" -> bgRotate(screenArg(a))
             "status", "list" -> bgList()
             "stop" -> bgStop(a)
-            else -> throw ToolError("action must be start, launch, look, check, logcat, fuzz, list, status or stop.")
+            else -> throw ToolError("action must be start, launch, look, check, logcat, fuzz, rotate, list, status or stop.")
         }
     }
 
@@ -397,9 +433,10 @@ class PhoneTools(
     }
 
     private suspend fun bgStart(a: JSONObject): ToolResult {
-        val w = a.optInt("width", BG_WIDTH)
-        val h = a.optInt("height", BG_HEIGHT)
-        val dpi = a.optInt("dpi", BG_DPI)
+        val (dw, dh, ddpi) = backend.defaultScreen()
+        val w = a.optInt("width", dw)
+        val h = a.optInt("height", dh)
+        val dpi = a.optInt("dpi", ddpi)
         if (w !in 200..4000 || h !in 200..4000 || dpi !in 80..800) throw ToolError("Size must be 200 to 4000 pixels and 80 to 800 dpi.")
         prune()
         if (screens.open.value.size >= BackgroundScreens.MAX) {
@@ -464,9 +501,10 @@ class PhoneTools(
             val st = backend.displayStats(screen.id) ?: return@repeat
             if (first == null || st.frames > first.frames + 1) drawn = true
         }
+        turnIfLandscape(screens.get(screen.id) ?: screen)?.let { log += it }
         val alive = backend.system("pidof $pkg", 10).stdout.trim()
         log += if (alive.isEmpty()) "WARNING: its process isn't running any more; it may have crashed at start (action check shows why)." else "Running (pid ${alive.substringBefore(' ')})."
-        log += "If the picture shows the app as a strip with black around it, it runs in the other orientation: stop this screen and start one with width and height swapped."
+        log += "If the picture still shows the app as a strip with black around it, call background_display rotate."
         if (!drawn) log += "No new frames yet: the screen may still be loading, or the app doesn't draw on a second screen."
         val pic = runCatching { backend.displayShot(screen.id) }.getOrNull()
         return ToolResult(
@@ -506,11 +544,51 @@ class PhoneTools(
         return path
     }
 
+    /**
+     * A portrait screen showing the app letterboxed (full width, black above and below, in two measurements half a second apart)
+     * is turned into a landscape one, so a landscape game fills the screen at a usable size. Returns the log line, or null.
+     */
+    private suspend fun turnIfLandscape(screen: BgScreen): String? {
+        if (screen.width >= screen.height) return null
+        backend.displayStats(screen.id)
+        backend.pause(500)
+        val first = backend.displayStats(screen.id) ?: return null
+        if (!first.looksLetterboxedLandscape) return null
+        backend.pause(500)
+        val second = backend.displayStats(screen.id) ?: return null
+        if (!second.looksLetterboxedLandscape) return null
+        return try {
+            rotate(screen)
+            "The app runs in landscape, so screen ${screen.id} was turned to ${screen.height}x${screen.width}."
+        } catch (e: CancellationException) { throw e } catch (e: Exception) {
+            "The app runs in landscape, but the screen couldn't be turned (${e.message ?: e.javaClass.simpleName}); use background_display rotate or start a ${screen.height}x${screen.width} screen."
+        }
+    }
+
+    private suspend fun rotate(screen: BgScreen) {
+        backend.displayResize(screen.id, screen.height, screen.width, screen.dpi)
+        screens.update(screen.id) { it.copy(width = screen.height, height = screen.width) }
+        // Give the app a moment to lay itself out for the new size.
+        backend.pause(800)
+    }
+
+    private suspend fun bgRotate(screen: BgScreen): ToolResult {
+        try { rotate(screen) } catch (e: CancellationException) { throw e } catch (e: Exception) {
+            throw ToolError("Couldn't turn screen ${screen.id}: ${e.message ?: e.javaClass.simpleName}. Stop it and start one with width and height swapped.")
+        }
+        val pic = runCatching { backend.displayShot(screen.id) }.getOrNull()
+        return ToolResult(
+            output = "Screen ${screen.id} is now ${screen.height}x${screen.width}. Coordinates for screen_ui display=${screen.id} use the new size.",
+            summary = "Screen ${screen.id} turned to ${screen.height}x${screen.width}",
+            images = listOfNotNull(pic),
+        )
+    }
+
     private suspend fun bgLook(screen: BgScreen, a: JSONObject): ToolResult {
         val n = a.optInt("frames", 1).coerceIn(1, 6)
         val gap = a.optInt("interval_ms", 500).coerceIn(100, 5000).toLong()
         val pics = ArrayList<com.aurora.agent.model.Attachment>()
-        val edge = if (n > 2) 720 else 1280
+        val edge = if (n > 2) 960 else 1600
         for (i in 0 until n) {
             if (i > 0) backend.pause(gap)
             pics += try { backend.displayShot(screen.id, edge) } catch (e: CancellationException) { throw e } catch (e: Exception) {
@@ -521,11 +599,15 @@ class PhoneTools(
         val what = screen.pkg?.let { " ($it)" } ?: ""
         val text = if (n == 1) "Background screen ${screen.id}$what right now." else "Background screen ${screen.id}$what: $n pictures ${gap} ms apart, oldest first."
         return ToolResult(
-            output = text + " The pictures may be scaled down; screen_ui display=${screen.id} uses the real size ${screen.width}x${screen.height}." + (st?.let { " " + motion(it) } ?: ""),
+            output = text + " " + gridNote(screen) + (st?.let { " " + motion(it) } ?: ""),
             summary = if (n == 1) "Background screen picture" else "$n pictures of screen ${screen.id}",
             images = pics,
         )
     }
+
+    /** How to read coordinates off a background screen's pictures. */
+    private fun gridNote(s: BgScreen) = "The magenta grid on the pictures is labelled in the screen's real pixels (${s.width}x${s.height}): " +
+        "read x along the top and y down the left, and use those numbers as they are in screen_ui display=${s.id}."
 
     /** "Drawing 58 frames/s, the picture changes." and the like. */
     private fun motion(s: DisplayStats): String = buildString {
@@ -842,6 +924,7 @@ class PhoneTools(
         if (display != null && look) {
             // The text of a second screen can't always be read, so a picture comes with it.
             pictures = try { listOf(backend.displayShot(display)) } catch (e: CancellationException) { throw e } catch (e: Exception) { out.append("\n(no picture: ${e.message ?: e.javaClass.simpleName})"); emptyList() }
+            if (pictures.isNotEmpty()) screens.get(display)?.let { out.append("\n").append(gridNote(it)) }
         }
         val summary = when {
             st.failed -> "Screen: a step failed"
@@ -851,8 +934,109 @@ class PhoneTools(
         return ToolResult(output = out.toString().trimEnd(), isError = st.failed, summary = summary, images = pictures)
     }
 
+    /** How long a direct tap holds the finger down: long enough for a game engine to see it in a frame of its own. */
+    private val TAP_MS = 80
+
+    /**
+     * The direct route for a background screen: each tap, swipe, scroll and key is sent as real touch events through the bridge
+     * and the next step waits for it to settle; the rest (typing, combos, raw touch, drag-and-drop) still goes through the shell,
+     * in order. Returns false when a step failed (already logged).
+     */
+    private suspend fun runDirect(steps: List<Step>, from: Int, to: Int, st: Run, display: Int): Boolean {
+        val shell = ArrayList<String>()
+        var shellFrom = from
+        suspend fun flush(upTo: Int): Boolean {
+            if (shell.isEmpty()) return true
+            val r = backend.system(shell.joinToString("\n") { ScreenScript.onDisplay(it, display) }, 30)
+            shell.clear()
+            if (!r.ok) { fail(st, shellFrom, steps[shellFrom].source, shellProblem(r)); return false }
+            for (k in shellFrom until upTo) if (st.log.none { it.startsWith("${k + 1}. ") }) st.log.add("${k + 1}. ${steps[k].source} → done")
+            return true
+        }
+        for (k in from until to) {
+            val s = steps[k]
+            try {
+                if (!isDirect(s)) {
+                    if (shell.isEmpty()) shellFrom = k
+                    shell.addAll(blindLines(s, st))
+                    continue
+                }
+                if (!flush(k)) return false
+                sendDirect(s, st, display)
+                st.log.add("${k + 1}. ${s.source} → done")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                fail(st, k, s.source, e.message ?: e.javaClass.simpleName)
+                return false
+            }
+        }
+        return flush(to)
+    }
+
+    private fun isDirect(s: Step): Boolean = s is Step.TapAt || s is Step.Hold || s is Step.DoubleTap || s is Step.Swipe ||
+        s is Step.Scroll || (s is Step.Key && s.name in ScreenScript.KEYS)
+
+    /** One tap, hold, double tap, swipe, scroll or key as real events on [display], then the usual moment to settle. */
+    private suspend fun sendDirect(s: Step, st: Run, display: Int) {
+        when (s) {
+            is Step.TapAt -> { val (x, y) = point(s.x, s.y, s.pct, st); backend.displayTouch(display, x, y, x, y, if (s.long) ScreenScript.LONG_PRESS_MS else TAP_MS) }
+            is Step.Hold -> { val (x, y) = point(s.x, s.y, s.pct, st); backend.displayTouch(display, x, y, x, y, s.ms) }
+            is Step.DoubleTap -> {
+                val (x, y) = point(s.x, s.y, s.pct, st)
+                backend.displayTouch(display, x, y, x, y, 50)
+                backend.pause(90)
+                backend.displayTouch(display, x, y, x, y, 50)
+            }
+            is Step.Swipe -> {
+                val (x1, y1) = point(s.x1, s.y1, s.pct, st)
+                val (x2, y2) = point(s.x2, s.y2, s.pct, st)
+                backend.displayTouch(display, x1, y1, x2, y2, s.ms)
+            }
+            is Step.Scroll -> {
+                val (w, h) = size(st)
+                repeat(s.times) {
+                    val (a, b) = ScreenScript.scrollPoints(s.dir, w, h)
+                    backend.displayTouch(display, a.first, a.second, b.first, b.second, 350)
+                    if (it < s.times - 1) backend.pause(ScreenScript.SETTLE_MS + 150L)
+                }
+            }
+            is Step.Key -> backend.displayKey(display, ScreenScript.KEYS.getValue(s.name))
+            else -> return
+        }
+        backend.pause(ScreenScript.SETTLE_MS.toLong())
+    }
+
+    /** The shell lines for one step that needs no look at the screen (see [runBlind]). */
+    private suspend fun blindLines(s: Step, st: Run): List<String> {
+        val lines = ArrayList<String>()
+        when (s) {
+            is Step.Drag -> {
+                val (x1, y1) = point(s.x1, s.y1, s.pct, st)
+                val (x2, y2) = point(s.x2, s.y2, s.pct, st)
+                lines.add(ScreenScript.drag(x1, y1, x2, y2, s.ms)); lines.add(sleepFor(ScreenScript.SETTLE_MS))
+            }
+            is Step.Touch -> {
+                val (x, y) = point(s.x, s.y, s.pct, st)
+                lines.add(ScreenScript.touch(s.action, x, y))
+                if (s.action == "UP" || s.action == "CANCEL") lines.add(sleepFor(ScreenScript.SETTLE_MS))
+            }
+            is Step.Combo -> { lines.add(ScreenScript.combo(s.codes)); lines.add(sleepFor(ScreenScript.SETTLE_MS)) }
+            is Step.Clear -> { lines.add(ScreenScript.combo(ScreenScript.combo("ctrl+a"))); lines.add("input keyevent 67"); lines.add(sleepFor(ScreenScript.SETTLE_MS)) }
+            is Step.Type -> lines.addAll(ScreenScript.type(s.text))
+            is Step.Key -> { lines.add(ScreenScript.key(s.name)); lines.add(sleepFor(ScreenScript.SETTLE_MS)) }
+            is Step.Wait -> lines.add(sleepFor(s.ms))
+            else -> {}
+        }
+        return lines
+    }
+
     /** Runs a stretch of steps that need no look at the screen as one shell script: one call, no waiting in between. */
     private suspend fun runBlind(steps: List<Step>, from: Int, to: Int, st: Run) {
+        if (st.display != null && backend.hasDirectInput()) {
+            runDirect(steps, from, to, st, st.display)
+            return
+        }
         val lines = ArrayList<String>()
         var sleepMs = 0
         try {

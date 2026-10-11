@@ -487,13 +487,19 @@ object ScreenScript {
 
     /** The gesture for "scroll down" and so on: down = see what is further down, so the finger moves up. */
     fun scroll(dir: String, w: Int, h: Int): String {
+        val (a, b) = scrollPoints(dir, w, h)
+        return swipe(a.first, a.second, b.first, b.second, 350)
+    }
+
+    /** Start and end of the finger for a scroll in [dir] on a [w]x[h] screen. */
+    fun scrollPoints(dir: String, w: Int, h: Int): Pair<Pair<Int, Int>, Pair<Int, Int>> {
         val cx = w / 2
         val cy = h / 2
         return when (dir) {
-            "down" -> swipe(cx, (h * 0.72).toInt(), cx, (h * 0.28).toInt(), 350)
-            "up" -> swipe(cx, (h * 0.28).toInt(), cx, (h * 0.72).toInt(), 350)
-            "right" -> swipe((w * 0.8).toInt(), cy, (w * 0.2).toInt(), cy, 350)
-            else -> swipe((w * 0.2).toInt(), cy, (w * 0.8).toInt(), cy, 350)
+            "down" -> (cx to (h * 0.72).toInt()) to (cx to (h * 0.28).toInt())
+            "up" -> (cx to (h * 0.28).toInt()) to (cx to (h * 0.72).toInt())
+            "right" -> ((w * 0.8).toInt() to cy) to ((w * 0.2).toInt() to cy)
+            else -> ((w * 0.2).toInt() to cy) to ((w * 0.8).toInt() to cy)
         }
     }
 

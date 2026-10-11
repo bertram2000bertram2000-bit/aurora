@@ -7,6 +7,8 @@ import com.aurora.agent.tools.Gate
 import com.aurora.agent.tools.PhoneBackend
 import com.aurora.agent.tools.PhoneTools
 import com.aurora.agent.tools.BackgroundScreens
+import com.aurora.agent.tools.BgScreen
+import com.aurora.agent.tools.GridMath
 import com.aurora.agent.tools.DisplayStats
 import com.aurora.agent.tools.Fuzz
 import com.aurora.agent.tools.ScreenUi
@@ -518,4 +520,74 @@ private suspend fun playtest() {
     r = tgone.execute(call("background_display", "action" to "list"))
     ok("a screen the bridge forgot (bridge restart) is pruned", r.output == "No background screen is open." && BackgroundScreens.of(gone).open.value.isEmpty(), r.output)
 
+    landscape()
+}
+
+/** A landscape app on a portrait screen: detected after launch and the screen turned; rotate by hand; input fallbacks. */
+private suspend fun landscape() {
+    var r: com.aurora.agent.model.ToolResult
+    val resizes = ArrayList<String>()
+    var letterboxed = true
+    val base = FakePhone()
+    base.systemHandler = { c ->
+        when {
+            c.startsWith("pidof ") -> ShellOut(0, "4242\n", "")
+            c.startsWith("cmd package resolve-activity") -> ShellOut(0, "com.example.game/.MainActivity\n", "")
+            c.startsWith("am start --display") -> ShellOut(0, "Status: ok\nComplete\n", "")
+            else -> null
+        }
+    }
+    var f = 0L
+    base.stats = { f += 30; DisplayStats(f, 30.0, 1000, 10, 120, 40, 200, contentWidthPercent = 100, contentHeightPercent = if (letterboxed) 31 else 100) }
+    val pl = object : PhoneBackend by base {
+        override fun defaultScreen() = Triple(1080, 2220, 420)
+        override suspend fun displayResize(display: Int, width: Int, height: Int, dpi: Int) { resizes += "$display:${width}x$height@$dpi" }
+    }
+    val tl = PhoneTools(pl, settings)
+    r = tl.execute(call("background_display", "action" to "start", "package" to "com.example.game"))
+    ok("a new screen gets the phone's own size", BackgroundScreens.of(pl).open.value.isNotEmpty() && r.output.contains("is open (1080x2220)"), r.output)
+    ok("a letterboxed landscape app turns the screen to landscape", resizes == listOf("7:2220x1080@420") && r.output.contains("turned to 2220x1080"), resizes.toString() + " " + r.output)
+    ok("the registry knows the new size (the live view turns with it)", BackgroundScreens.of(pl).get(7)?.let { it.width == 2220 && it.height == 1080 } == true)
+    r = tl.execute(call("background_display", "action" to "rotate", "display" to 7))
+    ok("rotate swaps width and height again", !r.isError && resizes.last() == "7:1080x2220@420" && BackgroundScreens.of(pl).get(7)?.width == 1080, r.output)
+    letterboxed = false
+    r = tl.execute(call("background_display", "action" to "launch", "display" to 7, "package" to "com.example.game"))
+    ok("an app that fills the screen leaves it as it is", resizes.size == 2 && !r.output.contains("turned to"), resizes.toString())
+    ok("a dark scene seen only once is not taken for landscape", DisplayStats(1, 1.0, 1, 1, 5, 0, 3, 100, 40).looksLetterboxedLandscape && !DisplayStats(1, 1.0, 1, 1, 5, 0, 3, 60, 40).looksLetterboxedLandscape && !DisplayStats(1, 1.0, 1, 1, 5, 0, 3).looksLetterboxedLandscape)
+    BackgroundScreens.of(pl).clear()
+
+    // Input from the live view: without the direct route the `input` command is used, and its failure is reported.
+    val pi = FakePhone()
+    pi.displayTouch(7, 10, 20, 10, 20, 40)
+    pi.displayTouch(7, 10, 20, 300, 400, 250)
+    pi.displayKey(7, 4)
+    ok("a tap, a swipe and back go to that screen through input -d", pi.system == listOf("input -d 7 tap 10 20", "input -d 7 swipe 10 20 300 400 250", "input -d 7 keyevent 4"), pi.system.toString())
+    pi.systemHandler = { ShellOut(1, "", "Error: display 7 not found") }
+    val why = runCatching { pi.displayTouch(7, 1, 1, 1, 1, 40) }.exceptionOrNull()?.message
+    ok("a failed input is reported, not swallowed", why == "Error: display 7 not found", why)
+    ok("tests and backends without screen info keep the fixed 720x1280 default", FakePhone().defaultScreen() == Triple(720, 1280, 240))
+
+    // screen_ui on a background screen with the direct route: real touches for taps, swipes, scrolls and keys, the shell for the rest.
+    val touches = ArrayList<String>()
+    val dbase = FakePhone()
+    val pd = object : PhoneBackend by dbase {
+        override fun hasDirectInput() = true
+        override suspend fun displayTouch(display: Int, x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Int) { touches += "$display:$x1,$y1>$x2,$y2/$durationMs" }
+        override suspend fun displayKey(display: Int, keyCode: Int) { touches += "$display:key$keyCode" }
+    }
+    BackgroundScreens.of(pd).add(BgScreen(9, 1080, 2220, 420, "Game", 0L))
+    r = PhoneTools(pd, settings).execute(call("screen_ui", "display" to 9, "look" to false, "actions" to listOf("tap 540 1200", "long 10 20", "swipe 100 2000 100 400 300", "scroll down", "type hi", "key back", "tap 50% 50%")))
+    ok("taps hold 80 ms, long presses 800, swipes and scrolls move, back is a key, all on that screen", !r.isError && touches == listOf("9:540,1200>540,1200/80", "9:10,20>10,20/800", "9:100,2000>100,400/300", "9:540,1598>540,621/350", "9:key4", "9:539,1109>539,1109/80"), touches.toString() + " " + r.output)
+    ok("typing still goes through the shell, on that screen, in order", dbase.system.any { it.contains("input -d 9 text 'hi'") } && r.output.contains("5. type hi → done") && r.output.contains("7. tap 50% 50% → done"), dbase.system.toString() + r.output)
+    val failing = object : PhoneBackend by FakePhone() {
+        override fun hasDirectInput() = true
+        override suspend fun displayTouch(display: Int, x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Int) { throw IllegalStateException("display 9 is gone") }
+    }
+    BackgroundScreens.of(failing).add(BgScreen(9, 1080, 2220, 420, "Game", 0L))
+    r = PhoneTools(failing, settings).execute(call("screen_ui", "display" to 9, "look" to false, "actions" to listOf("tap 1 1", "key back")))
+    ok("a touch that can't be sent stops the steps and says why", r.isError && r.output.contains("1. tap 1 1 → FAILED: display 9 is gone") && !r.output.contains("2. key back → done"), r.output)
+
+    // The grid on the model's pictures
+    ok("grid step: about ten lines across a phone screen", GridMath.step(1080, 2220) == 100 && GridMath.step(720, 1280) == 100 && GridMath.step(1440, 2960) == 200 && GridMath.step(400, 800) == 50)
+    ok("grid lines stop before the edge", GridMath.lines(1080, 100) == (100..1000 step 100).toList() && GridMath.lines(100, 100).isEmpty())
 }

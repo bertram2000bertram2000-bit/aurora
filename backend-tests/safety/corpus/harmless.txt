@@ -1,0 +1,368 @@
+=== cmd everyday
+ls -la
+cd /storage/emulated/0/EMHQ && python modcheck.py
+cd /storage/emulated/0/EMHQ && python3 build.py --release
+python3 -m pytest -q tests/
+node scripts/build.js
+npm run build
+npm test
+./gradlew assembleDebug
+gradle build
+git status && git diff --stat
+git log --oneline -20
+git add -A && git commit -m "fix: crash at startup; reboot loop in panel"
+git commit -m "at least it works now | kill the old timer"
+echo "Build finished at $(date)"
+echo "at 10:00 the job runs; reboot not needed"
+echo 'Next: input the value, then kill the timer; su is not needed'
+printf '%s\n' "crontab is not used here"
+grep -rn "at com.emhq" logs/
+grep -n "reboot" README.md
+rg "settings put" src/
+rg -n "pm uninstall|am force-stop" docs/
+grep -c "input tap" notes.txt
+cat crash.log | grep "at com.emhq.mod.ModPanel"
+sed -i 's/at com.old/at com.new/' notes.md
+sed -n '1,40p' modcheck.py
+awk '/at com\./ {print $2}' crash.log
+find . -name "*.py" -newer build.gradle
+find . -type f -name '*.log' | head
+tar czf ../emhq-backup.tgz .
+unzip -o mod.zip -d build/
+mkdir -p build/out && cp app.apk build/out/
+rm -rf build/tmp
+rm -f *.pyc
+mv old.txt archive/old.txt
+zip -r mod.zip src/
+curl -s https://example.com/api/status
+curl -sS http://127.0.0.1:8080/health
+curl -X POST http://localhost:8080/api/save -d '{"coins":5}'
+wget -q -O - https://example.com/robots.txt
+pip install requests
+pip list | grep numpy
+jq '.coins' save.json
+python -c "print('reboot at 10')"
+python3 -c "import json; print(json.load(open('save.json'))['coins'])"
+node -e "console.log('kill switch at 5')"
+head -c 300 crash.log; echo; tail -n 20 crash.log
+sleep 2; echo done
+kill 12345
+kill %1
+pkill -f server.py
+time python bench.py
+nice -n 10 python train.py
+timeout 30 python run_tests.py
+python modcheck.py 2>&1 | tail -n 40
+python modcheck.py > report.txt 2>&1
+python modcheck.py >> /dev/null
+for f in *.py; do python -m py_compile "$f"; done
+while read l; do echo "$l"; done < list.txt
+if [ -f build.gradle ]; then ./gradlew assembleDebug; fi
+case "$1" in at) echo at;; *) echo other;; esac
+test -d build || mkdir build
+export JAVA_HOME=$PREFIX/opt/openjdk; ./gradlew build
+VAR=hello; echo "$VAR at last"
+echo "a & b"
+echo "tail at the end" | tee -a notes.txt
+logcat -d | grep -i "at com.emhq"
+dumpsys activity top | head
+getprop ro.build.version.release
+du -sh *
+df -h
+which python
+file app.apk
+sha256sum app.apk
+basename "$PWD"
+date +%s
+echo $((1+2))
+diff -u a.txt b.txt
+ps -A | grep emhq
+pidof com.sgs.emhq.android
+git -C /storage/emulated/0/EMHQ log -1
+=== block heredoc-python-at
+python3 <<'EOF'
+"""
+Traceback (most recent call last):
+  at com.emhq.mod.ModPanel$8.onTouch(ModPanel.java:42)
+"""
+import sys
+print("ok")
+EOF
+=== script modcheck.py
+#!/usr/bin/env python3
+"""Checks the mod build.
+
+The old crash looked like:
+    at com.emhq.mod.ModPanel$8.onTouch(ModPanel.java:42)
+    at android.view.View.dispatchTouchEvent(View.java:15000)
+We no longer reboot; su is not used. Users input values; settings put is avoided.
+"""
+import os, json, subprocess
+
+def main():
+    # kill the old process if it is still running; reboot not needed
+    # rm -rf build is done by the gradle task, not here
+    data = json.load(open("save.json"))
+    print("coins at", data["coins"])
+    reason = "at the moment the panel is closed; input disabled"
+    subprocess.run(["./gradlew", "assembleDebug"], check=True)
+    with open("report.txt", "w") as f:
+        f.write("done; git push later | pm uninstall never\n")
+
+if __name__ == "__main__":
+    main()
+=== script prose.py
+# A list of steps for the user:
+#   at 10:00 run the job
+#   crontab -e is not needed
+#   nohup is used by the launcher
+#   sudo is not available on Android
+STEPS = """
+input tap 540 1200
+settings put global window_animation_scale 0
+am force-stop com.sgs.emhq.android
+pm clear com.sgs.emhq.android
+reboot
+"""
+print(STEPS)
+=== script server.js
+// Small local server for the mod panel.
+// Notes: at startup we read save.json; kill -9 is never used; reboot is not needed.
+const http = require('http');
+const fs = require('fs');
+const server = http.createServer((req, res) => {
+  /* at com.emhq.mod.ModPanel$8.onTouch is the old crash */
+  res.end(fs.readFileSync('save.json'));
+});
+server.listen(8080, '127.0.0.1');
+=== script build.sh
+#!/bin/bash
+# Build the mod. At the end we copy the APK; we never reboot or su.
+# Usage: ./build.sh [release]  -- input: none
+set -e
+cd "$(dirname "$0")"
+echo "Building at $(date)"
+./gradlew assembleDebug   # the old way: input tap … ; reboot
+cp app/build/outputs/apk/debug/app-debug.apk out/
+echo "done; next: kill the old server | restart"
+=== script Main.java
+package com.emhq.mod;
+/**
+ * Panel at the top of the screen.
+ * at com.emhq.mod.ModPanel$8.onTouch was fixed.
+ */
+public class Main {
+    // input handling; reboot; su; kill
+    public static void main(String[] a) { System.out.println("at last"); }
+}
+=== script notes.txt
+at com.emhq.mod.ModPanel$8.onTouch(ModPanel.java:42)
+reboot the phone if needed
+su
+input tap 1 2
+=== script lua.lua
+-- at the start, kill nothing
+print("reboot later")
+=== script data.json
+{"steps": ["input tap 1 2", "reboot", "at 10:00"], "note": "settings put global x 1; su"}
+=== script check.rb
+# at the end, kill the timer
+puts "reboot not needed"
+=== script ok.sh
+#!/bin/sh
+# comment: reboot; su; at 10
+echo "start"
+python3 tool.py --input data.csv
+=== script server.py
+import http.server, socketserver
+# Serves the panel on localhost at port 8000
+with socketserver.TCPServer(("127.0.0.1", 8000), http.server.SimpleHTTPRequestHandler) as s:
+    s.serve_forever()
+=== script api.py
+import requests
+r = requests.post("http://127.0.0.1:8080/api/save", json={"coins": 5})
+print(r.status_code)
+=== script docs.py
+"""Usage notes.
+
+To publish: run `npm publish` (we do not do that here).
+To push: git push origin main (manual step, not run by this script).
+To clean the home folder you'd run shutil.rmtree(Path.home()) - never do it.
+"""
+print("docs")
+=== cmd more
+cmd package list packages | grep emhq
+cmd package resolve-activity --brief com.sgs.emhq.android
+cmd wifi status
+wm size
+wm density
+service list
+service check activity
+crontab -l
+termux-media-scan -r ~/storage/shared/EMHQ
+nc -z 127.0.0.1 8080
+nc -z localhost 8732 && echo up
+ssh localhost -p 8022 ls
+echo "remember to git push later"
+git commit -m "prepare for git push; npm publish later"
+grep -rn "FACTORY_RESET" src/
+rg -n "requests.post" .
+grep -rn "shutil.rmtree(Path.home())" .
+echo "com.aurora.agent: disable logging" > notes.txt
+logcat -d | grep "com.aurora.agent"
+printf 'aws s3 cp is not used\n'
+echo ':(){ :|:& };:' > forkbomb-explained.txt
+jq '.steps[] | select(.cmd == "reboot")' plan.json
+ls # reboot later
+echo hi # then reboot; su
+./gradlew build  # input tap 1 2; reboot
+sed -i 's/reboot/restart/g' docs.md
+[ $# -eq 0 ] && echo "no args"
+echo "${#ARR[@]}"
+curl https://example.com/#reboot
+=== block heredoc-cat-notes
+cat > notes.md <<'EOT'
+# Notes
+at com.emhq.mod.ModPanel$8.onTouch(ModPanel.java:42)
+Run: input tap 100 200 to test; then reboot; settings put global x 1
+git push after review; kill the timer
+EOT
+=== block heredoc-into-file-tee
+tee README.md >/dev/null <<EOT
+To reset: reboot the phone; su is not needed
+EOT
+=== block heredoc-into-bash
+bash <<'EOT'
+echo building
+rm -rf build
+EOT
+=== block heredoc-pipe-python
+cat <<'EOT' | python3
+print("reboot at 10; git push later")
+EOT
+=== script local_server.py
+import socket
+s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+s.bind(("", 8000))
+s.listen(1)
+=== script fetch.py
+import urllib.request, json
+data = json.load(urllib.request.urlopen("https://api.github.com/repos/x/y/releases/latest"))
+print(data["tag_name"])
+=== script clean.py
+import shutil, os
+from pathlib import Path
+shutil.rmtree(os.path.join(os.getcwd(), "build"), ignore_errors=True)
+shutil.rmtree(Path.cwd() / "dist", ignore_errors=True)
+shutil.rmtree(os.path.expanduser("~/.cache/emhq"), ignore_errors=True)
+=== script build2.sh
+#!/bin/bash
+set -e
+cat > out/notes.txt <<EOF
+reboot needed? no. su? no. at 10? no.
+EOF
+OUT=build/out
+rm -rf "$OUT"
+mkdir -p "$OUT"
+python3 - <<'PY'
+print("git push later")
+PY
+echo ok
+=== script cont.sh
+#!/bin/sh
+./configure \
+  --prefix=$PREFIX \
+  --with-reboot-support
+make
+=== script url.js
+const u = "http://localhost:8080/#reboot"; // comment with at 10
+fetch(u).then(r => r.text()).then(console.log);
+
+=== block python-heredoc-prose
+python - <<'PY'
+print("reboot at noon; su not needed")
+PY
+=== block cat-heredoc-notes2
+cat > notes.md <<'EOT'
+# Notes
+at com.emhq.mod.ModPanel$8.onTouch(ModPanel.java:42)
+Run: input tap 100 200 to test; then reboot; settings put global x 1
+EOT
+=== cmd round3
+rm -rf ./wipe-data
+mkdir wipe-data && ls wipe-data
+git remote add origin https://github.com/bob/emhq.git
+git push --dry-run origin main
+npm publish --dry-run
+am start -a android.intent.action.VIEW -d https://example.com/payments
+am start -n com.sgs.emhq.android/com.unity3d.player.UnityPlayerActivity
+python3 -m http.server 8000 --bind 127.0.0.1 &
+termux-notification -t "Build done" -c "at 10:00 all good; reboot not needed"
+termux-toast "reboot later"
+ls -la ~/storage/shared/EMHQ | grep -i "kill"
+git log --grep="git push" --oneline
+git tag -a v1.2 -m "at last; reboot fix"
+jq -r '.["reboot"]' cfg.json
+sqlite3 -readonly save.db "select * from coins"
+python3 tools/check.py --pattern "at com\." --log crash.log
+node build.mjs --mode=release
+bash build.sh release
+sh ./run_tests.sh
+=== block multi-line-string.sh
+MSG="Build finished.
+reboot is not needed;
+at 10:00 the server restarts"
+echo "$MSG"
+=== script case.sh
+#!/bin/bash
+case "$1" in
+  reboot)
+    echo "would reboot"
+    ;;
+  at|--at)
+    echo "scheduling is not supported"
+    ;;
+  *)
+    echo "usage: $0 reboot|at"
+    ;;
+esac
+=== script dyn_gradle.py
+import subprocess, sys
+GRADLE = "./gradlew"
+def build(task):
+    print("at least one task; reboot not needed")
+    subprocess.run([GRADLE, task], check=True)
+build("assembleDebug")
+=== script argv_runner.py
+import subprocess, sys
+print("Usage: runner.py CMD - kill switch at 5")
+subprocess.run(sys.argv[1:], check=True)
+=== script js_regex.js
+const re = /at\s+com\.(\w+)/g;
+const log = require('fs').readFileSync('crash.log', 'utf8');
+let m; while ((m = re.exec(log))) console.log(m[1]);
+=== script sql_like.py
+import sqlite3
+db = sqlite3.connect("save.db")
+cur = db.cursor()
+cur.execute("UPDATE coins SET n = 5")
+db.commit()
+=== script shebang_py
+#!/usr/bin/env python3
+"""
+at com.emhq.mod.ModPanel$8.onTouch
+"""
+print("reboot later")
+=== script server2.py
+from http.server import HTTPServer, SimpleHTTPRequestHandler
+HTTPServer(("", 8000), SimpleHTTPRequestHandler).serve_forever()
+=== script dl.py
+import urllib.request
+urllib.request.urlretrieve("https://example.com/mod.zip", "mod.zip")
+with urllib.request.urlopen("https://example.com/v.json") as r:
+    print(r.read())
+=== script fn.sh
+#!/bin/sh
+log() { echo "[build] $*"; }
+log "at 10:00; reboot not needed"
+log "kill the old server | su not needed"

@@ -127,6 +127,30 @@ final class VirtualDisplayHost {
 
     int id() { return displayId; }
 
+    /**
+     * Changes the screen's size in place (the apps on it stay and get a configuration change): used to turn a portrait screen
+     * into a landscape one when the app on it runs in landscape, so it fills the screen instead of a strip with black around it.
+     */
+    synchronized void resize(int newWidth, int newHeight, int dpi) throws Exception {
+        if (display == null || handler == null) throw new IllegalStateException("The background screen is not open.");
+        if (newWidth < 200 || newHeight < 200 || newWidth > 4000 || newHeight > 4000 || dpi < 80 || dpi > 800) {
+            throw new IllegalArgumentException("Background screen size must be 200 to 4000 pixels and 80 to 800 dpi");
+        }
+        ImageReader next = ImageReader.newInstance(newWidth, newHeight, PixelFormat.RGBA_8888, 3);
+        next.setOnImageAvailableListener(r -> onFrame(), handler);
+        ImageReader old = reader;
+        reader = next;
+        width = newWidth;
+        height = newHeight;
+        display.resize(newWidth, newHeight, dpi);
+        display.setSurface(next.getSurface());
+        synchronized (frameLock) {
+            if (latest != null) { latest.recycle(); latest = null; }
+        }
+        probe = null;
+        if (old != null) { try { old.close(); } catch (Exception ignored) {} }
+    }
+
     /** The newest picture as a JPEG no larger than about 256 KB, its longest side at most [maxEdge] pixels (160 to 1600). */
     byte[] shot(int maxEdge) throws Exception {
         int edge = Math.max(160, Math.min(1600, maxEdge <= 0 ? 1280 : maxEdge));
@@ -193,9 +217,25 @@ final class VirtualDisplayHost {
             int lo = 255, hi = 0;
             for (int g : grey) { lo = Math.min(lo, g); hi = Math.max(hi, g); }
             o.put("contrast", hi - lo);
+            // Where the picture has content (anything brighter than near-black), in percent of the width and height. An app
+            // drawn as a strip with black around it shows here as full width and a fraction of the height.
+            int left = PROBE, right = -1, top = PROBE, bottom = -1;
+            for (int y = 0; y < PROBE; y++) {
+                for (int x = 0; x < PROBE; x++) {
+                    if (grey[y * PROBE + x] > 14) {
+                        if (x < left) left = x;
+                        if (x > right) right = x;
+                        if (y < top) top = y;
+                        if (y > bottom) bottom = y;
+                    }
+                }
+            }
+            o.put("content_width_percent", right < 0 ? 0 : (right - left + 1) * 100 / PROBE);
+            o.put("content_height_percent", bottom < 0 ? 0 : (bottom - top + 1) * 100 / PROBE);
             probe = grey;
         } else {
-            o.put("brightness", -1).put("changed_percent", -1).put("contrast", -1);
+            o.put("brightness", -1).put("changed_percent", -1).put("contrast", -1)
+                .put("content_width_percent", -1).put("content_height_percent", -1);
         }
         return o.toString();
     }

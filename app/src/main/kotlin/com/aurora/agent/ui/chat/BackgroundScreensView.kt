@@ -5,6 +5,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -48,14 +49,21 @@ import com.aurora.agent.tools.BgScreen
 import com.aurora.agent.ui.theme.Aurora
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** What the chat screen needs to show and drive background screens. */
 interface ScreenControls {
     /** A small JPEG of screen [id], longest side about [edge] px; null when it can't be taken. */
     suspend fun preview(id: Int, edge: Int): ByteArray?
-    fun tap(id: Int, x: Int, y: Int)
-    fun key(id: Int, code: Int)
+    /** A finger from (x1, y1) to (x2, y2) over [durationMs] on screen [id] (a tap when the points match). Null when sent, else why not. */
+    suspend fun touch(id: Int, x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Int): String?
+    /** One key on screen [id] (4 = back). Null when sent, else why not. */
+    suspend fun key(id: Int, code: Int): String?
+    /** Stops the app on screen [id] and starts it again there. Null when done, else why not. */
+    suspend fun restart(id: Int): String?
+    /** Swaps screen [id]'s width and height (portrait <-> landscape). Null when done, else why not. */
+    suspend fun rotate(id: Int): String?
     fun stop(id: Int)
 }
 
@@ -78,18 +86,28 @@ fun BackgroundScreensStrip(screens: List<BgScreen>, controls: ScreenControls, mo
     if (shown != null) ScreenSheet(shown, controls, onDismiss = { open = null })
 }
 
-/** Polls [controls] for pictures of [id] every [periodMs] while the activity is resumed. */
+/**
+ * Polls [controls] for pictures of [id] every [periodMs] while the activity is resumed. [turn] rotates each picture a quarter
+ * turn clockwise, so a landscape screen fills a portrait phone.
+ */
 @Composable
-private fun livePicture(id: Int, edge: Int, periodMs: Long, controls: ScreenControls): ImageBitmap? {
-    var picture by remember(id) { mutableStateOf<ImageBitmap?>(null) }
+private fun livePicture(id: Int, edge: Int, periodMs: Long, controls: ScreenControls, turn: Boolean = false): ImageBitmap? {
+    var picture by remember(id, turn) { mutableStateOf<ImageBitmap?>(null) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    LaunchedEffect(id, edge, periodMs) {
+    LaunchedEffect(id, edge, periodMs, turn) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (true) {
                 val bytes = controls.preview(id, edge)
                 if (bytes != null) {
                     val img = withContext(Dispatchers.Default) {
-                        runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull()
+                        runCatching {
+                            val b = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@runCatching null
+                            val shown = if (turn) {
+                                val m = android.graphics.Matrix().apply { postRotate(90f) }
+                                android.graphics.Bitmap.createBitmap(b, 0, 0, b.width, b.height, m, true).also { if (it !== b) b.recycle() }
+                            } else b
+                            shown.asImageBitmap()
+                        }.getOrNull()
                     }
                     if (img != null) picture = img
                 }
@@ -129,63 +147,109 @@ private fun Thumb(s: BgScreen, controls: ScreenControls, onClick: () -> Unit) {
     }
 }
 
-/** The big live view: watch, tap into it, press back or home, or close the screen. */
+/**
+ * The big live view: watch, tap, long-press and swipe into it, press back, restart the app, turn the screen, or close it. A
+ * landscape screen is shown turned a quarter, so it uses the whole height of the phone; touches are turned back to the screen's
+ * own coordinates. Every input goes straight to the bridge, and a failure is shown under the picture instead of being lost.
+ */
 @Composable
 private fun ScreenSheet(s: BgScreen, controls: ScreenControls, onDismiss: () -> Unit) {
-    AuroraSheet(onDismiss = onDismiss, heightFraction = 0.9f) {
-        Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text(s.label, style = MaterialTheme.typography.titleMedium, color = Aurora.Ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(
-                        "Background screen ${s.id} · ${s.width}x${s.height}" + (s.pkg?.let { " · $it" } ?: ""),
-                        style = MaterialTheme.typography.bodySmall, color = Aurora.InkDim, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-            Spacer(Modifier.height(8.dp))
-            val picture = livePicture(s.id, edge = 720, periodMs = 250, controls = controls)
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var problem by remember(s.id) { mutableStateOf<String?>(null) }
+    var busy by remember(s.id) { mutableStateOf(false) }
+    fun act(what: suspend () -> String?) {
+        scope.launch {
+            val why = runCatching { what() }.getOrElse { it.message ?: it.javaClass.simpleName }
+            problem = why
+        }
+    }
+    AuroraSheet(onDismiss = onDismiss, heightFraction = 0.94f) {
+        Column(Modifier.padding(horizontal = 12.dp, vertical = 2.dp)) {
+            Text(s.label, style = MaterialTheme.typography.titleMedium, color = Aurora.Ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                "Screen ${s.id} · ${s.width}x${s.height}" + (s.pkg?.let { " · $it" } ?: ""),
+                style = MaterialTheme.typography.bodySmall, color = Aurora.InkDim, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(6.dp))
+            val turn = s.width > s.height
+            // What is drawn: the screen itself, or the screen turned a quarter clockwise.
+            val shownW = if (turn) s.height else s.width
+            val shownH = if (turn) s.width else s.height
+            val picture = livePicture(s.id, edge = 1280, periodMs = 200, controls = controls, turn = turn)
             var box by remember { mutableStateOf(IntSize.Zero) }
+            // From a point in the picture to the screen's own pixels.
+            fun toScreen(p: androidx.compose.ui.geometry.Offset): Pair<Int, Int>? {
+                if (box.width <= 0 || box.height <= 0) return null
+                val u = p.x / box.width * shownW
+                val v = p.y / box.height * shownH
+                val x = if (turn) v else u
+                val y = if (turn) s.height - 1 - u else v
+                return x.toInt().coerceIn(0, s.width - 1) to y.toInt().coerceIn(0, s.height - 1)
+            }
             Box(
                 Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
+                    .clip(RoundedCornerShape(12.dp))
                     .background(Color.Black),
                 contentAlignment = Alignment.Center,
             ) {
                 Box(
                     Modifier
-                        .aspectRatio(s.width.toFloat() / s.height.coerceAtLeast(1), matchHeightConstraintsFirst = s.height >= s.width)
+                        .aspectRatio(shownW.toFloat() / shownH.coerceAtLeast(1), matchHeightConstraintsFirst = shownH >= shownW)
                         .onSizeChanged { box = it }
                         .pointerInput(s.id, s.width, s.height) {
-                            // A tap on the picture is a tap on the background screen, at the same spot.
-                            detectTapGestures { p ->
-                                if (box.width > 0 && box.height > 0) {
-                                    val x = (p.x / box.width * s.width).toInt().coerceIn(0, s.width - 1)
-                                    val y = (p.y / box.height * s.height).toInt().coerceIn(0, s.height - 1)
-                                    controls.tap(s.id, x, y)
-                                }
-                            }
+                            detectTapGestures(
+                                onTap = { p -> toScreen(p)?.let { (x, y) -> act { controls.touch(s.id, x, y, x, y, 40) } } },
+                                onLongPress = { p -> toScreen(p)?.let { (x, y) -> act { controls.touch(s.id, x, y, x, y, 700) } } },
+                            )
+                        }
+                        .pointerInput(s.id, s.width, s.height) {
+                            // A drag on the picture is a swipe on the screen, from where it started to where it ended.
+                            var from = androidx.compose.ui.geometry.Offset.Zero
+                            var to = androidx.compose.ui.geometry.Offset.Zero
+                            var startedAt = 0L
+                            detectDragGestures(
+                                onDragStart = { p -> from = p; to = p; startedAt = System.currentTimeMillis() },
+                                onDrag = { change, amount -> change.consume(); to += amount },
+                                onDragEnd = {
+                                    val a = toScreen(from)
+                                    val b = toScreen(to)
+                                    if (a != null && b != null) {
+                                        val ms = (System.currentTimeMillis() - startedAt).toInt().coerceIn(80, 2000)
+                                        act { controls.touch(s.id, a.first, a.second, b.first, b.second, ms) }
+                                    }
+                                },
+                            )
                         },
                 ) {
                     if (picture != null) {
-                        Image(picture, contentDescription = "Live view of background screen ${s.id}", contentScale = ContentScale.Fit, modifier = Modifier.fillMaxWidth())
+                        Image(picture, contentDescription = "Live view of background screen ${s.id}", contentScale = ContentScale.FillBounds, modifier = Modifier.matchParentSize())
                     } else {
                         Text("Waiting for a picture…", color = Aurora.InkFaint, modifier = Modifier.align(Alignment.Center))
                     }
                 }
             }
             Text(
-                "Live view. Tap the picture to tap the app; the agent keeps working on it meanwhile.",
-                style = MaterialTheme.typography.labelSmall, color = Aurora.InkFaint,
-                modifier = Modifier.padding(top = 6.dp),
+                problem?.let { "Couldn't send that: $it" }
+                    ?: "Tap, hold or swipe on the picture to play. The agent keeps working on it meanwhile.",
+                style = MaterialTheme.typography.labelSmall,
+                color = if (problem != null) Aurora.Danger else Aurora.InkFaint,
+                maxLines = 3,
+                modifier = Modifier.padding(top = 4.dp),
             )
-            Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                TextButton(onClick = { controls.key(s.id, 4) }) { Text("Back", color = Aurora.Cyan) }
-                TextButton(onClick = { controls.key(s.id, 3) }) { Text("Home", color = Aurora.Cyan) }
+            Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = { act { controls.key(s.id, 4) } }) { Text("Back", color = Aurora.Cyan) }
+                if (s.pkg != null) {
+                    TextButton(enabled = !busy, onClick = { busy = true; act { try { controls.restart(s.id) } finally { busy = false } } }) {
+                        Text("Restart app", color = Aurora.Cyan)
+                    }
+                }
+                TextButton(enabled = !busy, onClick = { busy = true; act { try { controls.rotate(s.id) } finally { busy = false } } }) {
+                    Text("Rotate", color = Aurora.Cyan)
+                }
                 Spacer(Modifier.width(1.dp).weight(1f))
-                TextButton(onClick = { controls.stop(s.id); onDismiss() }) { Text("Close screen", color = Aurora.Danger) }
+                TextButton(onClick = { controls.stop(s.id); onDismiss() }) { Text("Close", color = Aurora.Danger) }
             }
         }
     }

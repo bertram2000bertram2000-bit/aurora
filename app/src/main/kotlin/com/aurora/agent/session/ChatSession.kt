@@ -847,9 +847,10 @@ class ChatSession internal constructor(
                             CachePrint.of(sent, prompt, toolSignature, modelKeyOf(m), sentAt, compat, ttl, printMemo)
                         }
                         var sentReasoning: String? = null
+                        var sentRoute: String? = null
                         provider.stream(sent, prompt, tools.specs, id).collect { ev ->
                             // Bookkeeping events alone don't make a reply: an empty one is still retried.
-                            if (ev !is ModelEvent.Usage && ev !is ModelEvent.Truncated && ev !is ModelEvent.ReasoningSent && ev !is ModelEvent.ReasoningContent) produced = true
+                            if (ev !is ModelEvent.Usage && ev !is ModelEvent.Truncated && ev !is ModelEvent.ReasoningSent && ev !is ModelEvent.ReasoningContent && ev !is ModelEvent.Route) produced = true
                             when (ev) {
                                 is ModelEvent.Thinking -> buffer.add(true, ev.delta)
                                 is ModelEvent.Text -> buffer.add(false, ev.delta)
@@ -861,9 +862,10 @@ class ChatSession internal constructor(
                                         is ModelEvent.ReasoningDetails -> setReasoningDetails(assistantId, ev.json)
                                         is ModelEvent.ReasoningContent -> setReasoningContent(assistantId, ev.text)
                                         is ModelEvent.ReasoningSent -> sentReasoning = ev.plan
+                                        is ModelEvent.Route -> sentRoute = ev.signature
                                         is ModelEvent.Usage -> {
                                             recordUsage(assistantId, m, ev.usage)
-                                            checkCache(print.copy(reasoning = sentReasoning), ev.usage)
+                                            checkCache(print.copy(reasoning = sentReasoning, route = sentRoute), ev.usage)
                                         }
                                         is ModelEvent.Truncated -> truncated = true
                                         is ModelEvent.ToolCallProgress -> {
@@ -1019,6 +1021,7 @@ class ChatSession internal constructor(
      * Debug log and to the context sheet, so a miss is never a mystery.
      */
     private fun checkCache(print: RequestPrint, usage: com.aurora.agent.model.Usage) {
+        val prevRoute = lastPrint?.route
         val miss = CachePrint.diagnose(lastPrint, lastPrintUsedCache, print, usage.input, usage.cached)
         lastPrint = print
         lastPrintUsedCache = usage.cached > 0 || usage.cacheWrite > 0
@@ -1030,6 +1033,8 @@ class ChatSession internal constructor(
                 "chat" to id, "model" to print.modelKey,
                 "input" to usage.input.toString(), "cached" to usage.cached.toString(), "written" to usage.cacheWrite.toString(),
                 "messages" to print.messages.size.toString(),
+                "route" to (print.route ?: "unknown"),
+                "previous route" to (prevRoute ?: "unknown"),
             ),
             miss.text,
         )

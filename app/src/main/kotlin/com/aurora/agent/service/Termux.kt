@@ -147,9 +147,16 @@ object TermuxRunner {
     }
 
     /** Starts the Aurora bridge in Termux through the RUN_COMMAND route (the bridge itself can't be asked while it is down). */
-    internal suspend fun startBridge(context: Context): TermuxResult = runViaIntent(
-        context, "[ -f ~/.aurora/bridge.py ] && (nohup python ~/.aurora/bridge.py >/dev/null 2>&1 &); sleep 1; true", null, 20,
-    )
+    internal suspend fun startBridge(context: Context): TermuxResult = runViaIntent(context, START_BRIDGE, null, 20)
+
+    /**
+     * Starts the bridge in a session of its own (like the update watchdog), so nothing that ends the start command reaches it:
+     * not the command's own clean-up when it takes too long, and not Termux stopping the command. Before 1.19.2 the bridge was
+     * started with `(nohup … &)`, which leaves it in the command's process group, so that clean-up killed it right away.
+     */
+    internal const val START_BRIDGE = "[ -f ~/.aurora/bridge.py ] && python -c 'import os,subprocess,sys; " +
+        "subprocess.Popen([sys.executable, os.path.expanduser(\"~/.aurora/bridge.py\")], stdin=subprocess.DEVNULL, " +
+        "stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)'; sleep 1; true"
 
     private suspend fun runViaIntent(context: Context, command: String, workdir: String?, timeoutSec: Int): TermuxResult {
         val id = newId()

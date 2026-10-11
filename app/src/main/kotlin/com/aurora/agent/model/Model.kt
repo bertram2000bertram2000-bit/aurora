@@ -196,6 +196,12 @@ sealed interface ModelEvent {
      * cache check compares what was really sent: a lowered level changes the request the provider caches.
      */
     data class ReasoningSent(val plan: String) : ModelEvent
+    /**
+     * What the answering server looks like from outside (the shape of its usage report, its model name, the form of its reply
+     * id). Gateways spread a model over several upstream servers with separate caches; a change here says the request went to
+     * another one. Emitted before [Usage].
+     */
+    data class Route(val signature: String) : ModelEvent
     data class Text(val delta: String) : ModelEvent
     data class ToolCall(val id: String, val name: String, val args: String, val signature: String? = null) : ModelEvent
     data class Usage(val usage: com.aurora.agent.model.Usage) : ModelEvent
