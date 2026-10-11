@@ -4,6 +4,9 @@ An Android AI agent: chat with any model through your own API keys, and let it w
 
 ## Features
 
+**DeepSeek prompt-cache fix (1.19.1)**
+- DeepSeek's `reasoning_content` is now sent back as its API requires. Before, the refusal was hidden by the reasoning-level fallback, and every other request ran without thinking and missed the cache. A refused level now stays lowered for the chat, and the miss detector names a reasoning flip. See [RELEASE-1.19.1.md](RELEASE-1.19.1.md).
+
 **/compact, chat search, background playtesting, cache and safety fixes, speed (1.19.0)**
 - **/compact** has the model write a handover summary of the whole chat and continue from it. The summary is cached-cheap, and the old messages stay visible. **search_chats** lets the agent search, list and read your earlier chats, with phrase/regex/any matching, parts, tools, dates, folders and paging.
 - **Background screens** for playtesting:

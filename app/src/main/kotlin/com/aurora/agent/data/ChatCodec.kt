@@ -38,6 +38,7 @@ internal object ChatCodec {
         o.put("steer", m.steer)
         m.modelKey?.let { o.put("model", it) }
         m.reasoningDetails?.let { o.put("rd", it) }
+        m.reasoningContent?.let { o.put("rc", it) }
         m.note?.let { o.put("note", it) }
         m.compact?.let { o.put("compact", it) }
         m.usage?.let { u ->
@@ -71,6 +72,7 @@ internal object ChatCodec {
             steer = o.optBoolean("steer", false),
             modelKey = if (o.has("model")) o.getString("model") else null,
             reasoningDetails = if (o.has("rd")) o.getString("rd") else null,
+            reasoningContent = if (o.has("rc")) o.getString("rc") else null,
             note = if (o.has("note")) o.getString("note") else null,
             compact = if (o.has("compact")) o.getString("compact") else null,
             usage = o.optJSONObject("usage")?.let { u ->

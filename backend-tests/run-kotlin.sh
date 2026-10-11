@@ -142,7 +142,7 @@ fi
 if want cache; then
   # Prompt cache: breakpoint placement for both request shapes, and the explanation of a miss (what changed between two requests).
   compile "$src/session/CachePrint.kt" "$src/provider/CacheBreakpoints.kt" "$src/provider/Turns.kt" "$src/model/Model.kt" "$src/model/Providers.kt" "$src/model/ContextStats.kt" \
-    "$src/model/ReasoningLevel.kt" "$src/provider/UsageMath.kt" backend-tests/attachments/StubsAndroidNet.kt backend-tests/cache/CacheTest.kt -d "$test_dir/cache.jar"
+    "$src/model/ReasoningLevel.kt" "$src/provider/UsageMath.kt" "$src/provider/Reasoning.kt" backend-tests/attachments/StubsAndroidNet.kt backend-tests/cache/CacheTest.kt -d "$test_dir/cache.jar"
   java -cp "$test_dir/cache.jar:$test_dir/*" CacheTestKt
 fi
 if want chatsearch; then

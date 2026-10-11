@@ -26,6 +26,8 @@ sealed interface Entry {
         val thinking: List<ThinkingBlock>,
         val toolCalls: List<ToolBlock>,
         val reasoningDetails: String?,
+        /** Plain `reasoning_content` to replay (Chat Completions); only for the same model, on every reply. */
+        val reasoningContent: String? = null,
     ) : Entry
 
     /** Always directly follows the Assistant entry whose calls it answers. */
@@ -81,12 +83,18 @@ fun toEntries(
         } else {
             emptyList()
         }
-        val entry = Entry.Assistant(text, thinking, toolCalls, if (sameModel && toolCalls.isNotEmpty()) m.reasoningDetails else null)
+        val entry = Entry.Assistant(
+            text, thinking, toolCalls,
+            if (sameModel && toolCalls.isNotEmpty()) m.reasoningDetails else null,
+            // DeepSeek: "the reasoning_content must be fully passed back in all subsequent requests", replies without tool calls included.
+            if (sameModel) m.reasoningContent?.takeIf { it.isNotEmpty() } else null,
+        )
 
         val last = out.lastOrNull()
         if (last is Entry.Assistant && last.toolCalls.isEmpty()) {
             val merged = listOf(last.text, entry.text).filter { it.isNotEmpty() }.joinToString("\n\n")
-            out[out.lastIndex] = entry.copy(text = merged)
+            val reasoning = listOfNotNull(last.reasoningContent, entry.reasoningContent).joinToString("\n\n").ifEmpty { null }
+            out[out.lastIndex] = entry.copy(text = merged, reasoningContent = reasoning)
         } else {
             out += entry
         }

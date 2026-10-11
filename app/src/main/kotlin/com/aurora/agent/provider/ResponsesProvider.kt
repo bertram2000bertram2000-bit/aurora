@@ -81,7 +81,8 @@ class ResponsesProvider(
             body.put("tools", arr)
         }
         // Reasoning level (Settings, or the chip above the message box). Auto sends what it always did: the summary request only.
-        var reasoningPlan = Reasoning.responses(settings.reasoning, model, settings.showThinking)
+        val settledKey = Reasoning.settledKey(sessionId, preset.id, model.id, settings.reasoning)
+        var reasoningPlan = Reasoning.recall(settledKey, Reasoning.responses(settings.reasoning, model, settings.showThinking))
         fun applyReasoning(plan: Reasoning.ResponsesPlan) {
             body.remove("reasoning")
             if (plan.summary || plan.effort != null) {
@@ -108,6 +109,7 @@ class ResponsesProvider(
                 if (next != null) {
                     DebugLog.warn("reasoning", "Reasoning level refused · ${preset.name} · ${model.id}", listOf("sent" to reasoningPlan.toString(), "retry" to next.toString()))
                     reasoningPlan = next
+                    Reasoning.settle(settledKey, next)
                     applyReasoning(next)
                 }
                 next != null
@@ -155,6 +157,7 @@ class ResponsesProvider(
                 else -> Unit
             }
         }
+        emit(ModelEvent.ReasoningSent(reasoningPlan.toString()))
         usage?.let { emit(ModelEvent.Usage(it)) }
         if (truncated) emit(ModelEvent.Truncated)
     }.flowOn(Dispatchers.IO)

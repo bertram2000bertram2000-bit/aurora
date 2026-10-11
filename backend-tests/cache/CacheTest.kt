@@ -100,6 +100,48 @@ fun main() {
     ok("right after compacting the ring shows the summary's size, the totals keep the cost", stats.used in 20..200 && stats.requests == 1 && stats.inputTotal == 300_000L, stats)
     ok("the summary is part of the fingerprint", CachePrint.messageHash(marker) != CachePrint.messageHash(marker.copy(compact = "other")))
 
+    // ---- reasoning_content (DeepSeek and other Chat Completions servers): kept and sent back, the same every request
+    val E = com.aurora.agent.provider.Entry.Assistant::class.java
+    val think1 = reply("r1", tool("k1", "read_file", "contents")).copy(reasoningContent = "I should read the file.")
+    val think2 = reply("r2", text = "Done.").copy(reasoningContent = "It is fine.")
+    val chatR = listOf(user("ur", "check it"), think1, think2)
+    val asst = com.aurora.agent.provider.toEntries(chatR, "p|m", withTools = true).filterIsInstance(E)
+    ok("reasoning_content goes back with a tool-call reply", asst.getOrNull(0)?.reasoningContent == "I should read the file.", asst)
+    ok("reasoning_content goes back with a reply without tool calls too", asst.getOrNull(1)?.reasoningContent == "It is fine.", asst)
+    val otherModel = com.aurora.agent.provider.toEntries(chatR, "p|other", withTools = true).filterIsInstance(E)
+    ok("another model never gets this model's reasoning", otherModel.all { it.reasoningContent == null }, otherModel)
+    val longer = chatR + user("ur2", "and now?") + reply("r3", tool("k3", "list_dir", "a b")).copy(reasoningContent = "List it.")
+    val e3 = com.aurora.agent.provider.toEntries(longer, "p|m", withTools = true).filterIsInstance(E)
+    ok("earlier replies are sent the same way once the chat grows (stable prefix)", e3.take(2) == asst, e3)
+    val split = listOf(user("us", "go"), reply("s1", text = "Part one.").copy(reasoningContent = "A"), reply("s2", tool("k4", "read_file", "x")).copy(reasoningContent = "B"))
+    val merged = com.aurora.agent.provider.toEntries(split, "p|m", withTools = true).filterIsInstance(E)
+    ok("two replies merged into one keep both reasonings, in order", merged.size == 1 && merged[0].reasoningContent == "A\n\nB", merged)
+    ok("reasoning_content is part of the fingerprint", CachePrint.messageHash(think1) != CachePrint.messageHash(think1.copy(reasoningContent = "x")))
+    ok("a retry without replay leaves reasoning_content out of the fingerprint", CachePrint.messageHash(think1, true) == CachePrint.messageHash(think1.copy(reasoningContent = null), true))
+
+    // ---- the reasoning setting really sent is part of the request
+    val on = CachePrint.of(h1, "SYS", "TOOLS", "p|m", t0, false, 300_000L).copy(reasoning = "ChatPlan(flavor=DEEPSEEK, effort=high, thinking=enabled)")
+    val off = CachePrint.of(h2, "SYS", "TOOLS", "p|m", t0 + 5_000L, false, 300_000L).copy(reasoning = "ChatPlan(flavor=DEEPSEEK, effort=null, thinking=null)")
+    val rMiss = CachePrint.diagnose(on, true, off, 150_000, 27_000)
+    ok("a lowered reasoning setting is named as the cause, not the provider", rMiss?.kind == "reasoning" && rMiss.text.contains("thinking=null"), rMiss)
+    ok("the same setting both times is not a reasoning miss", CachePrint.diagnose(on, true, off.copy(reasoning = on.reasoning), 150_000, 27_000)?.kind == "provider")
+    ok("an unknown setting is not a reasoning miss", CachePrint.diagnose(on.copy(reasoning = null), true, off, 150_000, 27_000)?.kind == "provider")
+
+    // ---- a refused level stays lowered for the chat, so requests keep one shape
+    val R = com.aurora.agent.provider.Reasoning
+    val lvl = com.aurora.agent.model.ReasoningLevel.HIGH
+    val dsModel = com.aurora.agent.model.ModelInfo(id = "deepseek-v4.1-flash", name = "DeepSeek V4.1 Flash", providerId = "custom")
+    val fresh = R.chat(lvl, "custom", dsModel)
+    val key = R.settledKey("chat1", "custom", dsModel.id, lvl)
+    ok("nothing settled: the chosen level is sent", R.recall(key, fresh) == fresh)
+    val lowered = R.lowerChat(R.lowerChat(fresh)!!)!!
+    R.settle(key, lowered)
+    ok("after a refusal the next request starts at the lowered level", R.recall(key, R.chat(lvl, "custom", dsModel)) == lowered, R.recall(key, fresh))
+    ok("another chat still starts at the chosen level", R.recall(R.settledKey("chat2", "custom", dsModel.id, lvl), fresh) == fresh)
+    ok("choosing another level starts over", R.recall(R.settledKey("chat1", "custom", dsModel.id, com.aurora.agent.model.ReasoningLevel.MAX), fresh) == fresh)
+    val gem = R.gemini(lvl, dsModel)
+    ok("a plan of another API type is never returned", R.recall(key, gem) == gem)
+
     println(if (failures == 0) "ALL OK" else "$failures FAILED")
     if (failures > 0) kotlin.system.exitProcess(1)
 }

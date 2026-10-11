@@ -103,6 +103,13 @@ data class ChatMessage(
     val modelKey: String? = null,
     /** Assistant messages from OpenRouter: raw reasoning_details, replayed during tool use. */
     val reasoningDetails: String? = null,
+    /**
+     * Assistant messages from Chat Completions servers that stream `reasoning_content` (DeepSeek and others): the model's
+     * reasoning exactly as it arrived, kept even when thinking is hidden. Sent back on later requests to the same model:
+     * DeepSeek's thinking mode with tools requires it, and refuses (or rebuilds) a history that leaves it out, which
+     * changes the request every other step and loses the prompt cache.
+     */
+    val reasoningContent: String? = null,
     /** User messages: context for the model that isn't shown in the bubble (e.g. "the user undid X"). */
     val note: String? = null,
     /** Assistant messages: token usage of the request that produced it. */
@@ -182,6 +189,13 @@ sealed interface ModelEvent {
     data class ThinkingSignature(val signature: String) : ModelEvent
     data class RedactedThinking(val data: String) : ModelEvent
     data class ReasoningDetails(val json: String) : ModelEvent
+    /** The whole `reasoning_content` of the reply, emitted once at the end (see [ChatMessage.reasoningContent]). */
+    data class ReasoningContent(val text: String) : ModelEvent
+    /**
+     * The reasoning setting the request actually went out with, after any refusal lowered it. Emitted before [Usage], so the
+     * cache check compares what was really sent: a lowered level changes the request the provider caches.
+     */
+    data class ReasoningSent(val plan: String) : ModelEvent
     data class Text(val delta: String) : ModelEvent
     data class ToolCall(val id: String, val name: String, val args: String, val signature: String? = null) : ModelEvent
     data class Usage(val usage: com.aurora.agent.model.Usage) : ModelEvent

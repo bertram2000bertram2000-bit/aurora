@@ -83,7 +83,8 @@ class GeminiProvider(
             body.put("tools", JSONArray().put(JSONObject().put("functionDeclarations", decls)))
         }
         // Reasoning level (Settings, or the chip above the message box). Auto sends what it always did: includeThoughts only.
-        var reasoningPlan = Reasoning.gemini(settings.reasoning, model)
+        val settledKey = Reasoning.settledKey(sessionId, providerId, model.id, settings.reasoning)
+        var reasoningPlan = Reasoning.recall(settledKey, Reasoning.gemini(settings.reasoning, model))
         fun applyReasoning(plan: Reasoning.GeminiPlan) {
             body.remove("generationConfig")
             val thinking = JSONObject()
@@ -112,6 +113,7 @@ class GeminiProvider(
                 if (next != null) {
                     DebugLog.warn("reasoning", "Reasoning level refused · $providerId · ${model.id}", listOf("sent" to reasoningPlan.toString(), "retry" to next.toString()))
                     reasoningPlan = next
+                    Reasoning.settle(settledKey, next)
                     applyReasoning(next)
                 }
                 next != null
@@ -152,6 +154,7 @@ class GeminiProvider(
                 }
             }
         }
+        emit(ModelEvent.ReasoningSent(reasoningPlan.toString()))
         usage?.let { emit(ModelEvent.Usage(it)) }
         if (truncated) emit(ModelEvent.Truncated)
     }.flowOn(Dispatchers.IO)

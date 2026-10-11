@@ -117,7 +117,10 @@ class OpenAiCompatProvider(
         // like artifacts off mid-way.
         if (openRouterLike) model.maxOutputTokens?.let { body.put("max_tokens", minOf(it, 65_536)) }
         // Reasoning level (Settings, or the chip above the message box). Auto sends what it always did: only "exclude" when thinking is hidden.
-        var reasoningPlan = Reasoning.chat(settings.reasoning, preset.id, model)
+        // A level this chat's provider already refused stays lowered for the rest of the chat: starting high again on every
+        // request would send a different request each time it is accepted or refused, and the cached prefix with it.
+        val settledKey = Reasoning.settledKey(sessionId, preset.id, model.id, settings.reasoning)
+        var reasoningPlan = Reasoning.recall(settledKey, Reasoning.chat(settings.reasoning, preset.id, model))
         fun applyReasoning(plan: Reasoning.ChatPlan) {
             body.remove("reasoning")
             body.remove("reasoning_effort")
@@ -146,6 +149,8 @@ class OpenAiCompatProvider(
         val details = TreeMap<Int, JSONObject>()
         var usage: Usage? = null
         var truncated = false
+        // DeepSeek-style reasoning, kept whether or not it is shown, so it can be sent back exactly as it came.
+        val reasoningContent = StringBuilder()
 
         withReasoningFallback(
             open = { Http.postSse("$baseUrl/chat/completions", headers, JsonBody(body.toString(), blobs), "${preset.name} · ${model.id}") },
@@ -155,6 +160,7 @@ class OpenAiCompatProvider(
                 if (next != null) {
                     DebugLog.warn("reasoning", "Reasoning level refused · ${preset.name} · ${model.id}", listOf("sent" to reasoningPlan.toString(), "retry" to next.toString()))
                     reasoningPlan = next
+                    Reasoning.settle(settledKey, next)
                     applyReasoning(next)
                 }
                 next != null
@@ -174,6 +180,7 @@ class OpenAiCompatProvider(
 
             val reasoning = delta.str("reasoning") ?: delta.str("reasoning_content")
             if (!reasoning.isNullOrEmpty() && settings.showThinking) emit(ModelEvent.Thinking(reasoning))
+            if (!openRouterLike) delta.str("reasoning_content")?.let { reasoningContent.append(it) }
 
             delta.optJSONArray("reasoning_details")?.let { mergeDetails(details, it) }
 
@@ -196,8 +203,10 @@ class OpenAiCompatProvider(
             }
         }
 
+        emit(ModelEvent.ReasoningSent(reasoningPlan.toString()))
         usage?.let { emit(ModelEvent.Usage(it)) }
         if (truncated) emit(ModelEvent.Truncated)
+        if (reasoningContent.isNotEmpty()) emit(ModelEvent.ReasoningContent(reasoningContent.toString()))
         if (details.isNotEmpty()) {
             val arr = JSONArray()
             details.values.forEach { arr.put(it) }
@@ -265,6 +274,10 @@ class OpenAiCompatProvider(
 
     private fun assistantMessage(e: Entry.Assistant): JSONObject {
         val o = JSONObject().put("role", "assistant")
+        // Sent back in the field it arrived in. Only servers that streamed reasoning_content ever have it stored, and DeepSeek
+        // requires it in thinking mode with tools: without it the request is refused, or the history is rebuilt differently
+        // from what was cached.
+        if (!openRouterLike) e.reasoningContent?.let { o.put("reasoning_content", it) }
         if (e.toolCalls.isEmpty()) {
             o.put("content", e.text)
             return o

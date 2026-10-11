@@ -846,8 +846,10 @@ class ChatSession internal constructor(
                         val print = withContext(Dispatchers.Default) {
                             CachePrint.of(sent, prompt, toolSignature, modelKeyOf(m), sentAt, compat, ttl, printMemo)
                         }
+                        var sentReasoning: String? = null
                         provider.stream(sent, prompt, tools.specs, id).collect { ev ->
-                            if (ev !is ModelEvent.Usage && ev !is ModelEvent.Truncated) produced = true
+                            // Bookkeeping events alone don't make a reply: an empty one is still retried.
+                            if (ev !is ModelEvent.Usage && ev !is ModelEvent.Truncated && ev !is ModelEvent.ReasoningSent && ev !is ModelEvent.ReasoningContent) produced = true
                             when (ev) {
                                 is ModelEvent.Thinking -> buffer.add(true, ev.delta)
                                 is ModelEvent.Text -> buffer.add(false, ev.delta)
@@ -857,9 +859,11 @@ class ChatSession internal constructor(
                                         is ModelEvent.ThinkingSignature -> signThinking(assistantId, ev.signature)
                                         is ModelEvent.RedactedThinking -> addRedacted(assistantId, ev.data)
                                         is ModelEvent.ReasoningDetails -> setReasoningDetails(assistantId, ev.json)
+                                        is ModelEvent.ReasoningContent -> setReasoningContent(assistantId, ev.text)
+                                        is ModelEvent.ReasoningSent -> sentReasoning = ev.plan
                                         is ModelEvent.Usage -> {
                                             recordUsage(assistantId, m, ev.usage)
-                                            checkCache(print, ev.usage)
+                                            checkCache(print.copy(reasoning = sentReasoning), ev.usage)
                                         }
                                         is ModelEvent.Truncated -> truncated = true
                                         is ModelEvent.ToolCallProgress -> {
@@ -937,7 +941,7 @@ class ChatSession internal constructor(
                 // reply is complete), so dropping them is safe too.
                 editBlocks(assistantId) { emptyList() }
                 cancelEarly()
-                mutate { s -> s.copy(messages = s.messages.map { m -> if (m.id == assistantId) m.copy(reasoningDetails = null) else m }) }
+                mutate { s -> s.copy(messages = s.messages.map { m -> if (m.id == assistantId) m.copy(reasoningDetails = null, reasoningContent = null) else m }) }
                 waitBeforeRetry(f, attempt)
                 attempt++
             }
@@ -1034,7 +1038,7 @@ class ChatSession internal constructor(
     /** History without signed thinking or reasoning_details: plain text, tool calls and results only. */
     private fun withoutReplay(history: List<ChatMessage>): List<ChatMessage> = history.map { m ->
         if (m.role != Role.ASSISTANT) m
-        else m.copy(reasoningDetails = null, blocks = m.blocks.filterNot { it is ThinkingBlock })
+        else m.copy(reasoningDetails = null, reasoningContent = null, blocks = m.blocks.filterNot { it is ThinkingBlock })
     }
 
     /** Counts down visibly so the user knows the app is waiting on purpose, not stuck. */
@@ -1634,6 +1638,10 @@ class ChatSession internal constructor(
 
     private fun setReasoningDetails(messageId: String, json: String) = mutate { s ->
         s.copy(messages = s.messages.map { m -> if (m.id == messageId) m.copy(reasoningDetails = json) else m })
+    }
+
+    private fun setReasoningContent(messageId: String, text: String) = mutate { s ->
+        s.copy(messages = s.messages.map { m -> if (m.id == messageId) m.copy(reasoningContent = text) else m })
     }
 
     private fun appendText(messageId: String, delta: String) = editBlocks(messageId) { blocks ->

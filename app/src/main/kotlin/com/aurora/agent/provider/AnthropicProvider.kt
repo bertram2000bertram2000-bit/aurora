@@ -102,7 +102,8 @@ class AnthropicProvider(
         if (toolArr.length() > 0) body.put("tools", toolArr)
         markCacheBreakpoints(messages)
         // Thinking follows the reasoning level (Settings, or the chip above the message box). Auto sends what it always did.
-        var thinkingPlan = Reasoning.anthropic(settings.reasoning, model, maxTokens, settings.showThinking)
+        val settledKey = Reasoning.settledKey(sessionId, preset.id, model.id, settings.reasoning)
+        var thinkingPlan = Reasoning.recall(settledKey, Reasoning.anthropic(settings.reasoning, model, maxTokens, settings.showThinking))
         fun applyThinking(plan: Reasoning.AnthropicPlan) {
             body.remove("thinking")
             body.remove("output_config")
@@ -142,6 +143,7 @@ class AnthropicProvider(
                 if (next != null) {
                     DebugLog.warn("reasoning", "Reasoning level refused · $tag", listOf("sent" to thinkingPlan.toString(), "retry" to next.toString()))
                     thinkingPlan = next
+                    Reasoning.settle(settledKey, next)
                     applyThinking(next)
                 }
                 next != null
@@ -201,6 +203,7 @@ class AnthropicProvider(
             }
         }
         if (truncated) emit(ModelEvent.Truncated)
+        emit(ModelEvent.ReasoningSent(thinkingPlan.toString()))
         val totalIn = inputTokens + cacheRead + cacheWrite
         if (totalIn > 0 || outputTokens > 0) {
             emit(ModelEvent.Usage(Usage(input = totalIn, cached = cacheRead, cacheWrite = cacheWrite, output = outputTokens)))

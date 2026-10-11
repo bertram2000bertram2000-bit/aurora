@@ -31,6 +31,11 @@ data class RequestPrint(
     val compat: Boolean,
     /** How long the provider keeps the cache, in ms (5 min, or 1 h with the long lifetime on). */
     val ttlMs: Long,
+    /**
+     * The reasoning setting the request really went out with (the provider reports it after any refusal lowered it), or
+     * null when unknown. Thinking on and off are different requests to the provider, even with the same messages.
+     */
+    val reasoning: String? = null,
 )
 
 /** Why a request read less from cache than the one before it. [kind] is stable for tests and logs. */
@@ -74,7 +79,7 @@ object CachePrint {
         sb.append(m.role.name).append('\u0001').append(m.text).append('\u0001').append(m.note.orEmpty())
         m.compact?.let { sb.append("\u0005").append(it) }
         m.attachments.forEach { sb.append('\u0002').append(it.uri).append('|').append(it.name).append('|').append(it.kind.name) }
-        if (!compat) sb.append('\u0003').append(m.reasoningDetails.orEmpty())
+        if (!compat) sb.append('\u0003').append(m.reasoningDetails.orEmpty()).append('\u0006').append(m.reasoningContent.orEmpty())
         for (b in m.blocks) {
             if (compat && b is ThinkingBlock) continue
             sb.append('\u0004')
@@ -144,6 +149,15 @@ object CachePrint {
             return CacheMiss(
                 "compat",
                 "This request was a retry without the model's earlier reasoning (the provider refused it the first time), so it differs from the cached one.",
+                at,
+            )
+        }
+        if (prev.reasoning != null && now.reasoning != null && prev.reasoning != now.reasoning) {
+            return CacheMiss(
+                "reasoning",
+                "The request went out with a different reasoning setting than the one before (${prev.reasoning} → ${now.reasoning}). " +
+                    "The provider refused the level on one of them and Aurora retried it lower; thinking on and off are different " +
+                    "requests, so they don't share a cache. Aurora now keeps the lowered level for the rest of the chat.",
                 at,
             )
         }

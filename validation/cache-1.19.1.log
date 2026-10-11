@@ -1,0 +1,49 @@
+Picked up JAVA_TOOL_OPTIONS: -Djavax.net.ssl.trustStore=/etc/ssl/certs/java/cacerts -Djavax.net.ssl.trustStoreType=JKS -Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort=34785 -Dhttp.nonProxyHosts=localhost|127.0.0.1|::1|127.*|0.*|::|169.254.*|api.anthropic.com|api-staging.anthropic.com|api-pr-preview.anthropic.com|mcp-proxy.anthropic.com|mcp-proxy-staging.anthropic.com|registry.npmjs.org|jsr.io|npm.jsr.io|pypi.org|files.pythonhosted.org|index.crates.io|proxy.golang.org|host.docker.internal|10.*|172.16.*|172.17.*|172.18.*|172.19.*|172.20.*|172.21.*|172.22.*|172.23.*|172.24.*|172.25.*|172.26.*|172.27.*|172.28.*|172.29.*|172.30.*|172.31.*|192.168.*|100.64.0.0/10|*.svc.cluster.local|*.svc.cluster.local -Djdk.http.auth.tunneling.disabledSchemes= -Djdk.http.auth.proxying.disabledSchemes=
+Picked up JAVA_TOOL_OPTIONS: -Djavax.net.ssl.trustStore=/etc/ssl/certs/java/cacerts -Djavax.net.ssl.trustStoreType=JKS -Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort=34785 -Dhttp.nonProxyHosts=localhost|127.0.0.1|::1|127.*|0.*|::|169.254.*|api.anthropic.com|api-staging.anthropic.com|api-pr-preview.anthropic.com|mcp-proxy.anthropic.com|mcp-proxy-staging.anthropic.com|registry.npmjs.org|jsr.io|npm.jsr.io|pypi.org|files.pythonhosted.org|index.crates.io|proxy.golang.org|host.docker.internal|10.*|172.16.*|172.17.*|172.18.*|172.19.*|172.20.*|172.21.*|172.22.*|172.23.*|172.24.*|172.25.*|172.26.*|172.27.*|172.28.*|172.29.*|172.30.*|172.31.*|192.168.*|100.64.0.0/10|*.svc.cluster.local|*.svc.cluster.local -Djdk.http.auth.tunneling.disabledSchemes= -Djdk.http.auth.proxying.disabledSchemes=
+ok   chat: newest tool message and the end of the previous request
+ok   chat: 30 parallel results still mark the previous request's end, not the run's first message
+ok   chat: a fresh chat has one breakpoint
+ok   chat: user, reply, user marks both user turns
+ok   chat: images after tool results (a user message) count as the same turn
+ok   chat: nothing to mark without input
+ok   chat: empty
+ok   anthropic: newest three user turns
+ok   anthropic: fewer turns than breakpoints
+ok   no miss to explain when the cache was read
+ok   no miss for a small prompt
+ok   no miss when the provider never cached before
+ok   no miss for the first request
+ok   same prefix, in time: provider side
+ok   7 minutes later with a 5-minute cache: expired
+ok   system prompt changed
+ok   tools changed
+ok   model changed
+ok   compat retry
+ok   a changed earlier tool result is found and named
+ok   a rewind is recognised
+ok   duration, undo flag, job state and summary (with output) don't change the hash
+ok   a trailer note changes the hash
+ok   tool images change the hash
+ok   compat leaves thinking out of the hash
+ok   hash is stable
+ok   trailer follows the tool result
+ok   after compaction the model gets the summary, then the new message, and nothing older
+ok   only the newest summary counts
+ok   right after compacting the ring shows the summary's size, the totals keep the cost
+ok   the summary is part of the fingerprint
+ok   reasoning_content goes back with a tool-call reply
+ok   reasoning_content goes back with a reply without tool calls too
+ok   another model never gets this model's reasoning
+ok   earlier replies are sent the same way once the chat grows (stable prefix)
+ok   two replies merged into one keep both reasonings, in order
+ok   reasoning_content is part of the fingerprint
+ok   a retry without replay leaves reasoning_content out of the fingerprint
+ok   a lowered reasoning setting is named as the cause, not the provider
+ok   the same setting both times is not a reasoning miss
+ok   an unknown setting is not a reasoning miss
+ok   nothing settled: the chosen level is sent
+ok   after a refusal the next request starts at the lowered level
+ok   another chat still starts at the chosen level
+ok   choosing another level starts over
+ok   a plan of another API type is never returned
+ALL OK

@@ -19,6 +19,29 @@ object Reasoning {
     // ------------------------------------------------------------------ shared
 
     /**
+     * Plans a provider refused and lowered, per chat, provider, model and chosen level. Without this every request of a chat
+     * starts at the chosen level again, so a provider that refuses only some requests (DeepSeek refusing thinking when the
+     * history lacks reasoning) gets two different request shapes in turn, and each one misses the cache the other wrote.
+     * Changing the level (a new key) starts over at the new level. In memory only: an app restart tries the chosen level again.
+     */
+    private val settled = java.util.concurrent.ConcurrentHashMap<String, Any>()
+    private const val SETTLED_MAX = 512
+
+    fun settledKey(sessionId: String, providerId: String, modelId: String, level: ReasoningLevel): String =
+        "$sessionId|$providerId|$modelId|${level.name}"
+
+    /** The plan settled for [key], or [fresh] when none was (or it was settled for another API's plan type). */
+    fun <T : Any> recall(key: String, fresh: T): T {
+        val v = settled[key] ?: return fresh
+        return if (fresh.javaClass.isInstance(v)) fresh.javaClass.cast(v) else fresh
+    }
+
+    fun settle(key: String, plan: Any) {
+        if (settled.size >= SETTLED_MAX) settled.clear()
+        settled[key] = plan
+    }
+
+    /**
      * The level to ask for when the model accepts only [supported] (null: the model did not say, so the level is used as it is).
      * The highest accepted level not above [want]; if everything accepted is above it, the lowest accepted one; null if none.
      */
