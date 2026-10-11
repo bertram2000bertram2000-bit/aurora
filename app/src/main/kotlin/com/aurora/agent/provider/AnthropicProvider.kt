@@ -82,9 +82,9 @@ class AnthropicProvider(
             .put("max_tokens", maxTokens)
             .put("stream", true)
             .put("messages", messages)
-        // Cache layout (3 of the 4 allowed breakpoints): tools + system prompt, then the newest
-        // message and the user turn before it, so every request reads the whole earlier conversation
-        // from cache. Everything before a breakpoint is kept byte-identical between requests.
+        // Cache layout (all 4 allowed breakpoints): tools + system prompt, then the newest user turn and the two
+        // before it, so every request reads the whole earlier conversation from cache. Everything before a
+        // breakpoint is kept byte-identical between requests.
         val toolArr = JSONArray()
         // Claude's own web search, run by Anthropic. Its blocks aren't replayed later: the answer text
         // carries what was found, and leaving search results out of history is always accepted.
@@ -122,10 +122,13 @@ class AnthropicProvider(
         var outputTokens = 0
         fun readUsage(u: JSONObject?) {
             if (u == null) return
-            if (u.has("input_tokens")) inputTokens = u.optInt("input_tokens", inputTokens)
-            if (u.has("cache_read_input_tokens")) cacheRead = u.optInt("cache_read_input_tokens", cacheRead)
-            if (u.has("cache_creation_input_tokens")) cacheWrite = u.optInt("cache_creation_input_tokens", cacheWrite)
-            if (u.has("output_tokens")) outputTokens = u.optInt("output_tokens", outputTokens)
+            // The counters only grow within one reply. message_start carries the input side and message_delta repeats it;
+            // some Anthropic-compatible gateways send 0 for the cache fields there, which used to wipe the real numbers
+            // and made a cached request look like a full-price miss. Keep the largest value seen.
+            inputTokens = maxOf(inputTokens, u.optInt("input_tokens", 0))
+            cacheRead = maxOf(cacheRead, u.optInt("cache_read_input_tokens", 0))
+            cacheWrite = maxOf(cacheWrite, u.optInt("cache_creation_input_tokens", 0))
+            outputTokens = maxOf(outputTokens, u.optInt("output_tokens", 0))
         }
 
         val tag = "${preset.name} · ${model.id}"
@@ -204,13 +207,15 @@ class AnthropicProvider(
         }
     }.flowOn(Dispatchers.IO)
 
-    /** Marks the last block of the newest message and of the user turn before it. */
+    /**
+     * Marks the last block of the newest user turn, of the one before it (where the previous request ended and wrote
+     * its cache) and of the one before that. The third is insurance and costs nothing extra when it is already cached:
+     * after a retry, a rewind of one step or a request that failed after the cache was written, the request still
+     * finds a long cached prefix instead of starting from the system prompt. With the system prompt's that is 4,
+     * Anthropic's maximum.
+     */
     private fun markCacheBreakpoints(messages: JSONArray) {
-        val targets = ArrayList<Int>()
-        for (i in messages.length() - 1 downTo 0) {
-            if (messages.optJSONObject(i)?.str("role") == "user") targets += i
-            if (targets.size == 2) break
-        }
+        val targets = CacheBreakpoints.anthropic((0 until messages.length()).map { messages.optJSONObject(it)?.str("role") }, count = 3)
         targets.forEach { i ->
             val content = messages.optJSONObject(i)?.optJSONArray("content") ?: return@forEach
             content.optJSONObject(content.length() - 1)?.put("cache_control", cacheControl())

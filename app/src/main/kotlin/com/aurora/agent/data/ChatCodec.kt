@@ -24,6 +24,9 @@ internal object ChatCodec {
         return a
     }
 
+    /** One message as JSON text, the same as an element of [messagesToJson]. */
+    fun messageText(m: ChatMessage): String = messageToJson(m).toString()
+
     fun messagesFromJson(a: JSONArray): List<ChatMessage> =
         (0 until a.length()).mapNotNull { i -> runCatching { messageFromJson(a.getJSONObject(i)) }.getOrNull() }
 
@@ -36,6 +39,7 @@ internal object ChatCodec {
         m.modelKey?.let { o.put("model", it) }
         m.reasoningDetails?.let { o.put("rd", it) }
         m.note?.let { o.put("note", it) }
+        m.compact?.let { o.put("compact", it) }
         m.usage?.let { u ->
             val uo = JSONObject().put("in", u.input).put("cached", u.cached).put("write", u.cacheWrite).put("out", u.output)
                 .put("est", u.costEstimated).put("sub", u.subscription)
@@ -68,6 +72,7 @@ internal object ChatCodec {
             modelKey = if (o.has("model")) o.getString("model") else null,
             reasoningDetails = if (o.has("rd")) o.getString("rd") else null,
             note = if (o.has("note")) o.getString("note") else null,
+            compact = if (o.has("compact")) o.getString("compact") else null,
             usage = o.optJSONObject("usage")?.let { u ->
                 Usage(
                     u.optInt("in", 0), u.optInt("cached", 0), u.optInt("write", 0), u.optInt("out", 0),
@@ -117,6 +122,7 @@ internal object ChatCodec {
                 b.agentChatId?.let { o.put("agent", it) }
                 b.artifactRef?.let { o.put("art", it) }
                 b.map?.let { o.put("map", it) }
+                b.trailer?.let { o.put("trail", it) }
                 if (b.images.isNotEmpty()) {
                     val imgs = JSONArray()
                     b.images.forEach { a ->
@@ -189,6 +195,7 @@ internal object ChatCodec {
                     agentChatId = if (o.has("agent")) o.getString("agent") else null,
                     artifactRef = if (o.has("art")) o.getString("art") else null,
                     map = if (o.has("map")) o.getString("map") else null,
+                    trailer = if (o.has("trail")) o.getString("trail") else null,
                     images = o.optJSONArray("imgs")?.let { arr ->
                         (0 until arr.length()).mapNotNull { i ->
                             val a = arr.optJSONObject(i) ?: return@mapNotNull null

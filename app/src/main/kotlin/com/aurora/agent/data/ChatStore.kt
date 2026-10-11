@@ -43,21 +43,33 @@ class ChatStore(context: Context) {
         titlePrefix: String = "",
         parentId: String? = null,
         projectId: String? = null,
+        memo: MutableMap<ChatMessage, String>? = null,
     ) {
         if (messages.none { it.role == Role.USER }) return
         loadIndex()
         val title = titlePrefix + titleOf(messages)
         val now = System.currentTimeMillis()
-        val o = JSONObject()
-            .put("id", id)
-            .put("title", title)
-            .put("updated", now)
-            .put("messages", ChatCodec.messagesToJson(messages))
-        workspaceId?.let { o.put("workspace", it) }
-        parentId?.let { o.put("parent", it) }
-        projectId?.let { o.put("project", it) }
-        writeAtomically(File(dir, "$id.json"), o.toString())
-        val summary = ChatSummary(id, title, workspaceId, now, messages.size, projectId)
+        // Written by hand around the messages so each message's JSON can come from [memo]: messages never change in place,
+        // so a long chat only serializes what is new since the last save instead of every message on every step.
+        val sb = StringBuilder(64 * 1024)
+        sb.append("{\"id\":").append(JSONObject.quote(id))
+            .append(",\"title\":").append(JSONObject.quote(title))
+            .append(",\"updated\":").append(now)
+        workspaceId?.let { sb.append(",\"workspace\":").append(JSONObject.quote(it)) }
+        parentId?.let { sb.append(",\"parent\":").append(JSONObject.quote(it)) }
+        projectId?.let { sb.append(",\"project\":").append(JSONObject.quote(it)) }
+        sb.append(",\"messages\":[")
+        messages.forEachIndexed { i, m ->
+            if (i > 0) sb.append(',')
+            sb.append(if (memo != null) memo.getOrPut(m) { ChatCodec.messageText(m) } else ChatCodec.messageText(m))
+        }
+        sb.append("]}")
+        if (memo != null && memo.size > messages.size + 32) {
+            val live = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<ChatMessage, Boolean>()).apply { addAll(messages) }
+            memo.keys.retainAll(live)
+        }
+        writeAtomically(File(dir, "$id.json"), sb.toString())
+        val summary = ChatSummary(id, title, workspaceId, now, messages.size, projectId, parentId)
         _index.update { list -> (listOf(summary) + list.filterNot { it.id == id }).sortedByDescending { it.updatedAt } }
         writeIndex()
     }
@@ -103,6 +115,7 @@ class ChatStore(context: Context) {
                 updatedAt = o.optLong("updated", 0L),
                 messageCount = o.optInt("count", 0),
                 projectId = if (o.has("project")) o.getString("project") else null,
+                parentId = if (o.has("parent")) o.getString("parent") else null,
             )
         }
     }
@@ -120,6 +133,7 @@ class ChatStore(context: Context) {
                     updatedAt = o.optLong("updated", f.lastModified()),
                     messageCount = o.optJSONArray("messages")?.length() ?: 0,
                     projectId = if (o.has("project")) o.getString("project") else null,
+                    parentId = if (o.has("parent")) o.getString("parent") else null,
                 )
             }.getOrNull()
         }
@@ -131,6 +145,7 @@ class ChatStore(context: Context) {
             val o = JSONObject().put("id", s.id).put("title", s.title).put("updated", s.updatedAt).put("count", s.messageCount)
             s.workspaceId?.let { o.put("workspace", it) }
             s.projectId?.let { o.put("project", it) }
+            s.parentId?.let { o.put("parent", it) }
             a.put(o)
         }
         writeAtomically(indexFile, a.toString())

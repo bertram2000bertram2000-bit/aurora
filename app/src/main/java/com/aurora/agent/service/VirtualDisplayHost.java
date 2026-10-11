@@ -11,17 +11,24 @@ import android.media.ImageReader;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
+import android.os.SystemClock;
 import java.io.ByteArrayOutputStream;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.nio.ByteBuffer;
+import org.json.JSONObject;
 
 /**
- * A second, invisible screen that apps can run on while Aurora stays in front. It lives in the Shizuku bridge process (shell
+ * One second, invisible screen that apps can run on while Aurora stays in front. It lives in the Shizuku bridge process (shell
  * user): the display is created there, its picture goes into an ImageReader, and the latest picture is handed back as a JPEG.
- * Apps are started on it with `am start --display N` and driven with `input -d N` from the normal shell route.
+ * Apps are started on it with `am start --display N` and driven with `input -d N` from the normal shell route. The bridge keeps
+ * several of these at once (one per app being tested).
+ *
+ * Besides the picture it counts the frames the display produces (a virtual display only composes when something on it
+ * changes, so frames per second is how fast the app is drawing) and, for a playtest, says whether the picture is black and how
+ * much of it changed since the last check.
  *
  * Creating the display from the shell user needs a Context whose package is com.android.shell (Android checks that the package
  * belongs to the calling user), and DisplayManager's hidden constructor; both are reached by reflection, so a phone where
@@ -38,7 +45,9 @@ final class VirtualDisplayHost {
     private static final int OWN_DISPLAY_GROUP = 1 << 11;
     private static final int ALWAYS_UNLOCKED = 1 << 12;
     private static final int OWN_FOCUS = 1 << 14;
-    private static final long COPY_DELAY_MS = 120;
+    private static final long COPY_DELAY_MS = 80;
+    /** Side of the tiny grey picture kept for "did anything change" checks. */
+    private static final int PROBE = 48;
 
     /** Reports com.android.shell as its package, so Android accepts the shell user as the display's owner. */
     private static final class ShellContext extends ContextWrapper {
@@ -55,6 +64,19 @@ final class VirtualDisplayHost {
     private Handler handler;
     private Bitmap latest;
     private boolean copyScheduled;
+    private int width;
+    private int height;
+    private int displayId = -1;
+    private long createdAt;
+
+    // Frame statistics, written on the reader thread.
+    private volatile long frames;
+    private volatile long lastFrameAt;
+    /** Frame count and time at the previous stats() call, for frames per second since then. */
+    private long statsFrames;
+    private long statsAt;
+    /** Grey levels of the picture at the previous stats() call. */
+    private int[] probe;
 
     synchronized int create(int width, int height, int dpi) throws Exception {
         destroy();
@@ -62,11 +84,13 @@ final class VirtualDisplayHost {
             throw new IllegalArgumentException("Background screen size must be 200 to 4000 pixels and 80 to 800 dpi");
         }
         try {
+            this.width = width;
+            this.height = height;
             thread = new HandlerThread("aurora-background-display");
             thread.start();
             handler = new Handler(thread.getLooper());
             reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 3);
-            reader.setOnImageAvailableListener(r -> scheduleCopy(), handler);
+            reader.setOnImageAvailableListener(r -> onFrame(), handler);
 
             Context shell = new ShellContext(systemContext());
             Constructor<DisplayManager> ctor = DisplayManager.class.getDeclaredConstructor(Context.class);
@@ -80,9 +104,10 @@ final class VirtualDisplayHost {
                 base,
             };
             StringBuilder why = new StringBuilder();
+            String name = "aurora-background-" + SystemClock.uptimeMillis();
             for (int flags : attempts) {
                 try {
-                    display = manager.createVirtualDisplay("aurora-background", width, height, dpi, reader.getSurface(), flags);
+                    display = manager.createVirtualDisplay(name, width, height, dpi, reader.getSurface(), flags);
                     if (display != null) break;
                     why.append("flags ").append(flags).append(": no display returned; ");
                 } catch (Exception e) {
@@ -90,15 +115,21 @@ final class VirtualDisplayHost {
                 }
             }
             if (display == null) throw new IllegalStateException("Android refused the background screen (" + why + ")");
-            return display.getDisplay().getDisplayId();
+            displayId = display.getDisplay().getDisplayId();
+            createdAt = SystemClock.uptimeMillis();
+            statsAt = createdAt;
+            return displayId;
         } catch (Exception e) {
             destroy();
             throw e;
         }
     }
 
-    /** The newest picture of the display as a JPEG no larger than about 256 KB. */
-    byte[] shot() throws Exception {
+    int id() { return displayId; }
+
+    /** The newest picture as a JPEG no larger than about 256 KB, its longest side at most [maxEdge] pixels (160 to 1600). */
+    byte[] shot(int maxEdge) throws Exception {
+        int edge = Math.max(160, Math.min(1600, maxEdge <= 0 ? 1280 : maxEdge));
         Bitmap copy;
         synchronized (frameLock) {
             long end = System.currentTimeMillis() + 3000;
@@ -108,11 +139,13 @@ final class VirtualDisplayHost {
         }
         Bitmap scaled = null;
         try {
-            float factor = Math.min(1f, 1280f / Math.max(copy.getWidth(), copy.getHeight()));
+            float factor = Math.min(1f, (float) edge / Math.max(copy.getWidth(), copy.getHeight()));
             scaled = factor < 1f
                 ? Bitmap.createScaledBitmap(copy, Math.max(1, (int) (copy.getWidth() * factor)), Math.max(1, (int) (copy.getHeight() * factor)), true)
                 : copy;
-            for (int quality = 80; quality >= 20; quality -= 15) {
+            // Small previews (the live view in the chat) don't need high quality; pictures for the model do.
+            int start = edge <= 480 ? 60 : 80;
+            for (int quality = start; quality >= 20; quality -= 15) {
                 ByteArrayOutputStream bytes = new ByteArrayOutputStream();
                 scaled.compress(Bitmap.CompressFormat.JPEG, quality, bytes);
                 if (bytes.size() <= 256 * 1024) return bytes.toByteArray();
@@ -124,6 +157,63 @@ final class VirtualDisplayHost {
         }
     }
 
+    /**
+     * What a playtest needs to know about the screen right now, as JSON: size, frames drawn in total and per second since the
+     * previous call, how long ago the last frame came, the mean brightness (0-255) and how much of the picture changed since the
+     * previous call (0-100 %, -1 on the first call).
+     */
+    synchronized String stats() throws Exception {
+        long now = SystemClock.uptimeMillis();
+        long f = frames;
+        double seconds = Math.max(0.001, (now - statsAt) / 1000.0);
+        double fps = (f - statsFrames) / seconds;
+        statsFrames = f;
+        statsAt = now;
+        JSONObject o = new JSONObject();
+        o.put("display", displayId).put("width", width).put("height", height)
+            .put("frames", f).put("fps", Math.round(fps * 10) / 10.0)
+            .put("window_ms", Math.round(seconds * 1000))
+            .put("last_frame_ms_ago", lastFrameAt == 0 ? -1 : now - lastFrameAt)
+            .put("open_seconds", (now - createdAt) / 1000);
+        int[] grey = null;
+        synchronized (frameLock) {
+            if (latest != null) grey = probeOf(latest);
+        }
+        if (grey != null) {
+            long sum = 0;
+            for (int g : grey) sum += g;
+            o.put("brightness", sum / grey.length);
+            int changed = -1;
+            if (probe != null && probe.length == grey.length) {
+                int n = 0;
+                for (int i = 0; i < grey.length; i++) if (Math.abs(grey[i] - probe[i]) > 24) n++;
+                changed = n * 100 / grey.length;
+            }
+            o.put("changed_percent", changed);
+            int lo = 255, hi = 0;
+            for (int g : grey) { lo = Math.min(lo, g); hi = Math.max(hi, g); }
+            o.put("contrast", hi - lo);
+            probe = grey;
+        } else {
+            o.put("brightness", -1).put("changed_percent", -1).put("contrast", -1);
+        }
+        return o.toString();
+    }
+
+    private static int[] probeOf(Bitmap b) {
+        Bitmap small = Bitmap.createScaledBitmap(b, PROBE, PROBE, true);
+        int[] px = new int[PROBE * PROBE];
+        small.getPixels(px, 0, PROBE, 0, 0, PROBE, PROBE);
+        if (small != b) small.recycle();
+        int[] grey = new int[px.length];
+        for (int i = 0; i < px.length; i++) {
+            int c = px[i];
+            int r = (c >> 16) & 0xff, g = (c >> 8) & 0xff, bl = c & 0xff;
+            grey[i] = (r * 299 + g * 587 + bl * 114) / 1000;
+        }
+        return grey;
+    }
+
     synchronized void destroy() {
         if (display != null) { try { display.release(); } catch (Exception ignored) {} display = null; }
         if (reader != null) { try { reader.close(); } catch (Exception ignored) {} reader = null; }
@@ -132,10 +222,17 @@ final class VirtualDisplayHost {
             if (latest != null) { latest.recycle(); latest = null; }
             copyScheduled = false;
         }
+        probe = null;
+        frames = 0;
+        lastFrameAt = 0;
+        statsFrames = 0;
+        displayId = -1;
     }
 
-    /** Frames arrive up to 60 times a second; copy the newest one shortly after the last, not every one. */
-    private void scheduleCopy() {
+    /** Every new frame is counted; the picture itself is copied shortly after the last of a burst, not every one. */
+    private void onFrame() {
+        frames++;
+        lastFrameAt = SystemClock.uptimeMillis();
         Handler h = handler;
         if (h == null) return;
         synchronized (frameLock) {

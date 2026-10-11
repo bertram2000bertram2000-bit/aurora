@@ -92,6 +92,10 @@ class OpenAiCompatProvider(
         }
         // Routes requests of the same chat to the same cache shard, which raises OpenAI's hit rate.
         if (preset.id == "openai") body.put("prompt_cache_key", "aurora-$sessionId")
+        // OpenRouter: pins the chat to one upstream provider from its first request on (sticky routing), so the next
+        // request finds the cache the last one wrote. Without it OpenRouter only sticks after it has seen a cache hit,
+        // and a chat whose first messages change (a rewind) or a failed request can land on another provider.
+        if (preset.id == "openrouter") body.put("session_id", "aurora-$sessionId")
         if (tools.isNotEmpty()) {
             val arr = JSONArray()
             tools.forEach { t ->
@@ -132,7 +136,10 @@ class OpenAiCompatProvider(
 
         val headers = HashMap<String, String>()
         if (!apiKey.isNullOrBlank()) headers["Authorization"] = "Bearer $apiKey"
-        if (openRouterLike) headers["X-Title"] = "Aurora"
+        if (openRouterLike) {
+            headers["X-Title"] = "Aurora"
+            headers["x-session-id"] = "aurora-$sessionId"
+        }
         headers.putAll(gatewayHeaders(preset.id, sessionId))
 
         val pending = TreeMap<Int, PendingCall>()
@@ -160,7 +167,8 @@ class OpenAiCompatProvider(
                 // OpenRouter reports upstream failures inside the stream with an HTTP-like code.
                 throw streamError("${preset.name} · ${model.id}", obj, err.optInt("code", 0).takeIf { it > 0 })
             }
-            obj.optJSONObject("usage")?.let { usage = parseUsage(it) }
+            // Some gateways send usage more than once (and a later copy may leave the cache fields out): keep the largest of each.
+            obj.optJSONObject("usage")?.let { usage = mergeUsage(usage, parseUsage(it)) }
             if (obj.optJSONArray("choices")?.optJSONObject(0)?.str("finish_reason") == "length") truncated = true
             val delta = obj.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("delta") ?: return@collect
 
@@ -205,10 +213,25 @@ class OpenAiCompatProvider(
         }
     }.flowOn(Dispatchers.IO)
 
+    private fun mergeUsage(a: Usage?, b: Usage): Usage = if (a == null) b else Usage(
+        input = maxOf(a.input, b.input),
+        cached = maxOf(a.cached, b.cached),
+        cacheWrite = maxOf(a.cacheWrite, b.cacheWrite),
+        output = maxOf(a.output, b.output),
+        cost = b.cost ?: a.cost,
+    )
+
     private fun parseUsage(u: JSONObject): Usage {
         val details = u.optJSONObject("prompt_tokens_details")
-        val cached = maxOf(details?.optInt("cached_tokens", 0) ?: 0, u.optInt("prompt_cache_hit_tokens", 0))
-        val written = details?.optInt("cache_write_tokens", 0) ?: 0
+        // OpenAI and OpenRouter: prompt_tokens_details.cached_tokens. DeepSeek: prompt_cache_hit_tokens. Moonshot and some
+        // gateways: a top-level cached_tokens. Gateways in front of Claude-style models: cache_read_input_tokens.
+        val cached = maxOf(
+            details?.optInt("cached_tokens", 0) ?: 0,
+            u.optInt("prompt_cache_hit_tokens", 0),
+            u.optInt("cached_tokens", 0),
+            u.optInt("cache_read_input_tokens", 0),
+        )
+        val written = maxOf(details?.optInt("cache_write_tokens", 0) ?: 0, u.optInt("cache_creation_input_tokens", 0))
         return Usage(
             input = u.optInt("prompt_tokens", 0),
             cached = cached,
@@ -220,18 +243,16 @@ class OpenAiCompatProvider(
     }
 
     /**
-     * Two sliding breakpoints: the newest message, and the user message before it. The next request
-     * then reads everything up to one of them from cache and only pays full price for what's new.
+     * Two sliding breakpoints: the newest message, and the last message the previous request ended with (the
+     * user or tool message just before the newest assistant reply). The previous request wrote its cache at
+     * exactly that point, so this one reads everything up to it and pays full price only for the new part.
+     *
+     * Before 1.19.0 the second breakpoint was the last *user* message, which in a run of tool calls is the
+     * message that started the run, possibly dozens of steps back. Anthropic looks back only about 20 blocks
+     * from a breakpoint for an earlier cache entry, so a step with many parallel tool calls missed the cache.
      */
     private fun markCacheBreakpoints(messages: JSONArray) {
-        val targets = ArrayList<Int>()
-        for (i in messages.length() - 1 downTo 0) {
-            val role = messages.optJSONObject(i)?.str("role")
-            if (role == "user" || role == "tool") {
-                if (targets.isEmpty() || role == "user") targets += i
-                if (targets.size == 2) break
-            }
-        }
+        val targets = CacheBreakpoints.chat((0 until messages.length()).map { messages.optJSONObject(it)?.str("role") })
         targets.distinct().forEach { i ->
             val msg = messages.optJSONObject(i) ?: return@forEach
             when (val content = msg.opt("content")) {

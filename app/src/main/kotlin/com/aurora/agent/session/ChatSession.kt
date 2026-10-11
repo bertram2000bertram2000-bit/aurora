@@ -249,6 +249,88 @@ class ChatSession internal constructor(
         startAgent()
     }
 
+    /**
+     * /compact: the model writes a handover summary of the whole chat, which then replaces everything before it in what the
+     * model is sent (the messages stay visible). [focus] is optional text from "/compact …" saying what to keep in detail.
+     */
+    fun compact(focus: String?) {
+        val s = _state.value
+        if (s.running) {
+            mutate { it.copy(notice = "Compacting waits until the agent has finished. Stop it first, or try again when it's done.") }
+            return
+        }
+        val from = com.aurora.agent.model.lastCompactIndex(s.messages)
+        val newer = s.messages.drop(from + 1)
+        if (newer.none { it.role == Role.ASSISTANT && it.blocks.isNotEmpty() }) {
+            mutate { it.copy(notice = if (from >= 0) "Nothing new to compact since the last summary." else "Nothing to compact yet.") }
+            return
+        }
+        val myGen = ++generation
+        lastRunClean = false
+        mutate { it.copy(running = true, retryStatus = "Compacting: writing a handover summary…", notice = null) }
+        mgr.onActivity(this, "Compacting…")
+        agentJob = mgr.scope.launch {
+            try {
+                runCompact(focus)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                mutate { it.copy(notice = "Compacting failed: ${e.message ?: e.javaClass.simpleName}. The chat is unchanged.") }
+            } finally {
+                if (myGen == generation) finishRun(false)
+            }
+        }
+    }
+
+    private suspend fun runCompact(focus: String?) {
+        val m = model() ?: throw ApiException(null, "Choose a model first.")
+        runModel = m
+        // The same tools and system prompt as a normal request, so the provider reads the whole chat from cache.
+        val tools = toolsForChat(m)
+        runtime = tools
+        val prompt = systemPrompt(workspace(), tools)
+        val request = _state.value.messages + ChatMessage(newId(), Role.USER, text = Prompts.compact(focus), note = stamped(null))
+        var attempt = 0
+        while (true) {
+            val text = StringBuilder()
+            var usage: com.aurora.agent.model.Usage? = null
+            try {
+                val provider = mgr.providerFor?.invoke(m) ?: ProviderFactory.create(mgr.app, m, mgr.settings(), mgr.store)
+                provider.stream(request, prompt, tools.specs, id).collect { ev ->
+                    when (ev) {
+                        is ModelEvent.Text -> {
+                            text.append(ev.delta)
+                            if (text.length % 400 < ev.delta.length) setRetryStatus("Compacting: writing a handover summary… ${text.length / 1000}k characters")
+                        }
+                        is ModelEvent.Usage -> usage = ev.usage
+                        else -> Unit // reasoning and stray tool calls are not part of the summary
+                    }
+                }
+            } catch (e: ApiException) {
+                if (!e.retryable || attempt >= 3) throw e
+                waitBeforeRetry(e, attempt)
+                attempt++
+                continue
+            }
+            val summary = text.toString().trim()
+            if (summary.length < 200) {
+                if (attempt >= 2) throw IllegalStateException("the model returned no usable summary")
+                attempt++
+                continue
+            }
+            val markerId = newId()
+            mutate { st ->
+                st.copy(messages = st.messages + ChatMessage(markerId, Role.ASSISTANT, modelKey = modelKeyOf(m), compact = summary))
+            }
+            usage?.let { recordUsage(markerId, m, it) }
+            // The next request starts a new cached prefix on purpose; don't report that as a miss.
+            lastPrint = null
+            mutate { it.copy(notice = "Chat compacted. The model now works from the summary (tap the card to read it).") }
+            persist()
+            return
+        }
+    }
+
     /** Starts a subagent's task. */
     internal fun startTask(task: String) {
         mutate { it.copy(messages = it.messages + ChatMessage(newId(), Role.USER, text = task, note = stamped(null))) }
@@ -494,9 +576,22 @@ class ChatSession internal constructor(
     private fun takeSteers(): Boolean {
         val q = _state.value.queue
         if (q.isEmpty()) {
-            // Notes that arrived mid-run (a background job finished) go out as a hidden message.
+            // Notes that arrived mid-run (a background job finished). When the step just ran tools, the note rides
+            // inside the last tool result: the next turn then stays a pure tool-result turn, which keeps the model's
+            // earlier reasoning (Anthropic drops it at any other user text) and with it the cached prefix.
             val note = takeNotes() ?: return false
-            mutate { s -> s.copy(messages = s.messages + ChatMessage(newId(), Role.USER, note = stamped(note), steer = true)) }
+            val text = stamped(note)
+            val s = _state.value
+            val last = s.messages.lastOrNull()
+            val carrier = last?.takeIf { it.role == Role.ASSISTANT }?.blocks?.lastOrNull {
+                it is ToolBlock && it.status != ToolStatus.RUNNING && it.status != ToolStatus.AWAITING_APPROVAL
+            } as ToolBlock?
+            if (carrier != null) {
+                updateTool(carrier.id) { b -> b.copy(trailer = listOfNotNull(b.trailer, text).joinToString("\n")) }
+                // Nothing new for the model to answer unless tools ran: the caller continues because tool calls exist.
+                return false
+            }
+            mutate { st -> st.copy(messages = st.messages + ChatMessage(newId(), Role.USER, note = text, steer = true)) }
             return true
         }
         val merged = q.map { it.text }.filter { it.isNotBlank() }.joinToString("\n\n")
@@ -545,6 +640,12 @@ class ChatSession internal constructor(
             { _state.value.messages.flatMap { it.attachments } },
         )
         parts += AskTools(mgr, id) { mgr.settings() }
+        // Searches, lists and reads the user's other chats. Read-only, in every chat.
+        parts += com.aurora.agent.tools.ChatSearchTool(
+            com.aurora.agent.tools.StoreChatSource(mgr), id,
+            currentWorkspaceId = { _state.value.workspaceId },
+            currentProjectId = { _state.value.projectId },
+        )
         // Workspace chats already have web_fetch; others get it here, and every chat gets web_search.
         // The model's own provider search wins; Aurora's web_search is for models without one.
         val ownSearch = com.aurora.agent.provider.NativeSearch.available(model, s)
@@ -662,7 +763,9 @@ class ChatSession internal constructor(
         // given the window to turn safe mode on before any plugin content is used.
         val grace = mgr.plugins.bootGrace.value
         if (grace > 0) {
-            return "Plugins are still starting ($grace s left); their tools and notes are not active yet."
+            // No countdown in the text: a number that changes every second would change the system prompt of every run
+            // started in the window, and with it the whole cached prefix.
+            return "Plugins are still starting; their tools and notes are not active yet."
         }
         val all = mgr.plugins.plugins.value
         val lines = mgr.plugins.enabled().map { p ->
@@ -688,11 +791,16 @@ class ChatSession internal constructor(
     private suspend fun runLoop(): Boolean = coroutineScope {
         val model = model()
         runModel = model
-        val tools = toolsForChat(model)
+        // Building ~100 tool schemas is a few dozen ms on an older phone: not on the main thread.
+        val tools = withContext(Dispatchers.Default) { toolsForChat(model) }
         runtime = tools
         runSupportsJobs = tools.specs.any { it.name == "job_output" }
         val ws = workspace()
         val prompt = systemPrompt(ws, tools)
+        // What the tool list looks like to a prompt cache: names, descriptions and schemas, in order.
+        val toolSignature = withContext(Dispatchers.Default) {
+            tools.specs.joinToString("\n") { it.name + "\u0001" + it.description + "\u0001" + it.schema.toString() }
+        }
 
         val loopGuard = LoopGuard()
         while (true) {
@@ -732,6 +840,12 @@ class ChatSession internal constructor(
                         val m = model ?: throw ApiException(null, "Choose a model first.")
                         val provider = mgr.providerFor?.invoke(m) ?: ProviderFactory.create(mgr.app, m, mgr.settings(), mgr.store)
                         val sent = if (compat) withoutReplay(history) else history
+                        // Off the main thread: the first fingerprint of a long chat hashes all of it (later ones only what's new).
+                        val sentAt = System.currentTimeMillis()
+                        val ttl = cacheTtlMs(m)
+                        val print = withContext(Dispatchers.Default) {
+                            CachePrint.of(sent, prompt, toolSignature, modelKeyOf(m), sentAt, compat, ttl, printMemo)
+                        }
                         provider.stream(sent, prompt, tools.specs, id).collect { ev ->
                             if (ev !is ModelEvent.Usage && ev !is ModelEvent.Truncated) produced = true
                             when (ev) {
@@ -743,7 +857,10 @@ class ChatSession internal constructor(
                                         is ModelEvent.ThinkingSignature -> signThinking(assistantId, ev.signature)
                                         is ModelEvent.RedactedThinking -> addRedacted(assistantId, ev.data)
                                         is ModelEvent.ReasoningDetails -> setReasoningDetails(assistantId, ev.json)
-                                        is ModelEvent.Usage -> recordUsage(assistantId, m, ev.usage)
+                                        is ModelEvent.Usage -> {
+                                            recordUsage(assistantId, m, ev.usage)
+                                            checkCache(print, ev.usage)
+                                        }
                                         is ModelEvent.Truncated -> truncated = true
                                         is ModelEvent.ToolCallProgress -> {
                                             // A steer now waits for the call instead of cutting it off.
@@ -755,6 +872,7 @@ class ChatSession internal constructor(
                                             calls += ev
                                             dropWriting(assistantId, ev.name)
                                             addToolBlock(assistantId, ev, batch)
+                                            startEarly(ev, tools)
                                         }
                                         is ModelEvent.Thinking, is ModelEvent.Text -> Unit
                                     }
@@ -818,6 +936,7 @@ class ChatSession internal constructor(
                 // retry never duplicates text. Its tool calls hadn't run yet (they only run once the
                 // reply is complete), so dropping them is safe too.
                 editBlocks(assistantId) { emptyList() }
+                cancelEarly()
                 mutate { s -> s.copy(messages = s.messages.map { m -> if (m.id == assistantId) m.copy(reasoningDetails = null) else m }) }
                 waitBeforeRetry(f, attempt)
                 attempt++
@@ -837,7 +956,10 @@ class ChatSession internal constructor(
                 }
             }
             mutate { s -> s.copy(messages = s.messages.filterNot { it.id == assistantId && it.blocks.isEmpty() }) }
-            if (shownError != null) return@coroutineScope false
+            if (shownError != null) {
+                cancelEarly()
+                return@coroutineScope false
+            }
 
             if (calls.isNotEmpty()) {
                 loopGuard.record(calls.map { it.name to it.args })?.let { trip ->
@@ -853,6 +975,60 @@ class ChatSession internal constructor(
         }
         @Suppress("UNREACHABLE_CODE")
         false
+    }
+
+    /**
+     * Read-only calls started as soon as the model finished writing them, while the rest of its reply (more calls, more
+     * text) is still streaming. Several parallel reads then overlap with the stream instead of waiting for its end. Only
+     * pure reads qualify, so a reply that is dropped and retried leaves nothing behind.
+     */
+    private val early = ConcurrentHashMap<String, Deferred<ToolResult>>()
+
+    private fun startEarly(call: ModelEvent.ToolCall, tools: ToolRuntime) {
+        if (call.name !in EARLY_TOOLS || closed) return
+        if (call.args.isNotBlank() && runCatching { JSONObject(call.args) }.isFailure) return
+        if (runSupportsJobs && wantsBackground(call.name, call.args)) return
+        val mode = currentMode()
+        val gate = tools.gate(call, mode)?.gate ?: gateFor(ToolCatalog.kind(call.name), mode)
+        if (gate != Gate.ALLOW) return
+        early[call.id] = workScope.async { tools.execute(call) }
+        updateTool(call.id) { it.copy(summary = tools.runningSummary(call)) }
+    }
+
+    private fun cancelEarly() {
+        early.values.forEach { it.cancel() }
+        early.clear()
+    }
+
+    /** The last request's fingerprint and whether it used the cache at all, to explain the next miss. */
+    private var lastPrint: RequestPrint? = null
+    /** Hashes of messages already fingerprinted, by object identity (messages never change in place). */
+    private val printMemo: MutableMap<ChatMessage, Long> = java.util.Collections.synchronizedMap(java.util.IdentityHashMap())
+    private var lastPrintUsedCache = false
+
+    /** How long the provider keeps a cached prefix: an hour for Claude with the long lifetime on, otherwise about 5 minutes. */
+    private fun cacheTtlMs(m: ModelInfo): Long =
+        if (mgr.settings().cacheLongTtl && m.id.lowercase().contains("claude")) 60 * 60_000L else 5 * 60_000L
+
+    /**
+     * Compares this request with the one before it. When it read much less from cache, the reason goes to the
+     * Debug log and to the context sheet, so a miss is never a mystery.
+     */
+    private fun checkCache(print: RequestPrint, usage: com.aurora.agent.model.Usage) {
+        val miss = CachePrint.diagnose(lastPrint, lastPrintUsedCache, print, usage.input, usage.cached)
+        lastPrint = print
+        lastPrintUsedCache = usage.cached > 0 || usage.cacheWrite > 0
+        if (miss == null) return
+        mutate { it.copy(cacheNote = miss.text, cacheNoteAt = miss.at) }
+        DebugLog.warn(
+            "cache", "Cache miss · ${miss.kind}",
+            listOf(
+                "chat" to id, "model" to print.modelKey,
+                "input" to usage.input.toString(), "cached" to usage.cached.toString(), "written" to usage.cacheWrite.toString(),
+                "messages" to print.messages.size.toString(),
+            ),
+            miss.text,
+        )
     }
 
     /** History without signed thinking or reasoning_details: plain text, tool calls and results only. */
@@ -931,9 +1107,27 @@ class ChatSession internal constructor(
             DebugLog.warn("tool", "${call.name}: incomplete arguments", listOf("chat" to id, "chars" to call.args.length.toString()), call.args.takeLast(2000))
             return
         }
+        // A read-only call that already started while the reply was still streaming: its gate was checked then.
+        val pre = early.remove(call.id)
         val mode = currentMode()
-        val own = tools.gate(call, mode)
-        when (own?.gate ?: gateFor(ToolCatalog.kind(call.name), mode)) {
+        val own = if (pre != null) null else tools.gate(call, mode)
+        val decision = if (pre != null) Gate.ALLOW else own?.gate ?: gateFor(ToolCatalog.kind(call.name), mode)
+        // The safety guard speaks first: before an approval card (you are never asked to approve something it then refuses)
+        // and before the call can go to the background (a refusal is the call's result at once, not a failed job later).
+        if (pre == null && (decision == Gate.ASK || decision == Gate.ALLOW)) {
+            val refusal = runCatching { tools.precheck(call) }.getOrElse { e -> if (e is CancellationException) throw e else null }
+            if (refusal != null) {
+                finishTool(
+                    call.id, ToolStatus.ERROR,
+                    summary = refusal.lineSequence().first().removePrefix("Error: ").take(90),
+                    output = "Error: " + refusal.removePrefix("Error: "),
+                    diff = emptyList(), startedAt = started, undoId = null,
+                )
+                if (ws != null) logAudit(ws, call.name, call.args, "REFUSED", refusal.lineSequence().first().take(200))
+                return
+            }
+        }
+        when (decision) {
             Gate.INVALID -> {
                 // The call is malformed (a manifest that fails its own validation, unparsable
                 // arguments): it was never run and no approval card is shown. The reason is the fix
@@ -1009,7 +1203,7 @@ class ChatSession internal constructor(
             "ask_user", "connector_install" -> 5_000L
             else -> 0L
         }
-        val work: Deferred<ToolResult> = workScope.async { tools.execute(call) }
+        val work: Deferred<ToolResult> = pre ?: workScope.async { tools.execute(call) }
 
         if (background) {
             toBackground(call, tools, ws, work, started, byUser = false)
@@ -1171,9 +1365,14 @@ class ChatSession internal constructor(
             }
             if (ws != null) logAudit(ws, callName, callArgs, "JOB_" + state.uppercase(), result?.summary ?: "Stopped")
             if (!job.stopped && result != null) {
+                // A failure carries the start of its output (a guard notice, an error message), so the model can act on
+                // it without a job_output round trip; a success stays a short line.
+                val head = if (result.isError) result.output.trim().take(1200).let { o ->
+                    if (o.isEmpty()) "" else "\nIts output begins:\n" + o + (if (result.output.trim().length > 1200) "\n…" else "")
+                } else ""
                 addNote(
                     "[Note from Aurora: background job $jobId ($callName: $summary) " +
-                        (if (result.isError) "failed" else "finished") + ": ${result.summary}. Read its full output with job_output.]",
+                        (if (result.isError) "failed" else "finished") + ": ${result.summary}. Read its full output with job_output.]" + head,
                 )
                 jobNoteWaiting = true
             }
@@ -1239,6 +1438,7 @@ class ChatSession internal constructor(
     }
 
     private fun finishRun(clean: Boolean) {
+        cancelEarly()
         streamJob = null
         if (_state.value.retryStatus != null) mutate { it.copy(retryStatus = null) }
         approvals.values.forEach { it.complete(false) }
@@ -1248,7 +1448,14 @@ class ChatSession internal constructor(
         mutate { s ->
             s.copy(
                 running = false,
+                // Only messages with something still open are copied: the rest keep their identity, which the save and
+                // cache-fingerprint memos rely on (a full copy here made every run end re-serialize the whole chat).
                 messages = s.messages.map { m ->
+                    if (m.blocks.none { b ->
+                            (b is ThinkingBlock && b.streaming) ||
+                                (b is ToolBlock && (b.status == ToolStatus.RUNNING || b.status == ToolStatus.AWAITING_APPROVAL))
+                        }
+                    ) return@map m
                     m.copy(
                         blocks = m.blocks.map { b ->
                             when {
@@ -1299,10 +1506,12 @@ class ChatSession internal constructor(
     }
 
     private val saves = kotlinx.coroutines.channels.Channel<ChatUiState>(kotlinx.coroutines.channels.Channel.CONFLATED)
+    /** Each message's saved JSON, by identity: a save serializes only the messages that are new or changed. Saver thread only. */
+    private val saveMemo = java.util.IdentityHashMap<ChatMessage, String>()
     private val saveWorker = mgr.scope.launch(Dispatchers.IO) {
         for (s in saves) {
             val prefix = if (s.parentChatId != null) "↳ " else ""
-            runCatching { mgr.chatStore.save(s.chatId, s.workspaceId, s.messages, prefix, s.parentChatId, s.projectId) }
+            runCatching { mgr.chatStore.save(s.chatId, s.workspaceId, s.messages, prefix, s.parentChatId, s.projectId, saveMemo) }
         }
     }
 
@@ -1519,8 +1728,13 @@ class ChatSession internal constructor(
     }
 
     /** Indented JSON reads better on the card; the model gets the same data either way. */
-    private fun prettyArgs(raw: String): String =
-        runCatching { JSONObject(raw.ifBlank { "{}" }).toString(2) }.getOrDefault(raw)
+    /**
+     * The arguments as they are stored and sent back to the model: exactly what it wrote, trimmed. Before 1.19.0 they were
+     * re-printed with indentation, and org.json writes every "/" as "\/": a model reading its own earlier calls back (the
+     * OpenAI-style APIs pass them as text) paid for the extra characters on every request, and a file full of paths or
+     * code comments nearly doubled. The card indents them for reading instead.
+     */
+    private fun prettyArgs(raw: String): String = raw.trim().ifEmpty { "{}" }
 
     private fun now() = System.currentTimeMillis()
 
@@ -1532,5 +1746,13 @@ class ChatSession internal constructor(
         const val COMMAND_GRACE_MS = 10_000L
         const val CHECKPOINT_GRACE_MS = 150_000L
         const val MAX_JOB_OUTPUT = 20_000
+
+        /** Pure reads that may start while the reply is still streaming (see startEarly). Nothing here writes or asks. */
+        val EARLY_TOOLS = setOf(
+            "read_file", "list_dir", "find_files", "search_files",
+            "device_list", "device_read", "device_find", "device_search",
+            "read_attachment", "search_chats", "list_jobs",
+            "source_status", "source_read", "source_search", "source_diff",
+        )
     }
 }

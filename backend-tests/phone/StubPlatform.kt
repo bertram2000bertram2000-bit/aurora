@@ -10,8 +10,10 @@ object SystemAccess {
     fun status(): Status = Status(false, false, null)
     suspend fun run(context: android.content.Context, id: String, command: String, cwd: String?, seconds: Int): JSONObject = JSONObject()
     suspend fun displayCreate(context: android.content.Context, width: Int, height: Int, dpi: Int): Int = 0
-    suspend fun displayShot(context: android.content.Context): ByteArray = ByteArray(0)
-    suspend fun displayDestroy(context: android.content.Context) {}
+    suspend fun displayShot(context: android.content.Context, display: Int, maxEdge: Int = 1280): ByteArray = ByteArray(0)
+    suspend fun displayStats(context: android.content.Context, display: Int): org.json.JSONObject = org.json.JSONObject()
+    suspend fun displayList(context: android.content.Context): List<Int> = emptyList()
+    suspend fun displayDestroy(context: android.content.Context, display: Int? = null) {}
 }
 
 data class TermuxResult(val exitCode: Int?, val stdout: String, val stderr: String, val error: String?, val stdoutTruncated: Boolean)

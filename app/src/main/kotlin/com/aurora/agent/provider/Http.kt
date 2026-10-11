@@ -206,10 +206,13 @@ object Http {
 
     private suspend fun getJsonOnce(url: String, headers: Map<String, String>, readMs: Int = 300_000): JSONObject = withContext(Dispatchers.IO) {
         val conn = connect(url, "GET", headers + ("Accept" to "application/json"), readMs)
+        var pooled = false
         try {
             val code = conn.responseCode
             if (code !in 200..299) throw ApiException(code, errorMessage(code, conn), retryAfter(conn))
             val text = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }.trimStart()
+            // Read to the end and closed: the connection can serve the next request (no new handshake).
+            pooled = true
             if (text.startsWith("[")) JSONObject().put("data", JSONArray(text)) else JSONObject(text)
         } catch (e: ApiException) {
             throw e
@@ -218,7 +221,7 @@ object Http {
         } catch (e: Exception) {
             throw ApiException(null, "Network error: ${e.message ?: e.javaClass.simpleName}", network = true)
         } finally {
-            conn.disconnect()
+            if (!pooled) conn.disconnect()
         }
     }
 
@@ -229,12 +232,15 @@ object Http {
             try {
                 return withContext(Dispatchers.IO) {
                     val conn = connect(url, "POST", headers + ("Accept" to "application/json") + ("Content-Type" to "application/json"), readMs)
+                    var pooled = false
                     try {
                         conn.doOutput = true
                         conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
                         val code = conn.responseCode
                         if (code !in 200..299) throw ApiException(code, errorMessage(code, conn), retryAfter(conn))
-                        JSONObject(conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }.ifBlank { "{}" })
+                        val text = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                        pooled = true
+                        JSONObject(text.ifBlank { "{}" })
                     } catch (e: ApiException) {
                         throw e
                     } catch (e: CancellationException) {
@@ -242,7 +248,7 @@ object Http {
                     } catch (e: Exception) {
                         throw ApiException(null, "Network error: ${e.message ?: e.javaClass.simpleName}", network = true)
                     } finally {
-                        conn.disconnect()
+                        if (!pooled) conn.disconnect()
                     }
                 }
             } catch (e: ApiException) {
@@ -276,6 +282,9 @@ object Http {
         var chars = 0L
         var firstByteMs = -1L
         var code = -1
+        // Set once the reply was read to its end: the connection then goes back to the pool and the next request
+        // (the next step of the same run, usually seconds later) skips the TCP and TLS handshakes.
+        val finished = java.util.concurrent.atomic.AtomicBoolean(false)
         val worker = launch(Dispatchers.IO) {
             try {
                 conn.outputStream.use { body.writeTo(it) }
@@ -304,6 +313,7 @@ object Http {
                         send(line)
                     }
                 }
+                finished.set(true)
                 DebugLog.info(
                     "http", "HTTP $code · ${tag.ifBlank { hostOf(url) }}",
                     requestFields(url, tag, code, started, conn) + listOf(
@@ -338,7 +348,32 @@ object Http {
         }
         awaitClose {
             worker.cancel()
-            conn.disconnect()
+            // disconnect() closes the socket for good; only do it when the reply was cut off, failed or cancelled.
+            if (!finished.get()) conn.disconnect()
+        }
+    }
+
+    private val warmed = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    /**
+     * A tiny request to [baseUrl]'s server that leaves a ready connection in the pool. Its answer (often 404) doesn't
+     * matter; failures are ignored. Skipped when the same server was warmed in the last minute.
+     */
+    fun warm(baseUrl: String) {
+        val host = runCatching { URL(baseUrl).let { it.protocol + "://" + it.host + (if (it.port > 0) ":${it.port}" else "") } }.getOrNull() ?: return
+        if (!host.startsWith("https://") && !host.startsWith("http://")) return
+        val now = System.currentTimeMillis()
+        val last = warmed[host]
+        if (last != null && now - last < 60_000) return
+        warmed[host] = now
+        runCatching {
+            val conn = connect("$host/", "HEAD", emptyMap(), 10_000)
+            try {
+                conn.responseCode
+                runCatching { (if (conn.responseCode < 400) conn.inputStream else conn.errorStream)?.use { it.readBytes() } }
+            } catch (e: Exception) {
+                conn.disconnect()
+            }
         }
     }
 

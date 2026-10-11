@@ -82,6 +82,9 @@ class ExecSafety(
     /** Reading a command is cheap, but gate, preview and prepare all do it for the same command: only the first one pays. */
     fun assess(command: String, cwd: String?, o: Opts): Assessment = memoAssess(command, cwd, o.backup)
 
+    /** The same for Android's shell (run_system_command), where ending a process by PID can hit any app. */
+    fun assessSystem(command: String, cwd: String?, o: Opts): Assessment = memoAssess(command, cwd, o.backup, android = true)
+
     /** Explicit writes still get Undo. An opaque read-only claim skips checkpoint IO, not risk checks. */
     private enum class Kind { NORMAL, READS, CONTRADICTED, CLAIMED }
 
@@ -131,7 +134,7 @@ class ExecSafety(
      */
     fun gateSystem(command: String, cwd: String?, o: Opts, hasUndo: Boolean, mode: PermissionMode): GateDecision? {
         if (mode == PermissionMode.READ_ONLY) return null
-        val a = assess(command, cwd, o)
+        val a = assessSystem(command, cwd, o)
         val codes = codesToAsk(a, hasUndo)
         return when {
             a.verdict == Verdict.BLOCK -> GateDecision(Gate.BLOCK, a.reasonText() + ". Aurora never runs this, in any mode")
@@ -145,14 +148,25 @@ class ExecSafety(
 
     /** Throws the coded refusal when an Android shell command is forbidden or still unacknowledged. */
     fun checkSystem(command: String, cwd: String?, o: Opts, hasUndo: Boolean) {
-        val a = assess(command, cwd, o)
+        val a = assessSystem(command, cwd, o)
         if (a.blocked) throw ToolError("Blocked, ${a.reasonText()}. Aurora never runs this, in any mode. Do not retry or work around it; tell the user if it matters.")
         pending(a, o, hasUndo).takeIf { it.isNotEmpty() }?.let { throw ToolError(notice(it)) }
     }
 
+    /** [precheck] for Android's shell: the refusal message, or null when the command may go ahead. */
+    fun precheckSystem(command: String, cwd: String?, o: Opts, hasUndo: Boolean): String? = try {
+        checkSystem(command, cwd, o, hasUndo)
+        null
+    } catch (e: ToolError) {
+        e.message
+    }
+
     /** The message the AI gets when it asks for something risky without having acknowledged it. */
     fun notice(findings: List<Pair<String, String>>, what: String = "This command"): String = buildString {
-        findings.forEach { (code, text) -> append("NOTICE ").append(code).append(": ").append(what).append(' ').append(text).append(".\n") }
+        findings.forEach { (code, text) ->
+            append("NOTICE ").append(code).append(": ").append(what).append(' ').append(text).append(".\n")
+            HINTS[code]?.let { append("  Safer way: ").append(it).append('\n') }
+        }
         append("Not run. This is a risky action, not a forbidden one. If you really need it: tell the user what it does and why, ")
         append("then call the tool again with acknowledge=[").append(findings.joinToString(", ") { "\"${it.first}\"" })
         append("] and reason=\"<why this is needed>\". The user will then be asked to approve it explicitly, even in Full auto. ")
@@ -161,7 +175,8 @@ class ExecSafety(
 
     /** Lines for the approval card. */
     fun previewLines(command: String, cwd: String?, o: Opts, checkpoints: Boolean = true, hasUndo: Boolean = false): List<DiffLine> {
-        val a = assess(command, cwd, o)
+        // checkpoints=false is run_system_command: Android's shell.
+        val a = if (checkpoints) assess(command, cwd, o) else assessSystem(command, cwd, o)
         val out = ArrayList<DiffLine>()
         // Written by Aurora from the command itself, not by the AI, so it can't be talked around.
         val risky = a.askCodes.isNotEmpty() || o.acknowledge.isNotEmpty() || o.allowUnrevertible
@@ -203,13 +218,33 @@ class ExecSafety(
      * Checks the command again (blocked ones never run), reads the script it runs, and saves a checkpoint.
      * Throws [ToolError] with what to do next when it must not run.
      */
-    suspend fun prepare(command: String, cwd: String?, o: Opts): Prepared {
-        var a = cpu { assess(command, cwd, o) }
+    /** The command and the scripts it runs, read and checked: what [precheck] and [prepare] share. */
+    private class Checked(val a: Assessment, val scriptRoots: List<String>, val scriptWrites: Boolean)
+
+    /**
+     * Reads the command and up to three scripts it runs, and throws the coded refusal when anything in them is forbidden
+     * or risky and not acknowledged. The notice names what set each finding off (see Assessment.evidence).
+     */
+    /** The last few passed checks, so [prepare] right after [precheck] doesn't read the same scripts again. */
+    private val passed = object : LinkedHashMap<String, Pair<Long, Checked>>(8, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<Long, Checked>>?): Boolean = size > 8
+    }
+
+    private suspend fun check(command: String, cwd: String?, o: Opts): Checked {
+        val key = listOf(cwd.orEmpty(), command, o.acknowledge.joinToString(","), o.backup.joinToString("\u0001"), o.readOnly.toString()).joinToString("\u0000")
+        synchronized(passed) { passed[key] }?.let { (at, c) -> if (System.currentTimeMillis() - at < 20_000) return c }
+        val c = checkNow(command, cwd, o)
+        synchronized(passed) { passed[key] = System.currentTimeMillis() to c }
+        return c
+    }
+
+    private suspend fun checkNow(command: String, cwd: String?, o: Opts): Checked {
+        val a = cpu { assess(command, cwd, o) }
         if (a.blocked) throw ToolError("Blocked, ${a.reasonText()}. Aurora never runs this, in any mode. Do not retry or work around it; tell the user if it matters.")
         a.lines().filter { it.first in a.askCodes && it.first !in o.acknowledge }.takeIf { it.isNotEmpty() }?.let { throw ToolError(notice(it)) }
 
         // The script a command runs can do more than the command line shows: read it too.
-        val extra = ArrayList(o.backup)
+        val roots = ArrayList<String>()
         var scriptWrites = false
         val scripts = a.scripts.take(3)
         // All scripts in one Termux call: every call is a round trip.
@@ -225,9 +260,30 @@ class ExecSafety(
             val name = script.substringAfterLast('/')
             if (sa.verdict == Verdict.BLOCK) throw ToolError("Blocked, the script $name: ${sa.reasonText()}. Aurora never runs this, in any mode. Do not retry or work around it.")
             sa.lines().filter { it.first in sa.askCodes && it.first !in o.acknowledge }.takeIf { it.isNotEmpty() }?.let { throw ToolError(notice(it, "The script $name")) }
-            if (!o.readOnly || sa.writer) extra += sa.roots
+            if (!o.readOnly || sa.writer) roots += sa.roots
             scriptWrites = scriptWrites || sa.writer
         }
+        return Checked(a, roots, scriptWrites)
+    }
+
+    /**
+     * The safety check on its own, before anything else happens to the call: before the approval card (so you are never
+     * asked to approve something the guard then refuses) and before a call goes to the background (so a refusal comes
+     * back at once as the call's result, not later as a failed job). Null when the command may go ahead.
+     */
+    suspend fun precheck(command: String, cwd: String?, o: Opts): String? = try {
+        check(command, cwd, o)
+        null
+    } catch (e: ToolError) {
+        e.message
+    }
+
+    suspend fun prepare(command: String, cwd: String?, o: Opts): Prepared {
+        val checked = check(command, cwd, o)
+        var a = checked.a
+        val extra = ArrayList(o.backup)
+        extra += checked.scriptRoots
+        val scriptWrites = checked.scriptWrites
         if (extra.size > o.backup.size) a = cpu { memoAssess(command, cwd, extra) }
         if (a.blocked) throw ToolError("Blocked, ${a.reasonText()}.")
         a.lines().filter { it.first in a.askCodes && it.first !in o.acknowledge }.takeIf { it.isNotEmpty() }?.let { throw ToolError(notice(it)) }
@@ -357,16 +413,29 @@ class ExecSafety(
         }
 
         /** [CommandGuard.assess] for a command in Termux, remembered for the last few commands. */
-        internal fun memoAssess(command: String, cwd: String?, extra: List<String>): Assessment {
-            val key = (cwd ?: "\u0002") + "\u0000" + extra.joinToString("\u0001") + "\u0000" + command
+        internal fun memoAssess(command: String, cwd: String?, extra: List<String>, android: Boolean = false): Assessment {
+            val key = (if (android) "A" else "T") + (cwd ?: "\u0002") + "\u0000" + extra.joinToString("\u0001") + "\u0000" + command
             synchronized(memo) { memo[key] }?.let { return it }
-            val a = CommandGuard.assess(command, GuardEnv(TermuxRunner.HOME, cwd ?: TermuxRunner.HOME), extra)
+            val a = CommandGuard.assess(command, GuardEnv(TermuxRunner.HOME, cwd ?: TermuxRunner.HOME, androidShell = android), extra)
             synchronized(memo) { memo[key] = a }
             return a
         }
 
         /** For tests. */
         internal fun resetCaches() { synchronized(memo) { memo.clear() } }
+
+        /** What usually reaches the same goal without the risk, per notice code. Shown under the notice. */
+        val HINTS = mapOf(
+            "AUR-A101" to "if it only needs to read, use a GET (no request body); a request to this phone (localhost, 127.0.0.1) or the home network doesn't count",
+            "AUR-A102" to "download the script to a file first, read it, then run the file",
+            "AUR-A103" to "if the code only talks to a server on this phone or the home network, name that address (http://127.0.0.1:PORT) in the code",
+            "AUR-A106" to "give the folder as a literal path, or set the variable in the same command or script (DIR=build; rm -rf \"\$DIR\"), or use \${DIR:?} so an empty variable stops the script",
+            "AUR-A108" to "Termux has no sudo; Android system commands go through run_system_command",
+            "AUR-A109" to "use run_in_background instead of nohup, setsid or &: the job can then be checked and stopped",
+            "AUR-A112" to "end one process by its PID (kill 1234, kill \$!, kill \$(cat server.pid)) or by its script (pkill -f server.py)",
+            "AUR-A113" to "use system_setting, which records the old value so it can be undone",
+            "AUR-A119" to "list the places in backup_paths if they can be saved, or pass undo_command (run_system_command)",
+        )
 
         /** read_only, backup_paths and the acknowledgement arguments of run_command. */
         fun extraProps(): Array<Pair<String, JSONObject>> = arrayOf(

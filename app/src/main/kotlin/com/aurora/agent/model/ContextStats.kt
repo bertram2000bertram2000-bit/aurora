@@ -1,5 +1,6 @@
 package com.aurora.agent.model
 
+
 /** How full the context ring is: green-blue while there is room, amber when it is getting full, red when nearly out. */
 enum class ContextLevel { OK, WARM, HOT }
 
@@ -95,7 +96,14 @@ data class ContextStats(
  */
 fun contextStatsOf(messages: List<ChatMessage>, model: ModelInfo?, recentLimit: Int = 12): ContextStats {
     val withUsage = messages.filter { it.role == Role.ASSISTANT && it.usage != null }
-    val last = withUsage.lastOrNull()?.usage
+    val lastMsg = withUsage.lastOrNull()
+    // Right after /compact the last request is the one that wrote the summary; the next request starts from the summary
+    // instead, so the fill is its size (estimated at about 4 characters per token until the next reply reports it).
+    val compacted = lastMsg?.compact
+    val last = if (compacted != null) {
+        val est = (compactIntro(compacted).length / 4).coerceAtLeast(1)
+        Usage(input = est, cached = 0, cacheWrite = 0, output = 0)
+    } else lastMsg?.usage
 
     var input = 0L
     var cached = 0L

@@ -120,6 +120,8 @@ fun AuroraBackground(modifier: Modifier = Modifier, intensity: Float = 0.62f) {
                     time = elapsed / 1_000_000_000f
                 }
             }
+            // Sleep until the next of the 20 frames a second instead of waking on every display refresh (60 or 120 Hz).
+            kotlinx.coroutines.delay(FRAME_INTERVAL_NS / 1_000_000L - 8)
         }
     }
 

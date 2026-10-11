@@ -95,18 +95,32 @@ object SystemAccess {
         val remote = bridge(context)
         return cancellableCall(remote, id) { remote.screenshot(id) }
     }
-    /** Creates the invisible second screen in the bridge and returns its display number. */
+    /** Opens one more invisible screen in the bridge (up to four) and returns its display number. */
     suspend fun displayCreate(context: Context, width: Int, height: Int, dpi: Int): Int {
         val remote = bridge(context)
         return withContext(Dispatchers.IO) { remote.displayCreate(width, height, dpi) }
     }
-    suspend fun displayShot(context: Context): ByteArray {
+    /** A JPEG of background screen [display], its longest side at most [maxEdge] pixels. */
+    suspend fun displayShot(context: Context, display: Int, maxEdge: Int = 1280): ByteArray {
         val remote = bridge(context)
-        return withContext(Dispatchers.IO) { remote.displayShot() }
+        return withContext(Dispatchers.IO) { remote.displayShotOf(display, maxEdge) }
     }
-    suspend fun displayDestroy(context: Context) {
+    /** Frames, frames per second, brightness and change since the last call, as JSON. */
+    suspend fun displayStats(context: Context, display: Int): JSONObject {
         val remote = bridge(context)
-        withContext(Dispatchers.IO) { remote.displayDestroy() }
+        return withContext(Dispatchers.IO) { JSONObject(remote.displayStats(display)) }
+    }
+    /** Display numbers the bridge has open right now (empty after the bridge restarted). */
+    suspend fun displayList(context: Context): List<Int> {
+        val remote = bridge(context)
+        return withContext(Dispatchers.IO) {
+            val a = org.json.JSONArray(remote.displayList())
+            (0 until a.length()).map { a.getInt(it) }
+        }
+    }
+    suspend fun displayDestroy(context: Context, display: Int? = null) {
+        val remote = bridge(context)
+        withContext(Dispatchers.IO) { if (display == null) remote.displayDestroy() else remote.displayDestroyOne(display) }
     }
     private suspend fun <T> cancellableCall(remote: ISystemBridge, id: String, block: () -> T): T =
         suspendCancellableCoroutine { cont ->

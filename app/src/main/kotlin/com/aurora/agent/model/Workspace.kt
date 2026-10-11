@@ -18,6 +18,8 @@ data class ChatSummary(
     val updatedAt: Long,
     val messageCount: Int,
     val projectId: String? = null,
+    /** The lead chat, for a subagent's chat. */
+    val parentId: String? = null,
 )
 
 /** One line of a workspace's activity log. */

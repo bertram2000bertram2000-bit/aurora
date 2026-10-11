@@ -17,8 +17,8 @@ android {
         applicationId = "com.aurora.agent"
         minSdk = 33
         targetSdk = 36
-        versionCode = 40
-        versionName = "1.18.0"
+        versionCode = 41
+        versionName = "1.19.0"
 
         buildConfigField("String", "SEED_OPENROUTER", seedKey("AURORA_SEED_OPENROUTER"))
         buildConfigField("String", "SEED_OPENCODE", seedKey("AURORA_SEED_OPENCODE"))
@@ -40,7 +40,11 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            // R8 optimizes the release build: Compose relies on it (inlining, removing debug-only code paths) and is
+            // noticeably smoother and faster to start with it, which matters most on older phones. Names are kept
+            // (proguard-rules.pro: -dontobfuscate) so crash traces stay readable.
+            isMinifyEnabled = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             signingConfig = signingConfigs.getByName("aurora")
         }
         debug {

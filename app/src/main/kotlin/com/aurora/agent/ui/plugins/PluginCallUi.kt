@@ -124,7 +124,7 @@ fun PluginCallHost(
                 }
             }
         }
-        running -> AuroraSheet(onDismiss = { }) {
+        running -> AuroraSheet(onDismiss = { }, dragToDismiss = false) {
             Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("Running \"${request.label}\"…", style = MaterialTheme.typography.titleMedium, color = Aurora.Ink)
                 CircularProgressIndicator(color = Aurora.Cyan)

@@ -114,6 +114,7 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -148,6 +149,11 @@ private data class UsageRow(val messageId: String, val usage: Usage) : ListRow {
     override val key: String get() = "n-$messageId"
 }
 
+/** Where /compact summarized everything before it; [summarized] is how many earlier messages it replaced. */
+private data class CompactRow(val msg: ChatMessage, val summarized: Int) : ListRow {
+    override val key: String get() = "c-${msg.id}"
+}
+
 /** A message from the app to the model with no user text (a background job finished). */
 private data class NoteRow(val msg: ChatMessage) : ListRow {
     override val key: String get() = "o-${msg.id}"
@@ -161,7 +167,15 @@ private fun noteText(note: String): String =
 /** Flattens messages into one row per block so long answers scroll smoothly. */
 private fun buildRows(messages: List<ChatMessage>): List<ListRow> {
     val rows = mutableListOf<ListRow>()
+    var sinceCompact = 0
     for (m in messages) {
+        if (m.compact != null) {
+            rows += CompactRow(m, sinceCompact)
+            m.usage?.let { rows += UsageRow(m.id, it) }
+            sinceCompact = 0
+            continue
+        }
+        sinceCompact++
         if (m.role == Role.USER) {
             if (m.text.isBlank() && m.attachments.isEmpty()) {
                 if (m.note != null) rows += NoteRow(m)
@@ -229,6 +243,8 @@ fun ChatScreen(
     // Each chat keeps its own unsent text while you switch between them.
     var draft by remember(state.chatId) { mutableStateOf(vm.pendingDraft?.also { vm.pendingDraft = null } ?: vm.drafts[state.chatId].orEmpty()) }
     val setDraft: (String) -> Unit = {
+        // The first keystroke opens the connection to the model's server, so the reply doesn't wait for the handshake.
+        if (draft.isEmpty() && it.isNotEmpty()) vm.warmUpConnection()
         draft = it
         if (it.isEmpty()) vm.drafts.remove(state.chatId) else vm.drafts.put(state.chatId, it)
         Unit
@@ -244,7 +260,17 @@ fun ChatScreen(
     val clipboard = LocalClipboardManager.current
     val model = state.modelOverride ?: settings.selectedModel
     // How full the model's context is, from what the provider reported for each request (see ContextStats).
-    val contextStats = remember(state.messages, model) { contextStatsOf(state.messages, model) }
+    // The ring describes this chat: the model of its latest reply (its window size and prices), not whichever model is
+    // selected now. Before the first reply, or when that model is no longer listed, the selected model stands in.
+    val chatModelKey = remember(state.messages) { state.messages.lastOrNull { it.role == Role.ASSISTANT && it.modelKey != null }?.modelKey }
+    val chatModel = remember(chatModelKey, lists, model) {
+        chatModelKey?.let { key ->
+            if (model != null && com.aurora.agent.model.modelKeyOf(model) == key) model
+            else lists[key.substringBefore('|')]?.models?.firstOrNull { com.aurora.agent.model.modelKeyOf(it) == key }
+        } ?: model
+    }
+    val contextStats = remember(state.messages, chatModel) { contextStatsOf(state.messages, chatModel) }
+    val bgScreens by vm.backgroundScreens.collectAsStateWithLifecycle()
     val actions = remember(vm) {
         ToolActions(
             onDecision = vm::decide,
@@ -308,6 +334,8 @@ fun ChatScreen(
 
     // Streaming text redraws the screen constantly; the moving background would add GPU heat on top.
     com.aurora.agent.ui.theme.PauseBackdropWhile(state.running)
+    // Hidden screens running apps (and their live thumbnails) need the GPU more than the backdrop does.
+    com.aurora.agent.ui.theme.PauseBackdropWhile(bgScreens.isNotEmpty())
 
     val blocked = state.draftAttachments.any { checkAttachment(it, model) is AttachCheck.Blocked }
     val canSend = model != null && (draft.isNotBlank() || state.draftAttachments.isNotEmpty()) && !blocked
@@ -364,6 +392,12 @@ fun ChatScreen(
                     modifier = Modifier.align(Alignment.TopEnd).padding(top = 8.dp, end = 10.dp),
                 )
             }
+            // Live thumbnails of the hidden screens the agent is running apps on.
+            BackgroundScreensStrip(
+                screens = bgScreens,
+                controls = vm.screenControls,
+                modifier = Modifier.align(Alignment.TopEnd).padding(top = 52.dp, end = 6.dp),
+            )
         }
 
         ActivityBanner(
@@ -436,6 +470,27 @@ fun ChatScreen(
             projectPrompt = project?.takeIf { it.customPrompt.isNotBlank() || it.promptId != null }?.promptLabel(settings),
             onEditProject = { project?.let { editingProject = it to false } },
         )
+
+        // Slash commands: typing "/" offers /compact.
+        if (draft.startsWith("/") && "/compact".startsWith(draft.trim().substringBefore(' ')) && !draft.startsWith("/compact ")) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                    .glass(RoundedCornerShape(14.dp), tint = 0.6f, glow = Aurora.Violet)
+                    .clickable { setDraft("/compact ") }
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("/compact", style = MaterialTheme.typography.labelLarge, color = Aurora.Ink)
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    "Summarize the chat into a handover and continue from it. Add words to say what to keep in detail.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Aurora.InkDim,
+                )
+            }
+        }
 
         InputBar(
             value = draft,
@@ -544,7 +599,14 @@ fun ChatScreen(
     }
 
     if (showContext) {
-        ContextSheet(stats = contextStats, modelName = model?.name, onDismiss = { showContext = false })
+        ContextSheet(
+            stats = contextStats,
+            modelName = chatModel?.name ?: chatModelKey?.substringAfter('|'),
+            cacheNote = state.cacheNote,
+            cacheNoteAt = state.cacheNoteAt,
+            onDismiss = { showContext = false },
+            onCompact = if (state.running) null else ({ showContext = false; vm.compact() }),
+        )
     }
 
     if (showPicker) {
@@ -999,6 +1061,7 @@ private fun MessageList(
                         is ErrorRow -> ErrorCard(row.block.message, onRetry = if (row.block.id == retryableId) onRetry else null, onDebug = onOpenDebug)
                         is UsageRow -> UsageLine(row.usage)
                         is NoteRow -> NoteLine(noteText(row.msg.note.orEmpty()))
+                        is CompactRow -> CompactCard(row.msg.compact.orEmpty(), row.summarized)
                     }
                 }
             }
@@ -1118,6 +1181,36 @@ private fun ErrorCard(message: String, onRetry: (() -> Unit)?, onDebug: () -> Un
         ) {
             PillButton("Debug log", onDebug, filled = false, color = Aurora.InkDim)
             if (onRetry != null) PillButton("Retry", onRetry, filled = false, color = Aurora.Amber)
+        }
+    }
+}
+
+/** The /compact marker: from here on the model works from this handover summary. Tap to read it. */
+@Composable
+private fun CompactCard(summary: String, summarized: Int) {
+    var open by remember { mutableStateOf(false) }
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .glass(RoundedCornerShape(16.dp), tint = 0.5f, glow = Aurora.Violet)
+            .clickable { open = !open }
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            StaticDot(Aurora.Violet, Modifier.size(7.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("Chat compacted", style = MaterialTheme.typography.titleSmall, color = Aurora.Ink, modifier = Modifier.weight(1f))
+            Text(if (open) "Hide summary" else "Show summary", style = MaterialTheme.typography.labelSmall, color = Aurora.Cyan)
+        }
+        Text(
+            "The model now works from this handover summary instead of the $summarized earlier messages above (they stay here for you to read).",
+            style = MaterialTheme.typography.bodySmall,
+            color = Aurora.InkDim,
+            modifier = Modifier.padding(top = 4.dp),
+        )
+        if (open) {
+            Spacer(Modifier.height(8.dp))
+            SelectionContainer { RichText(summary) }
         }
     }
 }

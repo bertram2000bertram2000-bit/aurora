@@ -53,6 +53,38 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     private val session: ChatSession get() = mgr.current.value
 
+    /**
+     * Opens (or keeps warm) the connection to the current model's server while the user types, so the first request
+     * after a pause doesn't spend half a second or more on DNS, TCP and TLS. At most once a minute per server.
+     */
+    fun warmUpConnection() {
+        val s = settings.value
+        val model = state.value.modelOverride ?: s.selectedModel ?: return
+        val preset = com.aurora.agent.model.Providers.byId(model.providerId) ?: return
+        val base = s.baseUrl(preset).ifBlank { return }
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) { com.aurora.agent.provider.Http.warm(base) }
+    }
+
+    /** Background screens the agent opened (shared by every chat), for the live thumbnails. */
+    val backgroundScreens: StateFlow<List<com.aurora.agent.tools.BgScreen>> =
+        com.aurora.agent.tools.BackgroundScreens.of(mgr.phoneBackend).open
+
+    /** Lets the chat screen watch and touch a background screen. */
+    val screenControls = object : com.aurora.agent.ui.chat.ScreenControls {
+        private val phone get() = mgr.phoneBackend
+        override suspend fun preview(id: Int, edge: Int): ByteArray? =
+            (phone as? com.aurora.agent.tools.AndroidPhoneBackend)?.let { p -> runCatching { p.displayPreview(id, edge) }.getOrNull() }
+        override fun tap(id: Int, x: Int, y: Int) {
+            viewModelScope.launch { runCatching { phone.system("input -d $id tap $x $y", 10) } }
+        }
+        override fun key(id: Int, code: Int) {
+            viewModelScope.launch { runCatching { phone.system("input -d $id keyevent $code", 10) } }
+        }
+        override fun stop(id: Int) {
+            viewModelScope.launch { runCatching { com.aurora.agent.tools.BackgroundScreens.of(phone).close(phone, id) } }
+        }
+    }
+
     /** Unsent text per chat, so switching chats doesn't lose what was typed. */
     val drafts = HashMap<String, String>()
 
@@ -63,7 +95,17 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------------------------------------------------------------- messages
 
-    fun send(text: String) = session.send(text)
+    /** Sends a message; "/compact [what to focus on]" compacts the chat instead. */
+    fun send(text: String) {
+        val t = text.trim()
+        if (t == "/compact" || t.startsWith("/compact ")) {
+            session.compact(t.removePrefix("/compact").trim().ifEmpty { null })
+            return
+        }
+        session.send(text)
+    }
+
+    fun compact(focus: String? = null) = session.compact(focus)
     fun addAttachments(items: List<Attachment>) = session.addAttachments(items)
     fun removeAttachment(id: String) = session.removeAttachment(id)
 

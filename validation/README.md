@@ -21,3 +21,14 @@ There is **no Gradle/Android build log** in this release: no Android SDK is avai
 `attachments-1.18.0.log` is the new `attachments` group: `read_attachment`'s readers (FileReaders), the tool end to end on file-backed attachments (AttachmentTools, with the Android classes stood in by `backend-tests/attachments/StubsAndroid*.kt`), and what each model is sent per attached file (Turns). 106 checks. The full host suite also passed (1,800 checks, no failures) with the group included; that run used Kotlin 2.0.21 from the local Gradle install, because the Maven repository was not reachable. `all-kotlin-tests.log` is still the 1.17.0 run.
 
 `context-1.18.0.log` is the new `context` group: the numbers behind the context ring (fill from the last request's reported size, thresholds, rewinds, unknown windows, cost totals, cache saving, recent list), 57 checks on the real `ContextStats.kt`. Run with Kotlin 2.0.21 from the local Gradle install, as above. The ring's drawing and sheet are Compose code and are compiled by the GitHub build.
+
+## 1.19.0
+
+`all-kotlin-tests-1.19.0.log` is the whole host suite, with Kotlin 2.2.0 from the compiler distribution, because the Maven repository wasn't reachable here; CI fetches it from Maven as usual. Three groups are new:
+
+- `cache`: breakpoints, the miss explanation, trailers and compaction.
+- `chatsearch`: the search_chats engine.
+- `GuardPrecisionTest`, in `safety`: evidence, variables, loops, local targets, service imports, narrow kills.
+
+`phone` gained the background-screen playtest checks. The other CI scripts (`run.sh`, `search_setup_test.py`, `bridge_memory_test.py`, `pysession_test.py`, `search_launcher_test.py`) passed unchanged. The bridge's Java (`VirtualDisplayHost`, `SystemBridgeService`) was compiled against stand-ins for the Android classes. There's still no Android SDK here, so the APK build in GitHub Actions is the first full compile (now with R8).
+

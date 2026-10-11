@@ -32,6 +32,7 @@ class JSONObject() {
     fun optString(k: String, d: String): String = if (isNull(k)) d else m[k].toString()
     fun optInt(k: String, d: Int): Int = (m[k] as? Number)?.toInt() ?: (m[k] as? String)?.toIntOrNull() ?: d
     fun optInt(k: String): Int = optInt(k, 0)
+    fun optDouble(k: String, d: Double): Double = (m[k] as? Number)?.toDouble() ?: (m[k] as? String)?.toDoubleOrNull() ?: d
     fun optLong(k: String, d: Long): Long = (m[k] as? Number)?.toLong() ?: (m[k] as? String)?.toLongOrNull() ?: d
     fun getLong(k: String): Long = (m[k] as? Number)?.toLong() ?: m[k].toString().toLong()
     fun optBoolean(k: String, d: Boolean): Boolean = m[k] as? Boolean ?: d

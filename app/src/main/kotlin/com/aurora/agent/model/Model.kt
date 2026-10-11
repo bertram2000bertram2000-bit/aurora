@@ -76,6 +76,12 @@ data class ToolBlock(
     val images: List<Attachment> = emptyList(),
     /** Files the call shared with the user (show_file): shown as embeds under the card. */
     val files: List<Attachment> = emptyList(),
+    /**
+     * Notes from Aurora that arrived while this call ran (a background job finished), sent to the model after the
+     * call's result. Riding inside the tool result keeps the next turn a pure tool-result turn: a separate text
+     * message there would make Anthropic drop the earlier reasoning and miss the cache. Not shown on the card.
+     */
+    val trailer: String? = null,
 ) : Block
 
 /** A request that failed: bad key, network error, rejected file. Shown as a red card. */
@@ -101,7 +107,22 @@ data class ChatMessage(
     val note: String? = null,
     /** Assistant messages: token usage of the request that produced it. */
     val usage: Usage? = null,
+    /**
+     * Set on the marker /compact leaves: the handover summary of everything before it. From here on the model gets this
+     * summary instead of the earlier messages (they stay visible in the chat, but are no longer sent).
+     */
+    val compact: String? = null,
 )
+
+/** How the handover summary reaches the model after /compact. Fixed text around the summary, so it stays cacheable. */
+fun compactIntro(summary: String): String =
+    "[Note from Aurora: the earlier part of this conversation was compacted to free up context. Below is the handover " +
+        "summary you wrote of everything before this point; the original messages are no longer available to you. " +
+        "Continue the work from it. If something you need is missing, ask the user or look it up again (files, " +
+        "search_chats) rather than guessing.]\n\n" + summary.trim()
+
+/** Index of the newest compaction marker in [messages], or -1. */
+fun lastCompactIndex(messages: List<ChatMessage>): Int = messages.indexOfLast { it.compact != null }
 
 /** Token counts for one model request. [input] includes cached tokens. */
 data class Usage(
@@ -148,6 +169,9 @@ data class ChatUiState(
     val modelOverride: ModelInfo? = null,
     /** One-off message from the app shown above the composer (e.g. what a rewind restored). */
     val notice: String? = null,
+    /** Why the last request read much less from the prompt cache than the one before it (see CachePrint), if it did. */
+    val cacheNote: String? = null,
+    val cacheNoteAt: Long = 0L,
     /** Bumped on every change so the list can follow streaming output. */
     val revision: Int = 0,
 )

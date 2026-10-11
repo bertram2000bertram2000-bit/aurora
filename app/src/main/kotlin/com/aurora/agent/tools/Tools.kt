@@ -51,7 +51,7 @@ object ToolCatalog {
     /** Tools whose calls may run as background jobs. */
     val BACKGROUNDABLE = setOf(
         "run_command", "run_system_command", "search_files", "device_search", "web_fetch", "web_search", "spawn_agent", "ask_user",
-        "connector_call", "connector_request", "source_test", "source_build",
+        "connector_call", "connector_request", "source_test", "source_build", "background_display",
     )
 
     /** How long the user gets to answer ask_user unless the agent sets timeout_seconds. */
@@ -104,6 +104,13 @@ interface ToolRuntime {
      * Null means the usual matrix of [ToolCatalog.kind] and the permission mode decides.
      */
     fun gate(call: ModelEvent.ToolCall, mode: PermissionMode): GateDecision? = null
+
+    /**
+     * The safety guard's verdict before anything else happens to the call: before the approval card and before it can go
+     * to the background. A message means the guard refuses it as it stands (the message says what flagged it and how to
+     * go ahead); null lets the call continue. Only commands have one.
+     */
+    suspend fun precheck(call: ModelEvent.ToolCall): String? = null
 
     /**
      * Waits for a detached background job that was started by call [callId] before Aurora was
@@ -166,6 +173,14 @@ fun timeoutFor(name: String, args: String, s: Settings, background: Boolean): In
         "connector_call", "connector_request" -> maxOf(s.toolTimeoutSec, 120)
         "web_search" -> maxOf(s.toolTimeoutSec, 150)
         "screen_ui" -> maxOf(s.toolTimeoutSec, 60)
+        // Launching waits for the app's first frames; a fuzz run is as long as its events (count × throttle) plus checks.
+        "background_display" -> argsJson(args)?.let { o ->
+            when (o.optString("action")) {
+                "fuzz" -> maxOf(s.toolTimeoutSec, 60 + o.optInt("count", 80).coerceIn(1, 2000) * (o.optInt("throttle_ms", 150).coerceIn(30, 2000) + 250) / 1000)
+                "launch", "start" -> maxOf(s.toolTimeoutSec, if (o.optString("apk").isNotBlank()) 300 else 90)
+                else -> maxOf(s.toolTimeoutSec, 60)
+            }
+        } ?: maxOf(s.toolTimeoutSec, 60)
         "ensure_tools" -> maxOf(s.commandTimeoutSec, 600)
         "job_output" -> maxOf(s.toolTimeoutSec, 75)
         "source_test" -> maxOf(s.toolTimeoutSec, 900)

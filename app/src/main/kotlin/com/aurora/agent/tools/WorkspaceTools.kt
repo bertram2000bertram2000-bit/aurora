@@ -288,6 +288,14 @@ class WorkspaceTools(
         return safety.gate(command, WorkspaceFs.realPathOf(workspace.treeUri), safety.opts(a), mode)
     }
 
+    override suspend fun precheck(call: ModelEvent.ToolCall): String? {
+        if (call.name != "run_command") return null
+        val a = args(call)
+        val command = a.optString("command")
+        if (command.isBlank()) return null
+        return safety.precheck(command, WorkspaceFs.realPathOf(workspace.treeUri), safety.opts(a))
+    }
+
     override suspend fun preview(call: ModelEvent.ToolCall): List<DiffLine> = withContext(Dispatchers.IO) {
         try {
             val a = args(call)

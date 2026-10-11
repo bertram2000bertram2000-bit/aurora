@@ -6,6 +6,9 @@ import com.aurora.agent.tools.DeviceControl
 import com.aurora.agent.tools.Gate
 import com.aurora.agent.tools.PhoneBackend
 import com.aurora.agent.tools.PhoneTools
+import com.aurora.agent.tools.BackgroundScreens
+import com.aurora.agent.tools.DisplayStats
+import com.aurora.agent.tools.Fuzz
 import com.aurora.agent.tools.ScreenUi
 import com.aurora.agent.tools.ShellOut
 import com.aurora.agent.tools.Toolbox
@@ -47,11 +50,20 @@ private class FakePhone : PhoneBackend {
     override suspend fun displayStart(width: Int, height: Int, dpi: Int): Int {
         displayFails?.let { throw IllegalStateException(it) }
         displayStarts++
-        return 7
+        return 6 + displayStarts
     }
-    override suspend fun displayStop() { displayStops++ }
-    override suspend fun displayShot(): com.aurora.agent.model.Attachment =
-        com.aurora.agent.model.Attachment("a1", "file:///x.jpg", "x.jpg", "image/jpeg", 10, com.aurora.agent.model.AttachmentKind.IMAGE)
+    override suspend fun displayStop(display: Int?) { displayStops++ }
+    val shots = ArrayList<Int>()
+    override suspend fun displayShot(display: Int, maxEdge: Int): com.aurora.agent.model.Attachment {
+        shots += display
+        return com.aurora.agent.model.Attachment("a1", "file:///x.jpg", "x.jpg", "image/jpeg", 10, com.aurora.agent.model.AttachmentKind.IMAGE)
+    }
+    var frames = 0L
+    var stats: (Int) -> DisplayStats? = { frames += 30; DisplayStats(frames, 30.0, 1000, 10, 120, 40, 200) }
+    override suspend fun displayStats(display: Int): DisplayStats? = stats(display)
+    override suspend fun pause(ms: Long) {}
+    var aliveList: List<Int>? = null
+    override suspend fun displayAlive(): List<Int>? = aliveList
 
     override suspend fun system(command: String, timeoutSec: Int): ShellOut {
         system.add(command)
@@ -350,7 +362,9 @@ private suspend fun body() {
 
     // ---------------------------------------------------------------- the background screen
     val pb = FakePhone(); val tb = PhoneTools(pb, settings)
-    ok("a picture or status never needs more than the command rules", modes.all { gate(call("background_display", "action" to "status"), it) == Gate.ALLOW && gate(call("background_display", "action" to "start"), it) == gateFor(ToolKind.EXEC, it) && gate(call("background_display", "action" to "look"), it) == gateFor(ToolKind.EXEC, it) })
+    ok("looking, checking and the log never ask; start follows the command rules except in Auto-edit", modes.all { m -> listOf("status", "list", "look", "check", "logcat").all { gate(call("background_display", "action" to it), m) == Gate.ALLOW } && gate(call("background_display", "action" to "start"), m) == (if (m == PermissionMode.AUTO_EDIT) Gate.ALLOW else gateFor(ToolKind.EXEC, m)) })
+    ok("installing an APK or wiping data always follows the command rules", modes.all { m -> gate(call("background_display", "action" to "launch", "package" to "a.b", "apk" to "/sdcard/a.apk"), m) == gateFor(ToolKind.EXEC, m) && gate(call("background_display", "action" to "launch", "package" to "a.b", "clear_data" to true), m) == gateFor(ToolKind.EXEC, m) })
+    ok("screen_ui on a background screen runs freely in Auto-edit, the visible screen still asks", gate(call("screen_ui", "display" to 7), PermissionMode.AUTO_EDIT) == Gate.ALLOW && gate(call("screen_ui"), PermissionMode.AUTO_EDIT) == gateFor(ToolKind.EXEC, PermissionMode.AUTO_EDIT))
     ok("the catalog knows it", ToolCatalog.kind("background_display") == ToolKind.EXEC)
     r = tb.execute(call("background_display", "action" to "look"))
     ok("looking before starting is explained", r.isError && r.output.contains("No background screen is open"), r.output)
@@ -358,7 +372,7 @@ private suspend fun body() {
     ok("start returns the display number and how to use it", !r.isError && r.output.contains("Background screen 7 is open (720x1280)") && r.output.contains("display=7"), r.output)
     ok("start sets the resizable setting first and remembers the old one", pb.system.first() == "settings get global force_resizable_activities" && pb.system.contains("settings put global force_resizable_activities 1") && pb.displayStarts == 1, pb.system.toString())
     r = tb.execute(call("background_display", "action" to "status"))
-    ok("status says it is open", r.output.contains("Background screen 7 is open"))
+    ok("status lists it", r.output.contains("Screen 7") && r.output.contains("720x1280"), r.output)
     r = tb.execute(call("background_display", "action" to "look"))
     ok("look returns a picture", !r.isError && r.images.size == 1, r.output)
 
@@ -395,7 +409,7 @@ private suspend fun body() {
     r = tf.execute(call("background_display", "action" to "start", "width" to 50))
     ok("a silly size is refused", r.isError && r.output.contains("200 to 4000"), r.output)
     r = tf.execute(call("background_display", "action" to "dance"))
-    ok("an unknown action is explained", r.isError && r.output.contains("start, look, status or stop"))
+    ok("an unknown action is explained", r.isError && r.output.contains("start, launch, look, check"), r.output)
     val bare = object : PhoneBackend {
         override fun systemProblem(): String? = null
         override suspend fun system(command: String, timeoutSec: Int) = ShellOut(0, "", "")
@@ -406,5 +420,102 @@ private suspend fun body() {
     ok("a backend without the feature says so", r.isError && r.output.contains("can't create a background screen"), r.output)
     pn.problem = "Shizuku is not running."
     ok("without Shizuku nothing starts", PhoneTools(pn, settings).execute(call("background_display", "action" to "start")).isError)
+
+    playtest()
+
+}
+
+private suspend fun playtest() {
+    var r: com.aurora.agent.model.ToolResult
+    // ---------------------------------------------------------------- playtesting on background screens
+    val pq = FakePhone()
+    var alive = true
+    var crashBuffer = ""
+    pq.systemHandler = { c ->
+        when {
+            c.startsWith("pidof com.example.game") -> ShellOut(0, if (alive) "4242\n" else "", "")
+            c.startsWith("cmd package resolve-activity") -> ShellOut(0, "priority=0 preferredOrder=0\ncom.example.game/.MainActivity\n", "")
+            c.startsWith("am start --display") -> ShellOut(0, "Starting: Intent\nStatus: ok\nTotalTime: 812\nComplete\n", "")
+            c.startsWith("pm install") -> ShellOut(0, "Success\n", "")
+            c.startsWith("pm clear") -> ShellOut(0, "Success\n", "")
+            c.startsWith("echo @@PID") -> ShellOut(0, "@@PID\n" + (if (alive) "4242\n" else "") + "@@CRASH\n" + crashBuffer + "@@EVENTS\n@@ERR\n" + (if (alive) "10-11 10:00:00.000 E/Game( 4242): texture missing\n" else "") + "@@END\n", "")
+            else -> null
+        }
+    }
+    val tq = PhoneTools(pq, settings)
+    r = tq.execute(call("background_display", "action" to "start", "package" to "com.example.game", "label" to "Game"))
+    ok("start with a package opens the screen and launches the app", !r.isError && r.output.contains("Background screen 7 is open") && r.output.contains("Started com.example.game/.MainActivity on screen 7") && r.output.contains("launch took 812 ms") && r.images.size == 1, r.output)
+    ok("the launch force-stops first and uses the resolved launcher activity with -W", pq.system.contains("am force-stop com.example.game") && pq.system.any { it == "am start --display 7 -W -n com.example.game/.MainActivity" }, pq.system.toString())
+    ok("the screen remembers its app for later checks", BackgroundScreens.of(pq).get(7)?.pkg == "com.example.game")
+    r = tq.execute(call("background_display", "action" to "start", "label" to "Second"))
+    ok("a second screen opens next to the first", !r.isError && r.output.contains("Background screen 8 is open") && BackgroundScreens.of(pq).open.value.size == 2, r.output)
+    ok("the resizable setting is saved only once", pq.system.count { it == "settings get global force_resizable_activities" } == 1)
+    r = tq.execute(call("background_display", "action" to "look"))
+    ok("with two screens open, which one must be said", r.isError && r.output.contains("say which with display"), r.output)
+    r = tq.execute(call("background_display", "action" to "look", "display" to 7, "frames" to 3, "interval_ms" to 200))
+    ok("a burst of pictures for motion", !r.isError && r.images.size == 3 && r.output.contains("3 pictures 200 ms apart") && r.output.contains("frames/s"), r.output)
+    r = tq.execute(call("background_display", "action" to "check", "display" to 7))
+    ok("check: a healthy app", !r.isError && r.output.contains("Process: running (pid 4242)") && r.output.contains("Crash: none") && r.output.contains("texture missing") && r.summary.startsWith("com.example.game OK"), r.output)
+    val checkScript = pq.system.last { it.startsWith("echo @@PID") }
+    ok("check reads the logs from the launch on, as epoch seconds", Regex("logcat -d -b crash -v time -T \\d+\\.\\d{3}").containsMatchIn(checkScript), checkScript)
+    alive = false
+    crashBuffer = "10-11 10:00:01.000 E/AndroidRuntime( 4242): FATAL EXCEPTION: main\n10-11 10:00:01.000 E/AndroidRuntime( 4242): Process: com.example.game, PID: 4242\n10-11 10:00:01.000 E/AndroidRuntime( 4242): java.lang.NullPointerException: boom\n"
+    r = tq.execute(call("background_display", "action" to "check", "display" to 7))
+    ok("check: a crash is reported with its stack", r.isError && r.output.contains("NOT RUNNING") && r.output.contains("Crash: YES") && r.output.contains("NullPointerException: boom") && r.summary == "com.example.game crashed", r.output)
+    alive = true; crashBuffer = ""
+    pq.stats = { DisplayStats(100, 0.0, 1000, 5000, 2, 0, 3) }
+    r = tq.execute(call("background_display", "action" to "check", "display" to 7))
+    ok("check: a black screen is called out", r.isError && r.output.contains("BLACK SCREEN"), r.output)
+    pq.stats = { pq.frames += 30; DisplayStats(pq.frames, 30.0, 1000, 10, 120, 40, 200) }
+
+    pq.system.clear()
+    r = tq.execute(call("background_display", "action" to "fuzz", "display" to 7, "count" to 130, "seed" to 42, "throttle_ms" to 50))
+    val sent = pq.system.filter { it.contains("input -d 7 ") }
+    ok("fuzz sends its events to that screen in chunks and checks the app between them", !r.isError && sent.size == 3 && sent.all { c -> c.lines().filter { it.startsWith("input") }.all { it.startsWith("input -d 7 ") } } && pq.system.count { it.startsWith("pidof com.example.game") } >= 3, pq.system.toString())
+    ok("fuzz reports the seed and the health", r.output.contains("130 of 130 random events") && r.output.contains("seed 42") && r.output.contains("Crash: none"), r.output)
+    ok("the same seed gives the same events", Fuzz.events(42, 50, 720, 1280, listOf("tap", "swipe")) == Fuzz.events(42, 50, 720, 1280, listOf("tap", "swipe")))
+    ok("events stay inside the screen", Fuzz.events(7, 500, 720, 1280, listOf("tap", "swipe", "long")).all { e -> e.split(' ').drop(2).take(4).mapNotNull { it.toIntOrNull() }.chunked(2).all { (x, y) -> x in 0 until 720 && y in 0 until 1280 } })
+    ok("back is opt-in", Fuzz.events(1, 300, 720, 1280, listOf("tap", "swipe")).none { it.contains("keyevent 4") } && Fuzz.events(1, 300, 720, 1280, listOf("tap", "back")).any { it.contains("keyevent 4") })
+    r = tq.execute(call("background_display", "action" to "fuzz", "display" to 7, "kinds" to listOf("explode")))
+    ok("an unknown fuzz kind is refused", r.isError && r.output.contains("unknown kind"), r.output)
+
+    r = tq.execute(call("background_display", "action" to "logcat", "display" to 7, "level" to "W", "grep" to "texture"))
+    val logScript = pq.system.last()
+    ok("logcat filters by the app's pid, level and text", logScript.contains("--pid=") && logScript.contains("'*:W'") && logScript.contains("grep -i -F -- 'texture'"), logScript)
+    r = tq.execute(call("background_display", "action" to "logcat", "display" to 7, "level" to "Q"))
+    ok("a bad level is refused", r.isError)
+
+    r = tq.execute(call("background_display", "action" to "launch", "display" to 8, "package" to "com.example.game", "apk" to "~/Download/game.apk", "clear_data" to true))
+    ok("launch with apk installs from shared storage and clears data first", !r.isError && pq.system.any { it == "pm install -r -t '/sdcard/Download/game.apk'" } && pq.system.any { it == "pm clear com.example.game" } && r.output.contains("Installed /sdcard/Download/game.apk"), r.output + pq.system)
+    r = tq.execute(call("background_display", "action" to "launch", "display" to 8, "package" to "com.example.game", "apk" to "/data/data/com.termux/files/home/app.apk"))
+    ok("an APK in Termux's private folder is refused with how to fix it", r.isError && r.output.contains("Copy the APK to shared storage"), r.output)
+    r = tq.execute(call("background_display", "action" to "launch", "display" to 8, "package" to "com.example.game; reboot"))
+    ok("a package with shell syntax never reaches the shell", r.isError && pq.system.none { it.contains("reboot") }, r.output)
+
+    r = tq.execute(call("background_display", "action" to "list"))
+    ok("list shows both screens with their apps and frame rate", r.output.contains("2 background screen(s) open") && r.output.contains("Screen 7 \"Game\"") && r.output.contains("app com.example.game") && r.output.contains("frames/s"), r.output)
+    // A phone whose uiautomator ignores --display answers with the main screen (1080x2220 here, not 720x1280).
+    val handler = pq.systemHandler
+    var displayDumps = 0
+    pq.systemHandler = { c -> if (c.contains("uiautomator dump --display 7")) { displayDumps++; ShellOut(0, settingsScreen(), "") } else handler(c) }
+    r = tq.execute(call("screen_ui", "display" to 7, "actions" to listOf("tap 10 10")))
+    ok("the main screen's text is never passed off as the background screen's", !r.output.contains("Network & internet") && r.output.contains("can't read the text of background screen 7") && r.images.size == 1, r.output)
+    ok("and the screen remembers it", BackgroundScreens.of(pq).get(7)?.textUnavailable == true)
+    r = tq.execute(call("screen_ui", "display" to 7, "actions" to listOf("tap 50% 50%"), "look" to true))
+    ok("it isn't asked again, and percentages use the background screen's real size", displayDumps == 1 && pq.system.any { it.contains("input -d 7 tap 359 639") }, pq.system.takeLast(3))
+    pq.systemHandler = handler
+    val tq2 = PhoneTools(pq, settings)
+    r = tq2.execute(call("background_display", "action" to "look", "display" to 8))
+    ok("a new tool object (the next turn) still knows the open screens", !r.isError && r.images.size == 1, r.output)
+    pq.system.clear()
+    r = tq.execute(call("background_display", "action" to "stop", "display" to 7))
+    ok("stopping one screen leaves the other and the setting alone", !r.isError && r.output.contains("Still open: 8") && pq.system.none { it.startsWith("settings ") }, r.output + pq.system)
+    r = tq.execute(call("background_display", "action" to "stop", "all" to true))
+    ok("stopping the last puts the setting back", !r.isError && pq.system.any { it.startsWith("settings ") } && BackgroundScreens.of(pq).open.value.isEmpty(), pq.system.toString())
+    val gone = FakePhone(); val tgone = PhoneTools(gone, settings)
+    tgone.execute(call("background_display", "action" to "start"))
+    gone.aliveList = emptyList()
+    r = tgone.execute(call("background_display", "action" to "list"))
+    ok("a screen the bridge forgot (bridge restart) is pruned", r.output == "No background screen is open." && BackgroundScreens.of(gone).open.value.isEmpty(), r.output)
 
 }

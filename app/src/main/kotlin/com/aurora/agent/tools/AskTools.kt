@@ -101,6 +101,8 @@ class CompositeTools(private val parts: List<ToolRuntime>) : ToolRuntime {
 
     override suspend fun preview(call: ModelEvent.ToolCall): List<DiffLine> = owner(call.name)?.preview(call).orEmpty()
 
+    override suspend fun precheck(call: ModelEvent.ToolCall): String? = owner(call.name)?.precheck(call)
+
     override suspend fun execute(call: ModelEvent.ToolCall): ToolResult =
         owner(call.name)?.execute(call)
             ?: ToolResult(output = "Error: unknown tool \"${call.name}\".", isError = true, summary = "Unknown tool")

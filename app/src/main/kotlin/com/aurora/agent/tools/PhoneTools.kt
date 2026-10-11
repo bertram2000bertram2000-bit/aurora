@@ -36,13 +36,27 @@ interface PhoneBackend {
     /** This app's own package name, for "bring Aurora back" and to keep device_control from stopping Aurora. Null when unknown. */
     fun appPackage(): String? = null
 
-    /** Creates the invisible second screen; returns its display number. Throws with a sentence when the phone refuses. */
+    /** Opens one more invisible screen (up to four); returns its display number. Throws with a sentence when the phone refuses. */
     suspend fun displayStart(width: Int, height: Int, dpi: Int): Int = throw UnsupportedOperationException("This build can't create a background screen.")
 
-    /** The newest picture of the background screen. */
-    suspend fun displayShot(): com.aurora.agent.model.Attachment = throw UnsupportedOperationException("This build can't create a background screen.")
+    /** The newest picture of background screen [display], saved as a file for the chat. */
+    suspend fun displayShot(display: Int, maxEdge: Int = 1280): com.aurora.agent.model.Attachment =
+        throw UnsupportedOperationException("This build can't create a background screen.")
 
-    suspend fun displayStop() {}
+    /** Frames per second, brightness and change since the previous call; null when the bridge can't say. */
+    suspend fun displayStats(display: Int): DisplayStats? = null
+
+    /** The display numbers the bridge really has open; null when it can't tell. */
+    suspend fun displayAlive(): List<Int>? = null
+
+    /** Closes background screen [display], or every one when null. */
+    suspend fun displayStop(display: Int? = null) {}
+
+    /** Wall-clock time, so the tests can control it. */
+    fun now(): Long = System.currentTimeMillis()
+
+    /** Waits; the tests skip the wait. */
+    suspend fun pause(ms: Long) = delay(ms)
 }
 
 /**
@@ -88,17 +102,49 @@ class PhoneTools(
         ),
         ToolSpec(
             "background_display",
-            "An invisible second screen for apps, so they run and can be operated while the user keeps looking at Aurora. " +
-                "Actions: start (optional width, height, dpi; default 720x1280 at 240 dpi; returns the display number) · " +
-                "look (a picture of what is on it) · status · stop (closes it and everything on it). " +
-                "Then use screen_ui with display=N: open_app PACKAGE, tap, type, scroll … all run on that screen. " +
-                "Reading its text may not work on every phone; look always gives a picture. Some apps refuse to run on a second screen. " +
-                "It is closed when Aurora closes. Needs Shizuku.",
+            "Invisible second screens for apps: an app runs, is played and tested on one while the user keeps looking at Aurora " +
+                "(up to 4 at once, one per app; the user sees a live thumbnail of each in the chat and can tap it to watch). Actions:\n" +
+                "start: opens a screen (width, height, dpi; default 720x1280 portrait at 240 dpi; label). For a landscape game use " +
+                "width 1280, height 720, or it shows as a strip with black around it. With package it launches that app on it " +
+                "right away. Returns the display number N.\n" +
+                "launch: starts an app on screen N: package; optional activity; apk (an APK file in shared storage to install first, " +
+                "e.g. one you just built); restart (stop it first, default true); clear_data (wipe its data first, default false). Waits " +
+                "for its first frames and returns a picture and a health line.\n" +
+                "look: a picture of screen N; frames 2-6 with interval_ms takes a burst, to see motion (an animation, a game running).\n" +
+                "check: playtest health of the app on screen N: still running, crashes and ANRs since launch with their stack trace, " +
+                "error log lines, frames per second, frozen or blank screen; perf=true adds frame jank (gfxinfo) and memory.\n" +
+                "logcat: the app's log since launch (lines, level V/D/I/W/E, grep).\n" +
+                "fuzz: random taps and swipes (and back presses if kinds has back) on screen N to shake out crashes: count, seed, " +
+                "throttle_ms; ends with a check.\n" +
+                "list (or status): every open screen with its app and frame rate.\n" +
+                "stop: closes screen N, or every screen with all=true, and the apps on them.\n" +
+                "Operate the app with screen_ui display=N (tap, type, swipe, key, wait_for). To test several apps, open one screen per " +
+                "app and go through them in turn. Reading the text of a background screen doesn't work on every phone; pictures always do. " +
+                "Some apps refuse a second screen. Screens close when the Shizuku bridge restarts. Needs Shizuku.",
             schema(
-                "action" to prop("string", "start, look, status or stop."),
-                "width" to prop("integer", "Pixels (200-4000). Default 720."),
-                "height" to prop("integer", "Pixels (200-4000). Default 1280."),
-                "dpi" to prop("integer", "Density (80-800). Default 240."),
+                "action" to prop("string", "start, launch, look, check, logcat, fuzz, list, status or stop."),
+                "display" to prop("integer", "The screen's number (from start). May be left out when exactly one screen is open."),
+                "package" to prop("string", "App package, e.g. com.example.game (start, launch; check/logcat default to the app launched there)."),
+                "activity" to prop("string", "launch: activity to start instead of the launcher one, e.g. .DebugActivity or com.example/.Main."),
+                "apk" to prop("string", "launch: APK to install first, a path in shared storage (/sdcard/... or ~/Download/...)."),
+                "restart" to prop("boolean", "launch: force-stop the app before starting it. Default true."),
+                "clear_data" to prop("boolean", "launch: wipe the app's data first (a fresh install state). Default false."),
+                "label" to prop("string", "start: a short name shown on the screen's thumbnail."),
+                "width" to prop("integer", "start: pixels (200-4000). Default 720."),
+                "height" to prop("integer", "start: pixels (200-4000). Default 1280."),
+                "dpi" to prop("integer", "start: density (80-800). Default 240."),
+                "frames" to prop("integer", "look: pictures in a burst, 1-6. Default 1."),
+                "interval_ms" to prop("integer", "look: time between burst pictures, 100-5000. Default 500."),
+                "perf" to prop("boolean", "check: add frame jank and memory figures. Default false."),
+                "lines" to prop("integer", "logcat: most lines, 10-1000. Default 120."),
+                "level" to prop("string", "logcat: lowest level, V, D, I, W, E or F. Default I."),
+                "grep" to prop("string", "logcat: only lines containing this text (case ignored)."),
+                "count" to prop("integer", "fuzz: number of random events, 1-2000. Default 80."),
+                "seed" to prop("integer", "fuzz: random seed, to repeat a run exactly. Default: a new one (reported)."),
+                "throttle_ms" to prop("integer", "fuzz: pause between events, 30-2000. Default 150."),
+                "kinds" to stringArray("fuzz: event kinds from tap, swipe, long, back. Default [\"tap\",\"swipe\"]."),
+                "all" to prop("boolean", "stop: close every background screen."),
+                "run_in_background" to prop("boolean", "Run as a background job (a long fuzz while you test another app); collect it with job_output."),
                 required = listOf("action"),
             ),
         ),
@@ -156,8 +202,9 @@ class PhoneTools(
     override fun gate(call: ModelEvent.ToolCall, mode: PermissionMode): GateDecision? {
         val a = args(call)
         return when (call.name) {
-            "screen_ui" -> GateDecision(gateFor(ToolKind.EXEC, mode))
-            "background_display" -> GateDecision(if (a.optString("action").trim().lowercase() == "status") Gate.ALLOW else gateFor(ToolKind.EXEC, mode))
+            // On a hidden screen Aurora opened, operating the app is part of a playtest: Auto-edit runs it like an ordinary command.
+            "screen_ui" -> GateDecision(if (a.has("display") && !a.isNull("display") && mode == PermissionMode.AUTO_EDIT) Gate.ALLOW else gateFor(ToolKind.EXEC, mode))
+            "background_display" -> GateDecision(backgroundGate(a, mode))
             "device_control" -> {
                 val c = runCatching { DeviceControl.build(a.optString("action"), controlArgs(a)) }.getOrNull()
                     ?: return GateDecision(Gate.ALLOW) // refused with its own message when it executes
@@ -177,6 +224,18 @@ class PhoneTools(
         }
     }
 
+    /**
+     * Looking, checking and reading the log only observe a screen Aurora opened: never asked. Opening, closing, launching an
+     * app and fuzzing it run freely in Auto-edit like ordinary commands. Installing an APK or wiping an app's data follows the
+     * command rules (asks unless Full auto).
+     */
+    private fun backgroundGate(a: JSONObject, mode: PermissionMode): Gate = when (a.optString("action").trim().lowercase()) {
+        "status", "list", "look", "check", "logcat" -> Gate.ALLOW
+        "launch", "start" -> if (a.optString("apk").isNotBlank() || a.optBoolean("clear_data", false)) gateFor(ToolKind.EXEC, mode)
+            else if (mode == PermissionMode.AUTO_EDIT) Gate.ALLOW else gateFor(ToolKind.EXEC, mode)
+        else -> if (mode == PermissionMode.AUTO_EDIT) Gate.ALLOW else gateFor(ToolKind.EXEC, mode)
+    }
+
     private fun gateForRisk(risk: PhoneRisk, mode: PermissionMode): GateDecision = when (risk) {
         PhoneRisk.READ -> GateDecision(Gate.ALLOW)
         PhoneRisk.EFFECT -> GateDecision(gateFor(ToolKind.WRITE, mode))
@@ -193,7 +252,17 @@ class PhoneTools(
                 if (steps.isEmpty()) "Reading the screen" else "Screen: " + steps.first().take(50) + if (steps.size > 1) " (+${steps.size - 1} more)" else ""
             }
             "phone" -> "Phone: " + a.optString("action")
-            "background_display" -> "Background screen: " + a.optString("action").ifBlank { "?" }
+            "background_display" -> {
+                val act = a.optString("action").ifBlank { "?" }
+                val pkg = a.optString("package").takeIf { it.isNotBlank() }?.let { " $it" } ?: ""
+                val n = if (a.has("display")) " ${a.optInt("display")}" else ""
+                when (act) {
+                    "launch" -> "Launching$pkg on screen$n"
+                    "check" -> "Checking screen$n"
+                    "fuzz" -> "Fuzzing screen$n (${a.optInt("count", FUZZ_DEFAULT)} events)"
+                    else -> "Background screen$n: $act"
+                }
+            }
             "device_control" -> "Phone: " + (runCatching { DeviceControl.build(a.optString("action"), controlArgs(a)).describe }.getOrNull() ?: a.optString("action"))
             else -> if (a.optBoolean("install", false)) "Installing tools" else "Checking tools"
         }
@@ -207,10 +276,24 @@ class PhoneTools(
                 if (steps.isEmpty()) listOf(DiffLine(DiffLine.Kind.GAP, "Reads the names, texts and positions of what is on the screen (Shizuku)"))
                 else listOf(DiffLine(DiffLine.Kind.GAP, "Operates the screen through Shizuku, in this order:")) + steps.map { DiffLine(DiffLine.Kind.ADD, it) }
             }
-            "background_display" -> when (a.optString("action").trim().lowercase()) {
-                "start" -> listOf(DiffLine(DiffLine.Kind.GAP, "Opens an invisible second screen (Shizuku); apps can then run on it out of sight"), DiffLine(DiffLine.Kind.ADD, "${a.optInt("width", BG_WIDTH)}x${a.optInt("height", BG_HEIGHT)}"))
-                "stop" -> listOf(DiffLine(DiffLine.Kind.GAP, "Closes the background screen and the apps on it"))
-                else -> listOf(DiffLine(DiffLine.Kind.GAP, "Takes a picture of the background screen"))
+            "background_display" -> {
+                val pkg = a.optString("package")
+                val apk = a.optString("apk")
+                val lines = ArrayList<DiffLine>()
+                when (a.optString("action").trim().lowercase()) {
+                    "start" -> {
+                        lines += DiffLine(DiffLine.Kind.GAP, "Opens an invisible second screen (Shizuku); apps can then run on it out of sight")
+                        lines += DiffLine(DiffLine.Kind.ADD, "${a.optInt("width", BG_WIDTH)}x${a.optInt("height", BG_HEIGHT)}")
+                    }
+                    "launch" -> lines += DiffLine(DiffLine.Kind.GAP, "Starts an app on a background screen")
+                    "stop" -> lines += DiffLine(DiffLine.Kind.GAP, if (a.optBoolean("all", false)) "Closes every background screen and the apps on them" else "Closes the background screen and the apps on it")
+                    "fuzz" -> lines += DiffLine(DiffLine.Kind.GAP, "Sends ${a.optInt("count", FUZZ_DEFAULT)} random taps and swipes to the app on a background screen, then checks it for crashes")
+                    else -> lines += DiffLine(DiffLine.Kind.GAP, "Looks at a background screen")
+                }
+                if (pkg.isNotBlank()) lines += DiffLine(DiffLine.Kind.ADD, "App: $pkg")
+                if (apk.isNotBlank()) lines += DiffLine(DiffLine.Kind.ADD, "Installs (pm install -r): $apk")
+                if (a.optBoolean("clear_data", false)) lines += DiffLine(DiffLine.Kind.REMOVE, "Wipes the app's data first (pm clear)")
+                lines
             }
             "device_control" -> {
                 val c = runCatching { DeviceControl.build(a.optString("action"), controlArgs(a)) }
@@ -271,66 +354,379 @@ class PhoneTools(
 
     // ---- background_display
 
-    /** The background screen this tool opened: its number and size. Null when none is open. */
-    @Volatile private var bgDisplay: Int? = null
-    @Volatile private var bgSize: Pair<Int, Int>? = null
-    @Volatile private var savedResizable: String? = null
+    /** The open background screens, shared with every chat and with the live preview (one registry per backend). */
+    private val screens: BackgroundScreens get() = BackgroundScreens.of(backend)
 
     private suspend fun background(call: ModelEvent.ToolCall): ToolResult {
         val a = args(call)
         val action = a.optString("action").trim().lowercase()
-        if (action != "status") backend.systemProblem()?.let { throw ToolError(it) }
-        when (action) {
-            "start" -> {
-                val w = a.optInt("width", BG_WIDTH)
-                val h = a.optInt("height", BG_HEIGHT)
-                val dpi = a.optInt("dpi", BG_DPI)
-                if (w !in 200..4000 || h !in 200..4000 || dpi !in 80..800) throw ToolError("Size must be 200 to 4000 pixels and 80 to 800 dpi.")
-                if (bgDisplay != null) closeDisplay()
-                // Non-resizable apps stay on a second screen only with this developer setting; the old value is put back on stop.
-                val old = backend.system("settings get global force_resizable_activities", 10)
-                if (savedResizable == null) savedResizable = old.stdout.trim().ifEmpty { "null" }
-                backend.system("settings put global force_resizable_activities 1", 10)
-                val id = try { backend.displayStart(w, h, dpi) } catch (e: CancellationException) { throw e } catch (e: Exception) {
-                    restoreResizable()
-                    throw ToolError("Couldn't open a background screen: ${e.message ?: e.javaClass.simpleName}. This needs Android's virtual displays through Shizuku and some phones don't allow it; the visible screen still works with screen_ui.")
-                }
-                bgDisplay = id
-                bgSize = w to h
-                return ToolResult(
-                    output = "Background screen $id is open (${w}x$h). Run apps on it with screen_ui display=$id (for example actions [\"open_app com.android.settings\"]); the user keeps seeing Aurora. " +
-                        "background_display look shows what is on it; stop closes it.",
-                    summary = "Background screen $id open",
-                )
-            }
-            "look" -> {
-                val id = bgDisplay ?: throw ToolError("No background screen is open. Start one with action start.")
-                val shot = try { backend.displayShot() } catch (e: CancellationException) { throw e } catch (e: Exception) { throw ToolError("Couldn't capture the background screen: ${e.message ?: e.javaClass.simpleName}") }
-                return ToolResult(output = "Background screen $id right now. The picture may be scaled down; screen_ui display=$id uses the real size ${bgSize?.first}x${bgSize?.second}.", summary = "Background screen picture", images = listOf(shot))
-            }
-            "status" -> {
-                val id = bgDisplay
-                return ToolResult(output = if (id == null) "No background screen is open." else "Background screen $id is open (${bgSize?.first}x${bgSize?.second}).", summary = if (id == null) "None open" else "Screen $id open")
-            }
-            "stop" -> {
-                if (bgDisplay == null) return ToolResult(output = "No background screen was open.", summary = "None open")
-                closeDisplay()
-                return ToolResult(output = "Background screen closed; the apps on it were closed too.", summary = "Background screen closed")
-            }
-            else -> throw ToolError("action must be start, look, status or stop.")
+        if (action != "status" && action != "list") backend.systemProblem()?.let { throw ToolError(it) }
+        return when (action) {
+            "start" -> bgStart(a)
+            "launch" -> bgLaunch(screenArg(a), a)
+            "look" -> bgLook(screenArg(a), a)
+            "check" -> bgCheck(screenArg(a), a)
+            "logcat" -> bgLogcat(screenArg(a), a)
+            "fuzz" -> bgFuzz(screenArg(a), a)
+            "status", "list" -> bgList()
+            "stop" -> bgStop(a)
+            else -> throw ToolError("action must be start, launch, look, check, logcat, fuzz, list, status or stop.")
         }
     }
 
-    private suspend fun closeDisplay() {
-        runCatching { backend.displayStop() }
-        bgDisplay = null
-        bgSize = null
-        restoreResizable()
+    /** The screen a call means: its display argument, or the only open screen. */
+    private suspend fun screenArg(a: JSONObject): BgScreen {
+        prune()
+        val open = screens.open.value
+        if (a.has("display") && !a.isNull("display")) {
+            val n = a.optInt("display", -1)
+            return open.firstOrNull { it.id == n }
+                ?: throw ToolError("Background screen $n isn't open" + if (open.isEmpty()) ". Start one with action start." else ". Open: " + open.joinToString { "${it.id}" + (it.pkg?.let { p -> " ($p)" } ?: "") } + ".")
+        }
+        return when (open.size) {
+            0 -> throw ToolError("No background screen is open. Start one with action start.")
+            1 -> open.first()
+            else -> throw ToolError("${open.size} background screens are open (" + open.joinToString { "${it.id}" + (it.pkg?.let { p -> " $p" } ?: "") } + "); say which with display.")
+        }
+    }
+
+    /** Forgets screens the bridge no longer has (it closes them all when it restarts). */
+    private suspend fun prune() {
+        if (screens.open.value.isEmpty()) return
+        backend.displayAlive()?.let { alive -> screens.retain(alive) }
+    }
+
+    private suspend fun bgStart(a: JSONObject): ToolResult {
+        val w = a.optInt("width", BG_WIDTH)
+        val h = a.optInt("height", BG_HEIGHT)
+        val dpi = a.optInt("dpi", BG_DPI)
+        if (w !in 200..4000 || h !in 200..4000 || dpi !in 80..800) throw ToolError("Size must be 200 to 4000 pixels and 80 to 800 dpi.")
+        prune()
+        if (screens.open.value.size >= BackgroundScreens.MAX) {
+            throw ToolError("${BackgroundScreens.MAX} background screens are already open (" + screens.open.value.joinToString { "${it.id}" } + "). Stop one first, or launch the next app on one of them.")
+        }
+        // Non-resizable apps stay on a second screen only with this developer setting; the old value is put back when the last screen closes.
+        if (screens.savedResizable == null) {
+            val old = backend.system("settings get global force_resizable_activities", 10)
+            screens.savedResizable = old.stdout.trim().ifEmpty { "null" }
+        }
+        backend.system("settings put global force_resizable_activities 1", 10)
+        val id = try { backend.displayStart(w, h, dpi) } catch (e: CancellationException) { throw e } catch (e: Exception) {
+            if (screens.open.value.isEmpty()) restoreResizable()
+            throw ToolError("Couldn't open a background screen: ${e.message ?: e.javaClass.simpleName}. This needs Android's virtual displays through Shizuku and some phones don't allow it; the visible screen still works with screen_ui.")
+        }
+        val label = a.optString("label").trim().take(40).ifEmpty { a.optString("package").substringAfterLast('.').ifEmpty { "Screen $id" } }
+        screens.add(BgScreen(id, w, h, dpi, label, backend.now()))
+        val opened = "Background screen $id is open (${w}x$h). Run apps on it with screen_ui display=$id (for example actions [\"open_app com.android.settings\"]) or background_display launch; the user keeps seeing Aurora and a live thumbnail of it. " +
+            "background_display look shows what is on it, check tests the app's health, stop closes it."
+        val pkg = a.optString("package").trim()
+        if (pkg.isEmpty()) return ToolResult(output = opened, summary = "Background screen $id open")
+        val launched = bgLaunch(screens.get(id)!!, a)
+        return launched.copy(output = opened + "\n\n" + launched.output, summary = "Screen $id: " + launched.summary)
+    }
+
+    private suspend fun bgLaunch(screen: BgScreen, a: JSONObject): ToolResult {
+        val pkg = a.optString("package").trim().ifEmpty { screen.pkg.orEmpty() }
+        if (pkg.isEmpty()) throw ToolError("launch needs package (the app's package name; device_apps lists them).")
+        if (!PACKAGE.matches(pkg)) throw ToolError("\"$pkg\" isn't a package name.")
+        val log = ArrayList<String>()
+        val apk = a.optString("apk").trim()
+        if (apk.isNotEmpty()) {
+            val path = sharedPath(apk)
+            val r = backend.system("pm install -r -t " + ScreenScript.quote(path), 180)
+            val text = (r.stdout + "\n" + r.stderr).trim()
+            if (!r.ok || !text.contains("Success")) throw ToolError("Installing $path failed: " + text.lineSequence().lastOrNull { it.isNotBlank() }.orEmpty().take(300).ifEmpty { shellProblem(r) })
+            log += "Installed $path."
+        }
+        if (a.optBoolean("clear_data", false)) {
+            val r = backend.system("pm clear $pkg", 30)
+            if (!r.ok || !r.stdout.contains("Success")) throw ToolError("Couldn't clear $pkg's data: " + (r.stdout + r.stderr).trim().take(200))
+            log += "Cleared its data."
+        }
+        if (a.optBoolean("restart", true)) backend.system("am force-stop $pkg", 15)
+        val component = component(pkg, a.optString("activity").trim())
+        val since = backend.now()
+        val start = if (component != null) "am start --display ${screen.id} -W -n $component" else ScreenScript.openAppOn(pkg, screen.id)
+        val r = backend.system(start, 40)
+        val text = (r.stdout + "\n" + r.stderr).trim()
+        if (!r.ok || text.contains("Error:") || text.contains("Exception") || text.contains("No activities found")) {
+            throw ToolError("Couldn't start $pkg on screen ${screen.id}: " + text.lineSequence().firstOrNull { it.contains("Error") || it.contains("Exception") }.orEmpty().ifEmpty { text.take(200) } +
+                ". Check the package with device_apps; an app without a launcher screen needs activity.")
+        }
+        screens.update(screen.id) { it.copy(pkg = pkg, launchedAt = since, label = if (it.label.startsWith("Screen ")) pkg.substringAfterLast('.') else it.label) }
+        log += "Started ${component ?: pkg} on screen ${screen.id}" + (Regex("TotalTime: (\\d+)").find(text)?.let { " (launch took ${it.groupValues[1]} ms)" } ?: "") + "."
+        // Wait for its first frames (up to 6 s), so the picture shows the app rather than an empty screen.
+        val first = backend.displayStats(screen.id)
+        var drawn = false
+        repeat(12) {
+            if (drawn) return@repeat
+            backend.pause(500)
+            val st = backend.displayStats(screen.id) ?: return@repeat
+            if (first == null || st.frames > first.frames + 1) drawn = true
+        }
+        val alive = backend.system("pidof $pkg", 10).stdout.trim()
+        log += if (alive.isEmpty()) "WARNING: its process isn't running any more; it may have crashed at start (action check shows why)." else "Running (pid ${alive.substringBefore(' ')})."
+        log += "If the picture shows the app as a strip with black around it, it runs in the other orientation: stop this screen and start one with width and height swapped."
+        if (!drawn) log += "No new frames yet: the screen may still be loading, or the app doesn't draw on a second screen."
+        val pic = runCatching { backend.displayShot(screen.id) }.getOrNull()
+        return ToolResult(
+            output = log.joinToString("\n") + "\nNext: screen_ui display=${screen.id} to play it, check for its health, look for pictures.",
+            isError = alive.isEmpty(),
+            summary = if (alive.isEmpty()) "$pkg stopped right after start" else "$pkg running on screen ${screen.id}",
+            images = listOfNotNull(pic),
+        )
+    }
+
+    /** The launcher activity of [pkg] (or [activity] made absolute), as pkg/class; null when it can't be resolved. */
+    private suspend fun component(pkg: String, activity: String): String? {
+        if (activity.isNotEmpty()) {
+            if (!Regex("^[A-Za-z0-9_.$/]+$").matches(activity)) throw ToolError("\"$activity\" isn't an activity name.")
+            return when {
+                activity.contains('/') -> activity
+                activity.startsWith(".") -> "$pkg/$activity"
+                else -> "$pkg/$activity"
+            }
+        }
+        val r = backend.system("cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER $pkg", 15)
+        return r.stdout.lineSequence().map { it.trim() }.lastOrNull { it.startsWith("$pkg/") }
+    }
+
+    /** A path the shell user can read: shared storage. Termux's private folder is not readable by Android's shell. */
+    private fun sharedPath(p: String): String {
+        val path = when {
+            p.startsWith("~/storage/shared/") -> "/sdcard/" + p.removePrefix("~/storage/shared/")
+            p.startsWith("~/") -> "/sdcard/" + p.removePrefix("~/")
+            else -> p
+        }
+        if (path.startsWith("/data/data/com.termux") || path.startsWith("/data/user/0/com.termux")) {
+            throw ToolError("Android's shell can't read Termux's private folder. Copy the APK to shared storage first (cp FILE ~/storage/downloads/) and pass that path.")
+        }
+        if (!path.startsWith("/")) throw ToolError("apk must be an absolute path in shared storage, like /sdcard/Download/app.apk.")
+        if (!path.endsWith(".apk", ignoreCase = true)) throw ToolError("apk must be an .apk file.")
+        return path
+    }
+
+    private suspend fun bgLook(screen: BgScreen, a: JSONObject): ToolResult {
+        val n = a.optInt("frames", 1).coerceIn(1, 6)
+        val gap = a.optInt("interval_ms", 500).coerceIn(100, 5000).toLong()
+        val pics = ArrayList<com.aurora.agent.model.Attachment>()
+        val edge = if (n > 2) 720 else 1280
+        for (i in 0 until n) {
+            if (i > 0) backend.pause(gap)
+            pics += try { backend.displayShot(screen.id, edge) } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                throw ToolError("Couldn't capture background screen ${screen.id}: ${e.message ?: e.javaClass.simpleName}")
+            }
+        }
+        val st = backend.displayStats(screen.id)
+        val what = screen.pkg?.let { " ($it)" } ?: ""
+        val text = if (n == 1) "Background screen ${screen.id}$what right now." else "Background screen ${screen.id}$what: $n pictures ${gap} ms apart, oldest first."
+        return ToolResult(
+            output = text + " The pictures may be scaled down; screen_ui display=${screen.id} uses the real size ${screen.width}x${screen.height}." + (st?.let { " " + motion(it) } ?: ""),
+            summary = if (n == 1) "Background screen picture" else "$n pictures of screen ${screen.id}",
+            images = pics,
+        )
+    }
+
+    /** "Drawing 58 frames/s, the picture changes." and the like. */
+    private fun motion(s: DisplayStats): String = buildString {
+        append("Drawing ").append(fmt1(s.fps)).append(" frames/s")
+        if (s.changedPercent >= 0) append(if (s.changedPercent == 0) ", the picture didn't change" else ", ${s.changedPercent}% of the picture changed")
+        append(" since the last measurement.")
+        if (s.blank) append(" The screen is black.") else if (s.flat) append(" The screen is one flat colour.")
+    }
+
+    private fun fmt1(d: Double) = String.format(java.util.Locale.US, "%.1f", d)
+
+    private suspend fun bgCheck(screen: BgScreen, a: JSONObject): ToolResult {
+        val pkg = a.optString("package").trim().ifEmpty { screen.pkg.orEmpty() }
+        if (pkg.isEmpty()) throw ToolError("No app is known on screen ${screen.id}. Pass package, or launch it with action launch.")
+        if (!PACKAGE.matches(pkg)) throw ToolError("\"$pkg\" isn't a package name.")
+        val since = (screen.launchedAt ?: screen.openedAt) - 2000
+        val report = health(screen, pkg, since, a.optBoolean("perf", false))
+        val pic = runCatching { backend.displayShot(screen.id) }.getOrNull()
+        return ToolResult(output = report.text, isError = report.bad, summary = report.summary, images = listOfNotNull(pic))
+    }
+
+    private class Health(val text: String, val bad: Boolean, val summary: String)
+
+    /** Everything a playtest wants to know in one shell call plus two frame measurements a second apart. */
+    private suspend fun health(screen: BgScreen, pkg: String, since: Long, perf: Boolean): Health {
+        val t = sinceArg(since)
+        val script = buildString {
+            append("echo @@PID; pidof $pkg\n")
+            append("echo @@CRASH; logcat -d -b crash -v time -T $t 2>/dev/null | tail -n 600\n")
+            append("echo @@EVENTS; logcat -d -b events -v time -T $t 2>/dev/null | grep -E 'am_anr|am_crash|am_proc_died|am_kill' | grep -F $pkg | tail -n 12\n")
+            append("echo @@ERR; p=\$(pidof $pkg | cut -d' ' -f1); if [ -n \"\$p\" ]; then logcat -d -v time -T $t --pid=\$p '*:E' 2>/dev/null | tail -n 30; fi\n")
+            if (perf) {
+                append("echo @@GFX; dumpsys gfxinfo $pkg 2>/dev/null | grep -E 'Total frames rendered|Janky frames|50th percentile|90th percentile|99th percentile|Number Slow|Number Frozen|Number High input latency' | head -n 12\n")
+                append("echo @@MEM; dumpsys meminfo $pkg 2>/dev/null | grep -E 'TOTAL PSS|TOTAL RSS|TOTAL:|Native Heap|Java Heap|Graphics' | head -n 8\n")
+            }
+            append("echo @@END")
+        }
+        val before = backend.displayStats(screen.id)
+        val r = backend.system(script, 40)
+        backend.pause(1000)
+        val after = backend.displayStats(screen.id)
+        val sec = sections(r.stdout)
+        val pid = sec["PID"].orEmpty().trim()
+        val crashLines = crashFor(sec["CRASH"].orEmpty(), pkg)
+        val events = sec["EVENTS"].orEmpty().trim()
+        val errors = sec["ERR"].orEmpty().trim()
+        val anr = events.lines().any { it.contains("am_anr") }
+        val crashed = crashLines.isNotEmpty() || events.lines().any { it.contains("am_crash") }
+        val out = StringBuilder()
+        out.append("Playtest check of $pkg on screen ${screen.id}, since ${if (screen.launchedAt != null) "launch" else "the screen opened"}:\n")
+        out.append(if (pid.isNotEmpty()) "- Process: running (pid ${pid.substringBefore(' ')})\n" else "- Process: NOT RUNNING — the app has exited or crashed\n")
+        out.append(if (crashed) "- Crash: YES\n" else "- Crash: none\n")
+        out.append(if (anr) "- ANR (app not responding): YES\n" else "- ANR: none\n")
+        if (after != null) {
+            out.append("- Screen: ").append(fmt1(after.fps)).append(" frames/s over the last second")
+            val change = after.changedPercent
+            if (change >= 0) out.append(", ").append(if (change == 0) "no change in the picture" else "$change% of the picture changed")
+            if (after.blank) out.append(", BLACK SCREEN") else if (after.flat) out.append(", one flat colour")
+            if (after.lastFrameMsAgo >= 0) out.append(", last frame ${after.lastFrameMsAgo / 1000.0} s ago")
+            out.append('\n')
+            if (before != null && after.frames == before.frames && pid.isNotEmpty() && !after.blank) {
+                out.append("  (Nothing was drawn while checking: fine for a still menu, a sign of a freeze if the app should be animating.)\n")
+            }
+        }
+        if (crashLines.isNotEmpty()) out.append("\nCrash log:\n").append(crashLines.joinToString("\n")).append('\n')
+        if (events.isNotEmpty()) out.append("\nSystem events:\n").append(events).append('\n')
+        if (errors.isNotEmpty()) out.append("\nError log lines (newest last):\n").append(errors.take(6000)).append('\n')
+        if (perf) {
+            sec["GFX"]?.trim()?.takeIf { it.isNotEmpty() }?.let { out.append("\nFrame timing (gfxinfo; empty for games that draw with OpenGL/Vulkan directly):\n").append(it).append('\n') }
+            sec["MEM"]?.trim()?.takeIf { it.isNotEmpty() }?.let { out.append("\nMemory:\n").append(it).append('\n') }
+        }
+        val bad = pid.isEmpty() || crashed || anr || (after?.blank == true)
+        val summary = when {
+            crashed -> "$pkg crashed"
+            anr -> "$pkg stopped responding"
+            pid.isEmpty() -> "$pkg isn't running"
+            after?.blank == true -> "$pkg shows a black screen"
+            else -> "$pkg OK" + (after?.let { " · ${fmt1(it.fps)} fps" } ?: "")
+        }
+        return Health(out.toString().trimEnd(), bad, summary)
+    }
+
+    /** logcat -T takes seconds since the epoch with a fraction. */
+    private fun sinceArg(ms: Long) = String.format(java.util.Locale.US, "%d.%03d", ms / 1000, ms % 1000)
+
+    /** Splits "@@NAME" sections of one script's output. */
+    private fun sections(out: String): Map<String, String> {
+        val m = LinkedHashMap<String, StringBuilder>()
+        var cur: StringBuilder? = null
+        for (line in out.lines()) {
+            if (line.startsWith("@@")) { cur = StringBuilder(); m[line.removePrefix("@@").trim()] = cur; continue }
+            cur?.append(line)?.append('\n')
+        }
+        return m.mapValues { it.value.toString() }
+    }
+
+    /** The crash buffer's lines that belong to [pkg]: the Java FATAL EXCEPTION block or the native crash header, at most 60 lines. */
+    private fun crashFor(buffer: String, pkg: String): List<String> {
+        val lines = buffer.lines()
+        val at = lines.indexOfFirst { it.contains("Process: $pkg") || it.contains(">>> $pkg <<<") || (it.contains("FATAL EXCEPTION") && it.contains(pkg)) }
+        if (at < 0) return emptyList()
+        val from = (at - 2).coerceAtLeast(0)
+        return lines.subList(from, minOf(lines.size, from + 60)).filter { it.isNotBlank() }
+    }
+
+    private suspend fun bgLogcat(screen: BgScreen, a: JSONObject): ToolResult {
+        val pkg = a.optString("package").trim().ifEmpty { screen.pkg.orEmpty() }
+        if (pkg.isEmpty()) throw ToolError("No app is known on screen ${screen.id}. Pass package.")
+        if (!PACKAGE.matches(pkg)) throw ToolError("\"$pkg\" isn't a package name.")
+        val lines = a.optInt("lines", 120).coerceIn(10, 1000)
+        val level = a.optString("level", "I").trim().uppercase().take(1).ifEmpty { "I" }
+        if (level !in setOf("V", "D", "I", "W", "E", "F")) throw ToolError("level must be V, D, I, W, E or F.")
+        val grep = a.optString("grep").trim()
+        val t = sinceArg((screen.launchedAt ?: screen.openedAt) - 2000)
+        val filter = if (grep.isNotEmpty()) " | grep -i -F -- " + ScreenScript.quote(grep) else ""
+        val script = "p=\$(pidof $pkg | cut -d' ' -f1)\n" +
+            "if [ -n \"\$p\" ]; then logcat -d -v time -T $t --pid=\$p '*:$level' 2>/dev/null$filter | tail -n $lines\n" +
+            "else echo '(the app is not running; lines that mention it instead)'; logcat -d -v time -T $t '*:$level' 2>/dev/null | grep -F $pkg$filter | tail -n $lines; fi"
+        val r = backend.system(script, 30)
+        val text = r.stdout.trim()
+        val shown = if (text.length > OUTPUT_LIMIT) "…" + text.takeLast(OUTPUT_LIMIT) else text
+        return ToolResult(
+            output = if (shown.isEmpty()) "No log lines at level $level or above from $pkg since launch." else "Log of $pkg since launch (level $level+, newest last):\n$shown",
+            summary = "${shown.lines().count { it.isNotBlank() }} log lines",
+        )
+    }
+
+    private suspend fun bgFuzz(screen: BgScreen, a: JSONObject): ToolResult {
+        val pkg = a.optString("package").trim().ifEmpty { screen.pkg.orEmpty() }
+        if (pkg.isEmpty()) throw ToolError("Launch the app on screen ${screen.id} first (action launch), so the fuzz can tell whether it crashed.")
+        if (!PACKAGE.matches(pkg)) throw ToolError("\"$pkg\" isn't a package name.")
+        val count = a.optInt("count", FUZZ_DEFAULT).coerceIn(1, 2000)
+        val throttle = a.optInt("throttle_ms", 150).coerceIn(30, 2000)
+        val seed = if (a.has("seed") && !a.isNull("seed")) a.optLong("seed", 1L) else backend.now() % 1_000_000L
+        val kinds = strings(a.optJSONArray("kinds")).map { it.trim().lowercase() }.ifEmpty { listOf("tap", "swipe") }
+        kinds.firstOrNull { it !in setOf("tap", "swipe", "long", "back") }?.let { throw ToolError("unknown kind \"$it\": use tap, swipe, long, back.") }
+        val events = Fuzz.events(seed, count, screen.width, screen.height, kinds)
+        val chunk = 60
+        var sent = 0
+        var stoppedEarly: String? = null
+        for (part in events.chunked(chunk)) {
+            val lines = part.flatMap { listOf(ScreenScript.onDisplay(it, screen.id), sleepFor(throttle)) }
+            val r = backend.system(lines.joinToString("\n"), 20 + part.size * (throttle + 400) / 1000)
+            if (!r.ok) { stoppedEarly = "the shell stopped: " + shellProblem(r); break }
+            sent += part.size
+            if (backend.system("pidof $pkg", 10).stdout.isBlank()) { stoppedEarly = "the app's process was gone after $sent events"; break }
+        }
+        val since = (screen.launchedAt ?: screen.openedAt) - 2000
+        val report = health(screen, pkg, since, perf = false)
+        val pic = runCatching { backend.displayShot(screen.id) }.getOrNull()
+        val head = "Fuzzed $pkg on screen ${screen.id}: $sent of $count random events (${kinds.joinToString("/")}, every $throttle ms, seed $seed; the same seed repeats the run exactly)." +
+            (stoppedEarly?.let { " Stopped early: $it." } ?: "")
+        return ToolResult(
+            output = head + "\n\n" + report.text,
+            isError = report.bad,
+            summary = if (report.bad) "Fuzz: " + report.summary else "Fuzz: $sent events, no crash",
+            images = listOfNotNull(pic),
+        )
+    }
+
+    private suspend fun bgList(): ToolResult {
+        prune()
+        val open = screens.open.value
+        if (open.isEmpty()) return ToolResult(output = "No background screen is open.", summary = "None open")
+        val sb = StringBuilder("${open.size} background screen(s) open:\n")
+        for (s in open) {
+            val st = backend.displayStats(s.id)
+            sb.append("- Screen ${s.id} \"${s.label}\" ${s.width}x${s.height}")
+            sb.append(s.pkg?.let { ", app $it" } ?: ", no app launched by Aurora")
+            st?.let { sb.append(", ").append(fmt1(it.fps)).append(" frames/s").append(if (it.blank) ", black" else "") }
+            sb.append(", open ${(backend.now() - s.openedAt) / 1000} s\n")
+        }
+        return ToolResult(output = sb.toString().trimEnd(), summary = "${open.size} screen(s) open")
+    }
+
+    private suspend fun bgStop(a: JSONObject): ToolResult {
+        prune()
+        val open = screens.open.value
+        if (open.isEmpty()) {
+            restoreResizable()
+            return ToolResult(output = "No background screen was open.", summary = "None open")
+        }
+        if (a.optBoolean("all", false) || (!a.has("display") && open.size == 1)) {
+            runCatching { backend.displayStop(null) }
+            screens.clear()
+            restoreResizable()
+            return ToolResult(
+                output = if (open.size == 1) "Background screen closed; the apps on it were closed too." else "All ${open.size} background screens closed, with the apps on them.",
+                summary = if (open.size == 1) "Background screen closed" else "${open.size} screens closed",
+            )
+        }
+        val s = screenArg(a)
+        runCatching { backend.displayStop(s.id) }
+        screens.remove(s.id)
+        if (screens.open.value.isEmpty()) restoreResizable()
+        return ToolResult(output = "Background screen ${s.id} closed" + (s.pkg?.let { " with $it" } ?: "") + ". Still open: " + screens.open.value.joinToString { "${it.id}" }.ifEmpty { "none" } + ".", summary = "Screen ${s.id} closed")
     }
 
     private suspend fun restoreResizable() {
-        val old = savedResizable ?: return
-        savedResizable = null
+        val old = screens.savedResizable ?: return
+        screens.savedResizable = null
         runCatching { backend.system(if (old == "null") "settings delete global force_resizable_activities" else "settings put global force_resizable_activities ${old.filter { it.isDigit() }.ifEmpty { "0" }}", 10) }
     }
 
@@ -413,7 +809,7 @@ class PhoneTools(
         val total = timeoutFor("screen_ui", call.args, settings(), false)
         val display = if (a.has("display") && !a.isNull("display")) a.optInt("display", -1).also { if (it !in 1..9999) throw ToolError("display must be the number background_display start returned.") } else null
         val st = Run(System.nanoTime() + total * 1_000_000_000L, display)
-        if (display != null && display == bgDisplay) st.size = bgSize
+        if (display != null) screens.get(display)?.let { st.size = it.width to it.height }
 
         var i = 0
         var lastWasDump = false
@@ -445,7 +841,7 @@ class PhoneTools(
         var pictures = emptyList<com.aurora.agent.model.Attachment>()
         if (display != null && look) {
             // The text of a second screen can't always be read, so a picture comes with it.
-            pictures = try { listOf(backend.displayShot()) } catch (e: CancellationException) { throw e } catch (e: Exception) { out.append("\n(no picture: ${e.message ?: e.javaClass.simpleName})"); emptyList() }
+            pictures = try { listOf(backend.displayShot(display)) } catch (e: CancellationException) { throw e } catch (e: Exception) { out.append("\n(no picture: ${e.message ?: e.javaClass.simpleName})"); emptyList() }
         }
         val summary = when {
             st.failed -> "Screen: a step failed"
@@ -561,6 +957,8 @@ class PhoneTools(
                     return false
                 }
                 st.log.add("$number. ${step.source} → opened")
+                // Remember what runs there, so check, logcat and fuzz know the app.
+                st.display?.let { d -> screens.update(d) { it.copy(pkg = step.pkg, launchedAt = backend.now(), label = if (it.label.startsWith("Screen ")) step.pkg.substringAfterLast('.') else it.label) } }
                 return false
             }
             is Step.Aurora -> {
@@ -616,12 +1014,25 @@ class PhoneTools(
 
     /** One look at the screen; on failure the reason is left in [Run.notes] and null returned. */
     private suspend fun dump(st: Run, quiet: Boolean = false): Screen? {
+        val bg = st.display?.let { screens.get(it) }
+        if (bg?.textUnavailable == true) {
+            if (!quiet || st.notes.isEmpty()) st.notes.add(textUnavailableNote(bg))
+            return null
+        }
         var last = ""
         repeat(2) { attempt ->
             val r = backend.system(ScreenUi.dumpCommand(st.display), 25)
             if (r.error != null) { last = r.error; return@repeat }
             val screen = ScreenUi.parse(r.stdout)
             if (screen != null) {
+                // Some phones ignore --display and dump the main screen: the user's own screen, with the wrong items and size.
+                // Never pass that off as the background screen; remember it, so it isn't read again.
+                if (st.display != null && wrongDisplay(screen, bg)) {
+                    screens.update(st.display) { it.copy(textUnavailable = true) }
+                    val now = screens.get(st.display)
+                    st.notes.add(if (now != null) textUnavailableNote(now) else "Couldn't read the text of display ${st.display}: the phone answered with the main screen instead.")
+                    return null
+                }
                 st.lastDump = screen
                 if (screen.width > 0 && screen.height > 0) st.size = screen.width to screen.height
                 return screen
@@ -636,6 +1047,20 @@ class PhoneTools(
         if (!quiet || st.notes.isEmpty()) st.notes.add("Couldn't read the screen: $last. A secure screen, a locked phone or another accessibility tool using UiAutomation can cause this; use system_screenshot to look.")
         return null
     }
+
+    /** The dump is of another screen than [bg]: Aurora itself is in front, or the size isn't the background screen's. */
+    private fun wrongDisplay(screen: Screen, bg: BgScreen?): Boolean {
+        val own = backend.appPackage()
+        if (own != null && (screen.foreground == own || screen.foreground == "$own.debug")) return true
+        if (bg == null || screen.width <= 0 || screen.height <= 0) return false
+        val same = (screen.width == bg.width && screen.height == bg.height) || (screen.width == bg.height && screen.height == bg.width)
+        return !same
+    }
+
+    private fun textUnavailableNote(bg: BgScreen) =
+        "This phone can't read the text of background screen ${bg.id}: asked for it, Android answers with the main screen, so " +
+            "that answer is discarded and not asked for again. Work from the pictures: tap and swipe by coordinates of the " +
+            "background screen (${bg.width}x${bg.height}, or percentages like tap 50% 80%)."
 
     // ---------------------------------------------------------------- helpers
 
@@ -659,6 +1084,8 @@ class PhoneTools(
     }
 
     private companion object {
+        val PACKAGE = Regex("^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+$")
+        const val FUZZ_DEFAULT = 80
         const val OUTPUT_LIMIT = 20_000
         const val BG_WIDTH = 720
         const val BG_HEIGHT = 1280

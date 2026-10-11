@@ -39,12 +39,22 @@ data class Assessment(
      * False does not mean the command only reads: a program or script can still write ([mutating] and [opaque] say that).
      */
     val writer: Boolean = false,
+    /**
+     * What set off each reason, same order: the part of the command (or "line N: …" of a script) that matched. Empty when
+     * the reason is about the whole command. Shown to the AI and on the approval card, so nobody has to hunt for it.
+     */
+    val evidence: List<String> = emptyList(),
 ) {
     val blocked: Boolean get() = verdict == Verdict.BLOCK
-    fun reasonText(): String = reasons.indices.joinToString("; ") { codes.getOrElse(it) { "" } + " " + reasons[it] }.trim()
+    fun reasonText(): String = reasons.indices.joinToString("; ") { codes.getOrElse(it) { "" } + " " + reasons[it] + flagged(it) }.trim()
     /** Codes of the risks that need the AI's acknowledgement (empty for blocked commands). */
     val askCodes: List<String> get() = if (verdict == Verdict.ASK) codes else emptyList()
-    fun lines(): List<Pair<String, String>> = reasons.indices.map { codes.getOrElse(it) { "" } to reasons[it] }
+    fun lines(): List<Pair<String, String>> = reasons.indices.map { codes.getOrElse(it) { "" } to reasons[it] + flagged(it) }
+
+    private fun flagged(i: Int): String {
+        val e = evidence.getOrNull(i)?.takeIf { it.isNotBlank() } ?: return ""
+        return " (flagged: `$e`)"
+    }
 }
 
 /** Where the command runs. [home] is the Termux home folder. */
@@ -52,6 +62,8 @@ class GuardEnv(
     val home: String,
     val cwd: String?,
     val sharedStorage: String = "/storage/emulated/0",
+    /** Android's shell through Shizuku (run_system_command): it can reach every app's processes, Termux's shell only its own. */
+    val androidShell: Boolean = false,
 ) {
     /** .../files, which holds home and usr. */
     val termuxFiles: String = home.substringBeforeLast('/')
@@ -77,7 +89,11 @@ object CommandGuard {
         val ctx = Ctx(env)
         ctx.opaque = true
         scanText(text, ctx)
-        text.lineSequence().take(4000).forEach { line -> analyse(line, ctx, 1) }
+        text.lineSequence().take(4000).forEachIndexed { i, line ->
+            ctx.line = i + 1
+            analyse(line, ctx, 1)
+        }
+        ctx.line = null
         return finish(ctx, emptyList())
     }
 
@@ -97,9 +113,30 @@ object CommandGuard {
 
     // ------------------------------------------------------------------ state
 
+    /** A set of reasons that remembers, for each, what was being read when it was first added (see [Assessment.evidence]). */
+    private class Flagged(private val ctx: Ctx) : LinkedHashSet<String>() {
+        override fun add(element: String): Boolean {
+            if (element !in ctx.evidence) ctx.here()?.let { ctx.evidence[element] = it }
+            return super.add(element)
+        }
+    }
+
     private class Ctx(val env: GuardEnv) {
-        val blocks = LinkedHashSet<String>()
-        val asks = LinkedHashSet<String>()
+        /** Reason → the text that set it off. */
+        val evidence = HashMap<String, String>()
+        /** The simple command being read right now, and the script line it is on (assessScript only). */
+        var current: String? = null
+        var line: Int? = null
+        fun here(): String? = current?.let { excerpt((line?.let { n -> "line $n: " } ?: "") + it) }
+        /** Shell variables assigned earlier in the command or script with a value the guard can read (see [resolveVars]). */
+        val vars = HashMap<String, String>()
+        /**
+         * The tokenizer reads "$(cmd …)" as a "$" word followed by cmd as its own command. A word that needs to know what
+         * that command is (X=$(mktemp -d), kill $(cat x.pid)) leaves this to be called with the next command read.
+         */
+        var afterSubst: ((String, List<String>) -> Unit)? = null
+        val blocks: LinkedHashSet<String> = Flagged(this)
+        val asks: LinkedHashSet<String> = Flagged(this)
         val mutated = LinkedHashSet<String>()
         val mentioned = LinkedHashSet<String>()
         val scripts = LinkedHashSet<String>()
@@ -285,7 +322,18 @@ object CommandGuard {
         for (seg in segments) segment(seg, ctx, depth)
     }
 
+    /** Reads one simple command, remembering it as the evidence for whatever it sets off. */
     private fun segment(seg: Segment, ctx: Ctx, depth: Int) {
+        val before = ctx.current
+        ctx.current = seg.words.joinToString(" ")
+        try {
+            segmentBody(seg, ctx, depth)
+        } finally {
+            ctx.current = before
+        }
+    }
+
+    private fun segmentBody(seg: Segment, ctx: Ctx, depth: Int) {
         var w = seg.words
         // Redirections: the word after > or >> is a file that gets written.
         val kept = ArrayList<String>()
@@ -307,7 +355,7 @@ object CommandGuard {
         while (i < w.size) {
             val x = w[i]
             when {
-                ENV_ASSIGN.matches(x) -> i++
+                ENV_ASSIGN.matches(x) -> { assign(x, ctx); i++ }
                 x == "sudo" || x == "doas" -> { ctx.asks.add("runs with elevated rights (sudo)"); i = afterOptions(w, i + 1, x) }
                 x == "nohup" || x == "setsid" || x == "disown" -> { ctx.asks.add("starts a detached process that Stop cannot end"); i = afterOptions(w, i + 1, x) }
                 x == "timeout" -> { i = afterOptions(w, i + 1, "timeout"); if (i < w.size) i++ } // the duration
@@ -325,6 +373,12 @@ object CommandGuard {
         val cmd = base(w[i])
         val args = w.subList(i + 1, w.size)
         val piped = seg.sep == '|'
+        ctx.afterSubst?.let { f -> ctx.afterSubst = null; f(cmd, args) }
+        // export X=…, local X=…: assignments too.
+        if (cmd in ASSIGNERS) args.filter { ENV_ASSIGN.matches(it) }.forEach { assign(it, ctx) }
+        // for NAME in WORDS: NAME stands for any of WORDS, so it is resolved to the folder that holds all of them
+        // (rm -rf "$f" then deletes inside that folder, never more). Unknown words leave NAME unresolved.
+        if (cmd == "for" && args.size >= 2 && args[1] == "in") forLoop(args[0], args.drop(2), ctx)
 
         when {
             cmd == "cd" || cmd == "pushd" -> {
@@ -500,7 +554,8 @@ object CommandGuard {
         return Args(s, l, o)
     }
 
-    private fun markMutated(word: String, ctx: Ctx, destructive: Boolean = false, recursive: Boolean = false) {
+    private fun markMutated(raw: String, ctx: Ctx, destructive: Boolean = false, recursive: Boolean = false) {
+        val word = resolveVars(raw, ctx)
         val glob = word.any { it in "*?[" }
         val p = norm(word, ctx.env, ctx.cwd)
         if (p == null) {
@@ -513,6 +568,66 @@ object CommandGuard {
             ctx.blocks.add("would delete or damage ${show(p, ctx.env)}")
         }
     }
+
+    private val ASSIGNERS = setOf("export", "local", "readonly", "declare", "typeset")
+    private val VAR_REF = Regex("""\$\{([A-Za-z_][A-Za-z0-9_]*)(:?[-?=+][^}]*)?\}|\$([A-Za-z_][A-Za-z0-9_]*)""")
+    private val MKTEMP = Regex("""^\$\(\s*mktemp\b[^)]*\)$|^`\s*mktemp\b[^`]*`$""")
+
+    /**
+     * Records NAME=value. A value the guard can read (literal, or made of variables it knows) is kept; anything else
+     * (command output, arithmetic, an unknown variable) forgets NAME, so it stays unresolved. A fresh `mktemp` folder
+     * counts as a place in Termux's temp folder: deleting it again is what such scripts do.
+     */
+    private fun assign(word: String, ctx: Ctx) {
+        val name = word.substringBefore('=')
+        val value = word.substringAfter('=')
+        if (MKTEMP.matches(value.trim())) { ctx.vars[name] = ctx.env.prefix + "/tmp/mktemp.$name"; return }
+        if (value == "$" || value == "`") {
+            // X=$(…): known only if the command inside is mktemp.
+            ctx.vars.remove(name)
+            ctx.afterSubst = { cmd, _ -> if (cmd == "mktemp") ctx.vars[name] = ctx.env.prefix + "/tmp/mktemp.$name" }
+            return
+        }
+        val v = resolveVars(value, ctx)
+        // HOME, PREFIX, TMPDIR and PWD at the start are read by norm(); anything else with a $ stays unknown.
+        if ((v.contains('$') && !VAR_PATH.matches(v)) || v.contains('`')) ctx.vars.remove(name) else ctx.vars[name] = v
+    }
+
+    private fun forLoop(name: String, words: List<String>, ctx: Ctx) {
+        val items = words.map { resolveVars(it, ctx) }
+        if (items.isEmpty() || items.any { it.contains('$') || it.contains('`') }) { ctx.vars.remove(name); return }
+        val paths = items.map { norm(it.trimEnd('/'), ctx.env, ctx.cwd) }
+        if (paths.any { it == null }) { ctx.vars.remove(name); return }
+        // The deepest folder that holds every item.
+        var common = paths.first()!!.substringBeforeLast('/', "/")
+        for (p in paths.drop(1)) while (common.isNotEmpty() && p != common && !p!!.startsWith("$common/")) common = common.substringBeforeLast('/', "")
+        ctx.vars[name] = if (paths.size == 1) paths.first()!! else (common.ifEmpty { "/" } + "/*")
+    }
+
+    /**
+     * Replaces $NAME, ${NAME}, ${NAME:?msg} and ${NAME:-default} with values recorded by [assign]. Unknown names are
+     * left as they are (and keep the path unresolved). HOME, PREFIX, TMPDIR and PWD are left for [norm], which knows them.
+     */
+    internal fun resolveVarsFor(word: String, vars: Map<String, String>): String {
+        if (!word.contains('$')) return word
+        return VAR_REF.replace(word) { m ->
+            val name = m.groupValues[1].ifEmpty { m.groupValues[3] }
+            val op = m.groupValues[2]
+            val known = vars[name]
+            when {
+                known != null -> known
+                op.startsWith(":-") || op.startsWith("-") -> {
+                    val def = op.substringAfter('-')
+                    if (def.contains('$')) m.value else def
+                }
+                // ${HOME:?} stops the script when HOME is unset, so where it continues HOME is simply HOME.
+                op.startsWith(":?") || op.startsWith("?") -> "\${" + name + "}"
+                else -> m.value
+            }
+        }
+    }
+
+    private fun resolveVars(word: String, ctx: Ctx): String = resolveVarsFor(word, ctx.vars)
 
     /** The command changes files: it is not read-only, and it is a writer ([Assessment.writer]). */
     private fun markWrite(ctx: Ctx) { ctx.anyNonReadOnly = true; ctx.writes = true }
@@ -828,7 +943,24 @@ object CommandGuard {
             }
             "make", "cmake", "gradle", "gradlew", "mvn" -> ctx.anyNonReadOnly = true
             "reboot", "poweroff", "halt", "shutdown" -> { ctx.anyNonReadOnly = true; ctx.asks.add("restarts or powers off the phone") }
-            "kill", "killall", "pkill" -> { ctx.anyNonReadOnly = true; ctx.asks.add("ends running processes") }
+            "kill", "killall", "pkill" -> {
+                ctx.anyNonReadOnly = true
+                // Ending one named process (a PID, a job, a server started for the task) is routine. Ask only for broad
+                // ones: every process (-1, 0, a process group), by user, or by a name that would hit the shell, Python or
+                // Node as a whole, Termux, Aurora's bridge or Android itself.
+                // In Android's shell a PID can belong to any app or to Android itself: there every kill asks.
+                if (ctx.env.androidShell) ctx.asks.add("ends running processes")
+                else if (cmd == "kill" && args.lastOrNull() == "$") {
+                    // kill $(…): fine when the PID comes from a pid file or from pgrep -f for one script.
+                    val why = "ends running processes"
+                    val here = ctx.here()
+                    ctx.afterSubst = { sub, subArgs ->
+                        val fromFile = sub == "cat" && subArgs.size == 1 && subArgs[0].endsWith(".pid")
+                        val fromPgrep = sub == "pgrep" && narrowKill("pkill", subArgs, parseArgs(subArgs))
+                        if (!fromFile && !fromPgrep) { here?.let { ctx.evidence.putIfAbsent(why, it) }; ctx.asks.add(why) }
+                    }
+                } else if (!narrowKill(cmd, args, a)) ctx.asks.add("ends running processes")
+            }
             "crontab", "at", "atd", "termux-job-scheduler", "termux-sms-send", "termux-telephony-call", "termux-camera-photo", "termux-microphone-record",
             "termux-sms-list", "termux-contact-list", "termux-call-log", "termux-media-scan" -> {
                 ctx.anyNonReadOnly = true
@@ -879,12 +1011,83 @@ object CommandGuard {
         }
     }
 
+    private val SIGNAL = Regex("^-(\\d{1,2}|[A-Z]{2,8}|SIG[A-Z]{2,8})$")
+    private val PID_WORD = Regex("""^(\d{2,7}|%\d{0,3}|%%|%\+|%-|\$!|\$\{?[A-Za-z_][A-Za-z0-9_]*\}?|\$\(\s*cat\s+[^)\s]+\s*\)|`\s*cat\s+[^`\s]+\s*`)$""")
+    private val BROAD_NAMES = setOf(
+        "python", "python3", "python2", "node", "bash", "sh", "zsh", "dash", "java", "dalvikvm", "app_process", "termux", "com.termux",
+        "aurora", "com.aurora.agent", "bridge", "bridge.py", "system_server", "zygote", "zygote64", "surfaceflinger", "adbd", "shizuku",
+        "sshd", "init", "logd", "servicemanager", "su", "magisk", "magiskd", ".", ".*", "",
+    )
+
+    private fun narrowKill(cmd: String, args: List<String>, a: Args): Boolean {
+        if (cmd == "kill") {
+            var i = 0
+            val targets = ArrayList<String>()
+            while (i < args.size) {
+                val x = args[i]
+                when {
+                    x == "-s" || x == "-n" -> i += 2
+                    x == "-l" || x == "-L" -> return true // only lists signal names
+                    SIGNAL.matches(x) -> i++
+                    else -> { targets += x; i++ }
+                }
+            }
+            return targets.isNotEmpty() && targets.all { PID_WORD.matches(it) && it != "1" }
+        }
+        // pkill / killall: one specific pattern, no user or group selection, not a name that covers too much.
+        if (args.any { it == "-u" || it == "-U" || it == "-g" || it == "-G" || it.startsWith("--user") || it == "-P" || it == "-s" }) return false
+        val names = a.operands.filter { !it.startsWith("-") }
+        if (names.size != 1) return false
+        val n = names.first().lowercase().trim('"', '\'')
+        if (n in BROAD_NAMES || n.length < 4) return false
+        val words = n.split(' ', '/', '.', '-', '_').filter { it.isNotBlank() }
+        if (words.any { it in setOf("termux", "aurora", "bridge", "shizuku", "system_server", "zygote", "magisk") }) return false
+        // Only processes started from a script or program file of the task ("python server.py", "node dist/app.js",
+        // "./game-server"): a bare program or app name ("chrome", "com.android.chrome") may be another app's.
+        if (PACKAGE_LIKE.matches(n)) return false
+        return FILE_LIKE.containsMatchIn(n)
+    }
+
+    private val PACKAGE_LIKE = Regex("^[a-z][a-z0-9_]*(\\.[a-z0-9_]+){2,}(:[\\w.]+)?$")
+    private val FILE_LIKE = Regex("\\.(py|js|mjs|cjs|ts|sh|jar|rb|pl|php|lua|bin|out|elf|apk)\\b|(^|\\s)\\.{0,2}/[\\w.-]")
+
     private fun netWrite(cmd: String, args: List<String>, ctx: Ctx) {
         fun has(vararg f: String) = args.any { a -> f.any { a == it || a.startsWith("$it=") } }
         val method = args.indexOfFirst { it == "-X" || it == "--request" }.let { if (it >= 0 && it + 1 < args.size) args[it + 1].uppercase() else "" }
         val uploads = has("-d", "--data", "--data-raw", "--data-binary", "--data-urlencode", "-F", "--form", "-T", "--upload-file", "--post-data", "--post-file", "--body-data", "--body-file", "--json") ||
             method in setOf("POST", "PUT", "PATCH", "DELETE")
+        // A request to this phone (a dev server, a game's local API) or the home network sends nothing out of it.
+        val targets = args.filter { it.contains("://") || HOST_PORT.matches(it) }
+        if (uploads && targets.isNotEmpty() && targets.all { isLocalHost(hostOf(it)) }) return
         if (uploads) ctx.asks.add("sends data to a website ($cmd with a request body)")
+    }
+
+    private val HOST_PORT = Regex("""^[A-Za-z0-9.\-]+:\d{1,5}(/.*)?$|^\[[0-9a-fA-F:]+\](:\d{1,5})?(/.*)?$""")
+    private val URL_HOST = Regex("""\b(?:https?|wss?|ftp)://(?:[^@/\s'"]+@)?(\[[0-9a-fA-F:]+\]|[A-Za-z0-9.\-]+)""")
+    private val TUPLE_HOST = Regex("""\(\s*['"]([A-Za-z0-9.\-:]+)['"]\s*,\s*\d{1,5}\s*\)|\bhost\s*=\s*['"]([A-Za-z0-9.\-:]+)['"]""")
+
+    /** The host of a URL or host:port word. */
+    private fun hostOf(word: String): String {
+        val rest = word.substringAfter("://", word).substringAfter('@')
+        if (rest.startsWith("[")) return rest.substringBefore(']') + "]"
+        return rest.substringBefore('/').substringBefore('?').substringBefore('#').substringBefore(':')
+    }
+
+    /** This phone, or an address that only exists on the local network. */
+    internal fun isLocalHost(host: String): Boolean {
+        val h = host.lowercase().removeSuffix(".")
+        if (h == "localhost" || h.endsWith(".localhost") || h == "0.0.0.0" || h == "[::1]" || h == "::1" || h.endsWith(".local")) return true
+        val parts = h.split('.').mapNotNull { it.toIntOrNull() }
+        if (parts.size != 4 || h.count { it == '.' } != 3) return false
+        return parts[0] == 127 || parts[0] == 10 || (parts[0] == 192 && parts[1] == 168) || (parts[0] == 172 && parts[1] in 16..31) ||
+            (parts[0] == 169 && parts[1] == 254)
+    }
+
+    /** Every address the code names (URLs, ("host", port), host="…") is local, and it names at least one. */
+    private fun onlyLocalTargets(text: String): Boolean {
+        val hosts = URL_HOST.findAll(text).map { it.groupValues[1] }.toMutableList()
+        TUPLE_HOST.findAll(text).forEach { m -> hosts += m.groupValues[1].ifEmpty { m.groupValues[2] } }
+        return hosts.isNotEmpty() && hosts.all { isLocalHost(it) }
     }
 
     private fun looksLikePath(s: String): Boolean {
@@ -901,10 +1104,12 @@ object CommandGuard {
      * its whole text, several times per command, on the UI thread, and that was most of the time Aurora spent
      * reading a command. A hint list must never be stricter than the pattern: the rule tests compare both.
      */
-    private class Rule(val re: Regex, val why: String, val hints: List<String>) {
+    private class Rule(val re: Regex, val why: String, val hints: List<String>, val localOk: Boolean = false) {
         fun matches(text: String): Boolean = hints.any { text.contains(it) } && re.containsMatchIn(text)
     }
     private fun r(pattern: String, why: String, vararg hints: String) = Rule(Regex(pattern), why, hints.toList())
+    /** A network rule that doesn't apply when every address the code names is this phone or the local network. */
+    private fun rLocal(pattern: String, why: String, vararg hints: String) = Rule(Regex(pattern), why, hints.toList(), localOk = true)
 
     private val BLOCK_RULES = listOf(
         r("--no-preserve-root", "removes everything from the root of the file system", "--no-preserve-root"),
@@ -925,8 +1130,9 @@ object CommandGuard {
 
     private val ASK_RULES = listOf(
         r("""\b(curl|wget)\b[^\n|;]*\|\s*(sudo\s+)?(ba|z|da|k)?sh\b""", "runs a downloaded script without reading it", "curl", "wget"),
-        r("""\b(requests\.(post|put|patch|delete)|urllib\.request\.(urlopen|Request)|httpx\.(post|put|patch|delete)|http\.client|smtplib|ftplib|paramiko|socket\.socket|aiohttp\.ClientSession|fetch\s*\([^)]*method\s*:\s*['"](POST|PUT|PATCH|DELETE)|XMLHttpRequest)""", "contains code that sends data to the network", "requests.", "urllib.request", "httpx.", "http.client", "smtplib", "ftplib", "paramiko", "socket.socket", "aiohttp.ClientSession", "fetch", "XMLHttpRequest"),
-        r("""\b(boto3|google\.cloud|azure\.storage|dropbox\.Dropbox|telegram|discord\.|slack_sdk|tweepy)\b""", "contains code for an online account or cloud service", "boto3", "google.cloud", "azure.storage", "dropbox.Dropbox", "telegram", "discord.", "slack_sdk", "tweepy"),
+        rLocal("""\b(requests\.(post|put|patch|delete)|urllib\.request\.(urlopen|Request)|httpx\.(post|put|patch|delete)|http\.client|smtplib|ftplib|paramiko|socket\.socket|aiohttp\.ClientSession|fetch\s*\([^)]*method\s*:\s*['"](POST|PUT|PATCH|DELETE)|XMLHttpRequest)""", "contains code that sends data to the network", "requests.", "urllib.request", "httpx.", "http.client", "smtplib", "ftplib", "paramiko", "socket.socket", "aiohttp.ClientSession", "fetch", "XMLHttpRequest"),
+        // Only code that uses these services (an import or a client), not the word in a comment, a string or a file name.
+        r("""\b(import\s+(boto3|tweepy|slack_sdk|dropbox|telegram|discord)\b|from\s+(google\.cloud|azure\.storage|telegram|discord|slack_sdk|boto3|dropbox)\b|boto3\.(client|resource|Session)\b|dropbox\.Dropbox\b|telegram\.Bot\b|discord\.(Client|Bot)\b|slack_sdk\.\w|tweepy\.\w|require\(\s*['"](discord\.js|telegraf|node-telegram-bot-api|@slack/web-api|aws-sdk|@aws-sdk/[\w-]+|dropbox)['"]\s*\))""", "contains code for an online account or cloud service", "boto3", "google.cloud", "azure.storage", "dropbox", "telegram", "telegraf", "discord", "slack", "tweepy", "aws-sdk"),
         r("""\bsendTextMessage\b|\btermux-sms-send\b|\btermux-telephony-call\b|android\.intent\.action\.(SENDTO|CALL|DIAL)\b""", "sends a message or places a call", "sendTextMessage", "termux-sms-send", "termux-telephony-call", "android.intent.action."),
         r("""\b(shutil\.rmtree|os\.removedirs|rimraf|fs\.rmSync|fs\.rmdirSync|FileUtils\.rm_rf|rm_rf)\b[^\n]*(Path\.home\(\)|expanduser|os\.environ\[['"]HOME|getenv\(['"]HOME|\bHOME\b|process\.env\.HOME|getcwd|os\.getcwd|Path\.cwd)""", "deletes a folder tree that may be the home or current folder", "rmtree", "removedirs", "rimraf", "rmSync", "rmdirSync", "rm_rf"),
         r("""\b(git\s+push|git\s+remote\s+add|gh\s+(pr|issue|release|repo|gist)\s+(create|delete|merge|close|edit)|gh\s+api\s+-X\s*(POST|PUT|PATCH|DELETE))\b""", "changes something online (GitHub or a git remote)", "git", "gh"),
@@ -949,15 +1155,20 @@ object CommandGuard {
     private val SD_CARD_PATH = Regex("^/storage/[^/]+/.+")
 
     private fun scanText(text: String, ctx: Ctx) {
-        BLOCK_RULES.forEach { if (it.matches(text)) ctx.blocks.add(it.why) }
-        ASK_RULES.forEach { if (it.matches(text)) ctx.asks.add(it.why) }
+        BLOCK_RULES.forEach { if (it.matches(text)) { ctx.evidence.putIfAbsent(it.why, where(text, it.re)); ctx.blocks.add(it.why) } }
+        ASK_RULES.forEach {
+            if (it.matches(text) && !(it.localOk && onlyLocalTargets(text))) { ctx.evidence.putIfAbsent(it.why, where(text, it.re)); ctx.asks.add(it.why) }
+        }
         // Paths named anywhere in the text, including inside quotes and code. Computed only if a path is found.
         val mutatingText by lazy(LazyThreadSafetyMode.NONE) { ctx.opaque || MUTATE_WORDS.containsMatchIn(text) || MUTATING_CALLS.containsMatchIn(text) }
         fun addPath(raw: String) {
             val p = norm(raw, ctx.env, ctx.cwd) ?: return
             ctx.mentioned.add(p)
-            if (isOwnState(p, ctx.env) && mutatingText) ctx.blocks.add(ownStateWhy(p, ctx.env))
-            if (isOwnState(p, ctx.env) && OWN_APP_PATH.containsMatchIn(p)) ctx.blocks.add("touches Aurora's private data (API keys, undo backups)")
+            if (isOwnState(p, ctx.env) && mutatingText) { ctx.evidence.putIfAbsent(ownStateWhy(p, ctx.env), excerpt(raw)); ctx.blocks.add(ownStateWhy(p, ctx.env)) }
+            if (isOwnState(p, ctx.env) && OWN_APP_PATH.containsMatchIn(p)) {
+                ctx.evidence.putIfAbsent("touches Aurora's private data (API keys, undo backups)", excerpt(raw))
+                ctx.blocks.add("touches Aurora's private data (API keys, undo backups)")
+            }
         }
         // Preserve quoted paths, including spaces and parentheses. Do not rescan a fragment such as
         // /storage/emulated/0/EMHQ inside the real path /storage/emulated/0/EMHQ (1).
@@ -974,6 +1185,24 @@ object CommandGuard {
     private val PATH_RE = Regex(
         "(?<![\\w./" + DS + "~-])((?:~|" + DS + "(?:HOME|PREFIX|TMPDIR)|" + DS + "\\{(?:HOME|PREFIX|TMPDIR)\\})(?:/[^\\s'\"`;|&<>(){}\\\\,]*)?|/[A-Za-z0-9_.@+-][^\\s'\"`;|&<>(){}\\\\,]*)",
     )
+
+    /** Where [re] matched in [text]: the matched words, with the line number and the line when the text has several lines. */
+    private fun where(text: String, re: Regex): String {
+        val m = re.find(text) ?: return ""
+        if (!text.contains('\n')) return excerpt(m.value.ifBlank { text })
+        val lineNo = text.substring(0, m.range.first).count { it == '\n' } + 1
+        val start = text.lastIndexOf('\n', m.range.first - 1) + 1
+        val end = text.indexOf('\n', m.range.first).let { if (it < 0) text.length else it }
+        return excerpt("line $lineNo: " + text.substring(start, end).trim())
+    }
+
+    private val SPACES = Regex("\\s+")
+
+    /** One line, at most 160 characters, for a notice. */
+    private fun excerpt(s: String): String {
+        val one = s.replace("\r", "").replace('\n', ' ').replace(SPACES, " ").trim()
+        return if (one.length <= 160) one else one.take(157) + "…"
+    }
 
     private fun isOwnState(p: String, env: GuardEnv): Boolean =
         p == env.checkpointDir || p.startsWith(env.checkpointDir + "/") || OWN_DATA_DIR.containsMatchIn(p)
@@ -1096,6 +1325,8 @@ object CommandGuard {
     }
 
     private fun finish(ctx: Ctx, extra: List<String>): Assessment {
+        // A "$" with no command after it: treat as unknown.
+        ctx.afterSubst?.let { f -> ctx.afterSubst = null; f("", emptyList()) }
         val env = ctx.env
         val blocks = LinkedHashSet(ctx.blocks)
         val asks = LinkedHashSet(ctx.asks)
@@ -1152,6 +1383,7 @@ object CommandGuard {
             scripts = ctx.scripts.toList(),
             explicitRoots = collapse(explicit.filter { !isOwnState(it, env) }).take(MAX_ROOTS),
             writer = ctx.writes,
+            evidence = keep.map { ctx.evidence[shown[it]].orEmpty() },
         )
     }
 

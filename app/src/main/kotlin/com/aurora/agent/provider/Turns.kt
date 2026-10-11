@@ -48,7 +48,14 @@ fun toEntries(
     pdfInput: Boolean = true,
 ): List<Entry> {
     val out = mutableListOf<Entry>()
-    for (m in history) {
+    // After /compact the model gets the handover summary in place of everything before it.
+    val from = com.aurora.agent.model.lastCompactIndex(history)
+    for ((index, m) in history.withIndex()) {
+        if (index < from) continue
+        if (m.compact != null) {
+            out += Entry.User(listOf(Part.Text(com.aurora.agent.model.compactIntro(m.compact))))
+            continue
+        }
         if (m.role == Role.USER) {
             val parts = mutableListOf<Part>()
             m.note?.let { parts += Part.Text(it) }
@@ -121,7 +128,8 @@ fun toolResultText(b: ToolBlock): Pair<String, Boolean> {
     // Never changes after the call finishes (an undo is reported in the next user turn instead),
     // so the conversation prefix stays byte-identical and cacheable.
     val clipped = if (text.length > MAX_RESULT_CHARS) text.take(MAX_RESULT_CHARS) + "\n… output truncated" else text
-    return clipped to isError
+    val trailer = b.trailer
+    return (if (trailer.isNullOrBlank()) clipped else clipped + "\n\n" + trailer) to isError
 }
 
 /** Emit a ToolCallProgress roughly every this many characters of streamed arguments. */

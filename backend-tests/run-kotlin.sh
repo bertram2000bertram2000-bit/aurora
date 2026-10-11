@@ -7,7 +7,7 @@ cd "$project_dir"
 test_dir=${AURORA_TEST_CACHE:-${TMPDIR:-/tmp}/aurora-kotlin-tests}
 mkdir -p "$test_dir"
 only=${1:-}
-groups="safety search termux jobs governor directstore workspace phone reply reasoning plugins source attachments context approval loopguard"
+groups="safety search termux jobs governor directstore workspace phone reply reasoning plugins source attachments context approval loopguard cache chatsearch"
 if [ -n "$only" ] && ! printf '%s\n' $groups | grep -qx "$only"; then
   echo "unknown group: $only (groups: $groups)"
   exit 2
@@ -28,7 +28,7 @@ compile() { java -cp "$test_dir/*" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler -n
 src=app/src/main/kotlin/com/aurora/agent
 if want safety; then
   compile "$src"/safety/*.kt backend-tests/common/*.kt backend-tests/stubs/*.kt backend-tests/safety/*.kt -d "$test_dir/safety.jar"
-  for suite in CommandGuardTest ReadOnlyGuardTest CheckpointTest ExecSafetyTest SearchHintTest CheckpointEfficiencyTest CheckpointWideTest CheckpointSpeedTest; do
+  for suite in CommandGuardTest GuardPrecisionTest ReadOnlyGuardTest CheckpointTest ExecSafetyTest SearchHintTest CheckpointEfficiencyTest CheckpointWideTest CheckpointSpeedTest; do
     java -cp "$test_dir/safety.jar:$test_dir/*" "${suite}Kt"
   done
 fi
@@ -61,7 +61,7 @@ fi
 if want phone; then
   # Screen reading, the step language, Termux:API actions, the toolbox (ScreenUiTest) and the three tools against a scripted phone
   # (PhoneToolsTest). The real model, tool framework and tool files are compiled; AndroidPhoneBackend only has to compile here.
-  compile "$src/model/Model.kt" "$src/model/Providers.kt" "$src/model/ReasoningLevel.kt" "$src/provider/UsageMath.kt" "$src/tools/Tools.kt" "$src/tools/ScreenUi.kt" "$src/tools/PhoneActions.kt" "$src/tools/DeviceControl.kt" "$src/tools/PhoneTools.kt" "$src/tools/AndroidPhoneBackend.kt" backend-tests/phone/*.kt -d "$test_dir/phone.jar"
+  compile "$src/model/Model.kt" "$src/model/Providers.kt" "$src/model/ReasoningLevel.kt" "$src/provider/UsageMath.kt" "$src/tools/Tools.kt" "$src/tools/ScreenUi.kt" "$src/tools/BackgroundScreens.kt" "$src/tools/PhoneActions.kt" "$src/tools/DeviceControl.kt" "$src/tools/PhoneTools.kt" "$src/tools/AndroidPhoneBackend.kt" backend-tests/phone/*.kt -d "$test_dir/phone.jar"
   for suite in ScreenUiTest PhoneToolsTest; do java -cp "$test_dir/phone.jar:$test_dir/*" "${suite}Kt"; done
 fi
 if want reply; then
@@ -138,4 +138,16 @@ if want loopguard; then
   # The loop guard that replaced the 60-step cap: the same tool call 50 times in a row stops the run.
   compile "$src/session/LoopGuard.kt" backend-tests/loopguard/LoopGuardTest.kt -d "$test_dir/loopguard.jar"
   java -cp "$test_dir/loopguard.jar:$test_dir/*" LoopGuardTestKt
+fi
+if want cache; then
+  # Prompt cache: breakpoint placement for both request shapes, and the explanation of a miss (what changed between two requests).
+  compile "$src/session/CachePrint.kt" "$src/provider/CacheBreakpoints.kt" "$src/provider/Turns.kt" "$src/model/Model.kt" "$src/model/Providers.kt" "$src/model/ContextStats.kt" \
+    "$src/model/ReasoningLevel.kt" "$src/provider/UsageMath.kt" backend-tests/attachments/StubsAndroidNet.kt backend-tests/cache/CacheTest.kt -d "$test_dir/cache.jar"
+  java -cp "$test_dir/cache.jar:$test_dir/*" CacheTestKt
+fi
+if want chatsearch; then
+  # search_chats: documents from real chats, all/any/phrase/regex, accents, parts, tools, places, dates, chat scope, paging, output.
+  compile "$src/tools/ChatSearch.kt" "$src/model/Model.kt" "$src/model/Providers.kt" "$src/model/ReasoningLevel.kt" "$src/provider/UsageMath.kt" \
+    backend-tests/chatsearch/ChatSearchTest.kt -d "$test_dir/chatsearch.jar"
+  java -cp "$test_dir/chatsearch.jar:$test_dir/*" ChatSearchTestKt
 fi

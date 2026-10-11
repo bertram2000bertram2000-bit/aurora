@@ -4,6 +4,24 @@ An Android AI agent: chat with any model through your own API keys, and let it w
 
 ## Features
 
+**/compact, chat search, background playtesting, cache and safety fixes, speed (1.19.0)**
+- **/compact** has the model write a handover summary of the whole chat and continue from it. The summary is cached-cheap, and the old messages stay visible. **search_chats** lets the agent search, list and read your earlier chats, with phrase/regex/any matching, parts, tools, dates, folders and paging.
+- **Background screens** for playtesting:
+  - up to 4 hidden screens at once
+  - launch, with APK install
+  - burst pictures
+  - crash, ANR, frozen and black-screen checks with frame rates
+  - logcat and seeded fuzzing
+  - live thumbnails in the chat that you can tap to watch and touch
+- **Prompt cache:** OpenRouter routing is pinned and the breakpoint is placed correctly. Gateway usage numbers are no longer misread, and mid-run notes no longer drop the cached reasoning. Every miss is explained in the context sheet.
+- **Safety guard:** it checks before approval and before backgrounding. Every notice says what flagged it (command part or script line) and a safer way. It gives fewer false alarms for variables, loops, local servers and single-process kills.
+- **Speed:**
+  - R8-optimized release build
+  - reused HTTP connections, warmed while you type
+  - reads start while the reply streams
+  - incremental chat saves
+- Sheets close with a swipe. See [RELEASE-1.19.0.md](RELEASE-1.19.0.md).
+
 **Plugins (1.17.0)**
 - **Everything the runtime can draw or do is a plugin.** A plugin can now contribute a **page** (a small JSON vocabulary — cards, text, lists, switches, text fields, dropdowns, buttons, tables, images, rows, dividers — drawn by one renderer, with a broken page showing its problems instead of crashing); **quick actions** (chips above the composer that run its tools, with Copy-able results); **observing hooks** (onMessageSent, onAnswerRendered, onToolResult, onChatCreated run a tool in the background once the plugin's code has been approved — never blocking the chat); a **theme** (13 colour slots, applied to the whole app, restored to stock by safe mode or the boot window); and **model presets** (picker chips that set model + reasoning). Everything is validated inside the plugin: a page must parse and bind to the plugin's own settings and tools, colours must be hex, hooks and presets must name real tools and levels, and every manifest reference must point at a file in the same plugin — nothing can half-install.
 - **The source half:** new tools on the `~/aurora` checkout — source_status/read/search/diff (free), source_write/source_edit, source_revert, source_test and source_build (always asks, shows the diff, commits to an `aurora-ai-<time>` branch, dispatches the GitHub APK build and downloads it; failures land in `Downloads/aurora-build-errors.txt`). So a change the runtime cannot express can still be made by the AI, reviewed as a diff, tested and shipped.

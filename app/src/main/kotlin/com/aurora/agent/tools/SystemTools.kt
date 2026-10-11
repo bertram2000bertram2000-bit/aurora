@@ -101,6 +101,14 @@ class SystemTools(
             else -> null
         }
     }
+    override suspend fun precheck(call: ModelEvent.ToolCall): String? {
+        if (call.name != "run_system_command") return null
+        val a = args(call)
+        val command = a.optString("command")
+        if (command.isBlank()) return null
+        return safety.precheckSystem(command, a.optString("cwd").ifBlank { "/" }, safety.opts(a), a.optString("undo_command").isNotBlank())
+    }
+
     override fun runningSummary(call: ModelEvent.ToolCall): String = when (call.name) {
         "device_apps" -> "Listing installed apps"
         "device_capabilities" -> "Checking device access"

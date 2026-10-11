@@ -306,7 +306,9 @@ fun ToolCard(
                     qs.forEach { q -> Text("• " + q.question, style = MaterialTheme.typography.bodyMedium, color = Aurora.InkDim) }
                 } else {
                     SectionLabel("Arguments")
-                    CodeSurface(block.args)
+                    // Stored as the model sent it (compact); indented here, only when the card is opened.
+                    val shown = remember(block.args) { prettyJson(block.args) }
+                    CodeSurface(shown)
                 }
 
                 if (block.diff.isNotEmpty()) {
@@ -579,3 +581,7 @@ private fun ToolImages(images: List<com.aurora.agent.model.Attachment>, modifier
         }
     }
 }
+
+/** Indented JSON for reading, with "/" left as is (org.json writes it as "\/"). The text itself as it is when it isn't JSON. */
+private fun prettyJson(raw: String): String =
+    runCatching { org.json.JSONObject(raw.ifBlank { "{}" }).toString(2).replace("\\/", "/") }.getOrDefault(raw)

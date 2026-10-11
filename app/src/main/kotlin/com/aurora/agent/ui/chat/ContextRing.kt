@@ -114,7 +114,14 @@ private class Slice(val label: String, val tokens: Int, val color: Color)
  * and the most recent requests. [modelName] is the model the chat uses now.
  */
 @Composable
-fun ContextSheet(stats: ContextStats, modelName: String?, onDismiss: () -> Unit) {
+fun ContextSheet(
+    stats: ContextStats,
+    modelName: String?,
+    onDismiss: () -> Unit,
+    cacheNote: String? = null,
+    cacheNoteAt: Long = 0L,
+    onCompact: (() -> Unit)? = null,
+) {
     AuroraSheet(onDismiss = onDismiss) {
         Column(
             Modifier
@@ -129,7 +136,8 @@ fun ContextSheet(stats: ContextStats, modelName: String?, onDismiss: () -> Unit)
             }
 
             WindowCard(stats)
-            if (stats.requests > 0 && stats.inputTotal > 0) CacheCard(stats, modelName)
+            if (onCompact != null && stats.requests > 0) CompactCard(stats, onCompact)
+            if (stats.requests > 0 && stats.inputTotal > 0) CacheCard(stats, modelName, cacheNote, cacheNoteAt)
             if (stats.requests > 0) CostCard(stats)
             if (stats.recent.isNotEmpty()) RecentCard(stats)
 
@@ -139,6 +147,26 @@ fun ContextSheet(stats: ContextStats, modelName: String?, onDismiss: () -> Unit)
                 color = Aurora.InkFaint,
                 modifier = Modifier.padding(start = 4.dp, bottom = 12.dp),
             )
+        }
+    }
+}
+
+/** /compact from the sheet: what it does, and a button. Stronger wording once the window is getting full. */
+@Composable
+private fun CompactCard(s: ContextStats, onCompact: () -> Unit) {
+    SheetCard("Compact") {
+        Text(
+            when (s.level) {
+                ContextLevel.HOT, ContextLevel.WARM ->
+                    "The window is filling up. Compacting has the model write a handover summary of the whole chat and then work from it, so later requests are smaller, faster and cheaper."
+                ContextLevel.OK ->
+                    "Has the model write a handover summary of the chat and continue from it instead of the full history. You can also type /compact, optionally followed by what to keep in detail."
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = Aurora.InkDim,
+        )
+        androidx.compose.material3.TextButton(onClick = onCompact) {
+            Text("Compact now", color = if (s.level == ContextLevel.OK) Aurora.Cyan else Aurora.Amber)
         }
     }
 }
@@ -266,7 +294,7 @@ private fun StatRow(label: String, value: String, valueColor: Color = Aurora.Ink
 }
 
 @Composable
-private fun CacheCard(s: ContextStats, modelName: String?) {
+private fun CacheCard(s: ContextStats, modelName: String?, missNote: String?, missAt: Long) {
     val rate = s.cacheHitPercent
     val rateColor = when {
         s.cachedTotal == 0L -> Aurora.InkFaint
@@ -281,6 +309,15 @@ private fun CacheCard(s: ContextStats, modelName: String?) {
         val saved = s.savedUsd
         if (saved != null && saved > 0.0) {
             StatRow("Saved by the cache", "≈" + formatUsd(saved), Aurora.Mint)
+        }
+        if (missNote != null) {
+            val ago = ((System.currentTimeMillis() - missAt) / 60_000L).coerceAtLeast(0L)
+            Text(
+                "Last cache miss" + (if (ago == 0L) " (just now)" else " ($ago min ago)"),
+                style = MaterialTheme.typography.labelMedium,
+                color = Aurora.Amber,
+            )
+            Text(missNote, style = MaterialTheme.typography.bodySmall, color = Aurora.InkDim)
         }
         Text(
             "Cached tokens are billed at a fraction of the normal input price." +
