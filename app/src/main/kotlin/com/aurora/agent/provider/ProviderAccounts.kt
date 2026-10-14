@@ -54,7 +54,7 @@ object ProviderAccounts {
                 providerId == "openrouter" -> openRouter(baseUrl.trimEnd('/'), auth)
                 providerId == "cline" -> cline(baseUrl.trim().trimEnd('/').substringBefore("/api/v1"), auth)
                 providerId == "opencode-go" -> openCodeGo(baseUrl.trim().trimEnd('/'), auth)
-                providerId == "opencode" -> openCodeZen(auth)
+                providerId == "opencode" -> openCodeZen(baseUrl.trim().trimEnd('/'), auth)
                 balanceHost(baseUrl) == "deepseek" -> deepSeek(auth)
                 balanceHost(baseUrl) == "moonshot" -> moonshot(baseUrl, auth)
                 else -> AccountInfo(emptyList(), note = "This provider has no usage API; limits come from its responses.")
@@ -136,7 +136,7 @@ object ProviderAccounts {
 
     /** OpenCode Go: GET {base}/usage answers rolling (5 h), weekly and monthly windows. */
     private suspend fun openCodeGo(base: String, auth: Map<String, String>): AccountInfo {
-        val url = (if (base.isBlank()) "https://opencode.ai/zen/go/v1" else base) + "/usage"
+        val url = (if (base.isBlank()) "https://opencode.ai/inference/go/v1" else base) + "/usage"
         // The endpoint rejects unusual user agents, so it gets a browser's.
         val r = Net.request("GET", url, auth + mapOf("Accept" to "application/json", "User-Agent" to BROWSER_UA), timeoutMs = 20_000, maxBytes = 512 * 1024)
         if (r.code !in 200..299) {
@@ -155,9 +155,10 @@ object ProviderAccounts {
     }
 
     /** OpenCode Zen is pay-as-you-go; its balance isn't public yet, so try the same usage route and say so if it's missing. */
-    private suspend fun openCodeZen(auth: Map<String, String>): AccountInfo {
+    private suspend fun openCodeZen(base: String, auth: Map<String, String>): AccountInfo {
+        val url = (if (base.isBlank()) "https://opencode.ai/inference/v1" else base) + "/usage"
         val r = runCatching {
-            Net.request("GET", "https://opencode.ai/zen/v1/usage", auth + mapOf("Accept" to "application/json", "User-Agent" to BROWSER_UA), timeoutMs = 15_000, maxBytes = 256 * 1024)
+            Net.request("GET", url, auth + mapOf("Accept" to "application/json", "User-Agent" to BROWSER_UA), timeoutMs = 15_000, maxBytes = 256 * 1024)
         }.getOrNull()
         if (r != null && r.code in 200..299) {
             val json = runCatching { JSONObject(r.text()) }.getOrNull()

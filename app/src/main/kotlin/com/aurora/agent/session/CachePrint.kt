@@ -87,6 +87,22 @@ object CachePrint {
         return RequestPrint(at, modelKey, fnv(systemPrompt), fnv(toolSignature), hashes, labels, compat, ttlMs, sizes = sizes, endsWithPictures = pictures)
     }
 
+    private val ID_PREFIX = Regex("^[A-Za-z]{1,16}[-_]")
+    private val UUID = Regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+
+    /**
+     * The form of a reply id without its unique part: "chatcmpl-" + 24 characters, a bare UUID, and so on. Two replies of the
+     * same server must give the same shape, so only a leading word and its separator count as prefix. The random part after
+     * it often starts with letters of its own ("chatcmpl-RG…", "chatcmpl-RN…"); counting those as prefix made every pair of
+     * replies look like two different servers and blamed the gateway for misses it had not caused.
+     */
+    fun idShape(id: String): String {
+        if (UUID.matches(id)) return "uuid"
+        val prefix = ID_PREFIX.find(id)?.value.orEmpty()
+        val rest = id.substring(prefix.length)
+        return prefix + if (UUID.matches(rest)) "uuid" else "#${rest.length}"
+    }
+
     /** About how many characters [m] adds to a request. */
     private fun size(m: ChatMessage): Long {
         var n = m.text.length.toLong() + (m.note?.length ?: 0) + (m.compact?.length ?: 0) + (m.reasoningContent?.length ?: 0)
@@ -261,8 +277,9 @@ object CachePrint {
         }
         return CacheMiss(
             "provider",
-            "Nothing in the request changed before the new part, so the provider did not find its own cache: the request was probably sent " +
-                "to another server, or the cache was evicted early. Aurora pins the chat to one route where the provider allows it.",
+            "Aurora's request is identical up to the new part (model, reasoning setting, system prompt, tools and every earlier message " +
+                "were compared), so this miss is on the provider's side: the request was probably served by another server, or the cache " +
+                "was evicted early. Aurora pins the chat to one route where the provider allows it, but a gateway decides in the end.",
             at,
         )
     }

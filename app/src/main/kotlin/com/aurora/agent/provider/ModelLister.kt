@@ -156,14 +156,42 @@ object ModelLister {
             }
         }
         val passFeed = entries("clinePass")
-        val pass = if (passFeed.isNotEmpty()) {
-            passFeed.map { (id, name, d) -> build(id, name, d, free = false) }
-        } else {
-            CLINE_PASS_KNOWN.values.map { build(it.id, it.name, null, free = false) }
-        }
+        val pass = withClinePassDev(
+            if (passFeed.isNotEmpty()) {
+                passFeed.map { (id, name, d) -> build(id, name, d, free = false) }
+            } else {
+                CLINE_PASS_KNOWN.values.map { build(it.id, it.name, null, free = false) }
+            },
+        )
         val free = entries("free").filterNot { (id, _, _) -> pass.any { it.id == id } }
             .map { (id, name, d) -> build(id, name, d, free = true) }
         return pass to free
+    }
+
+    /**
+     * ClinePass models: whatever the app's built-in table leaves out comes from models.dev's
+     * "cline-pass" provider, which lists the same ids. Its modalities decide whether an image (or
+     * video, audio, PDF) may be attached; its prices are the pay-per-token reference the Usage
+     * screen shows as "API value" when OpenRouter has no entry for the model.
+     */
+    private suspend fun withClinePassDev(models: List<ModelInfo>): List<ModelInfo> {
+        val catalog = modelsDevProvider("cline-pass") ?: return models
+        return models.map { m ->
+            val md = catalog.optJSONObject(m.id) ?: return@map m
+            val inputs = md.optJSONObject("modalities")?.optJSONArray("input")?.let { modalitySet(it) }
+            val limit = md.optJSONObject("limit")
+            val cost = md.optJSONObject("cost")
+            fun price(key: String): Double? = cost?.let { c -> if (c.has(key) && !c.isNull(key)) c.optDouble(key, 0.0) else null }
+            m.copy(
+                contextTokens = m.contextTokens ?: limit?.optInt("context", 0)?.takeIf { it > 0 },
+                maxOutputTokens = m.maxOutputTokens ?: limit?.optInt("output", 0)?.takeIf { it > 0 },
+                inputs = inputs ?: m.inputs,
+                refInputPerM = m.refInputPerM ?: price("input")?.takeIf { it > 0.0 },
+                refOutputPerM = m.refOutputPerM ?: price("output")?.takeIf { it > 0.0 },
+                refCacheReadPerM = m.refCacheReadPerM ?: price("cache_read")?.takeIf { it > 0.0 },
+                refCacheWritePerM = m.refCacheWritePerM ?: price("cache_write")?.takeIf { it > 0.0 },
+            )
+        }
     }
 
     /** Identifies this app to Cline's API the way its own clients do. */
@@ -174,22 +202,28 @@ object ModelLister {
         "X-PLATFORM" to "android",
     )
 
-    /** ClinePass models as of this release (from Cline's own catalog); the live feed takes precedence. */
+    /**
+     * ClinePass models as of this release (from Cline's own catalog); the live feed takes precedence.
+     * The input sets mirror models.dev's "cline-pass" provider, which lists the same ids. Several of
+     * these models take images (Qwen3.8 Max, Kimi K3, MiniMax-M3, Qwen3.7 Plus, GLM-5.3-Flash,
+     * DeepSeek V4.1 Flash, Muse Spark 1.3 Contributor, MiMo-V2.5/V2.6); calling them text-only is what
+     * made the attach check refuse every image with "has no image input".
+     */
     private val CLINE_PASS_KNOWN: Map<String, ModelInfo> = listOf(
-        Triple("cline-pass/mimo-v2.6-flash", "MiMo-V2.6-Flash", Triple(1_050_000, 131_072, true)),
-        Triple("cline-pass/mimo-v2.6-pro", "MiMo-V2.6-Pro", Triple(1_050_000, 131_072, true)),
-        Triple("cline-pass/glm-5.3", "GLM-5.3", Triple(1_048_576, 131_072, false)),
-        Triple("cline-pass/glm-5.3-flash", "GLM-5.3-Flash", Triple(1_048_576, 131_072, false)),
-        Triple("cline-pass/kimi-k3", "Kimi K3", Triple(1_048_576, 131_072, false)),
-        Triple("cline-pass/deepseek-v4-pro", "DeepSeek V4 Pro", Triple(1_048_576, 131_072, false)),
-        Triple("cline-pass/deepseek-v4.1-flash", "DeepSeek V4.1 Flash", Triple(1_048_576, 131_072, false)),
-        Triple("cline-pass/qwen3.8-max", "Qwen3.8 Max", Triple(1_000_000, 65_536, false)),
-        Triple("cline-pass/qwen3.7-max", "Qwen3.7 Max", Triple(1_000_000, 131_072, false)),
-        Triple("cline-pass/qwen3.7-plus", "Qwen3.7 Plus", Triple(1_000_000, 131_072, false)),
-        Triple("cline-pass/minimax-m3", "MiniMax-M3", Triple(1_048_576, 131_072, false)),
-        Triple("cline-pass/muse-spark-1.3-contributor", "Muse Spark 1.3 Contributor", Triple(1_048_576, 131_072, false)),
-        Triple("cline-pass/mimo-v2.5-pro", "MiMo-V2.5-Pro", Triple(1_050_000, 131_072, false)),
-        Triple("cline-pass/mimo-v2.5", "MiMo-V2.5", Triple(1_050_000, 131_072, true)),
+        Triple("cline-pass/mimo-v2.6-flash", "MiMo-V2.6-Flash", Triple(1_050_000, 131_072, setOf(Modality.TEXT, Modality.IMAGE, Modality.AUDIO, Modality.VIDEO))),
+        Triple("cline-pass/mimo-v2.6-pro", "MiMo-V2.6-Pro", Triple(1_050_000, 131_072, setOf(Modality.TEXT, Modality.IMAGE, Modality.AUDIO, Modality.VIDEO))),
+        Triple("cline-pass/glm-5.3", "GLM-5.3", Triple(1_048_576, 131_072, setOf(Modality.TEXT))),
+        Triple("cline-pass/glm-5.3-flash", "GLM-5.3-Flash", Triple(1_048_576, 131_072, setOf(Modality.TEXT, Modality.IMAGE, Modality.VIDEO, Modality.PDF))),
+        Triple("cline-pass/kimi-k3", "Kimi K3", Triple(1_048_576, 131_072, setOf(Modality.TEXT, Modality.IMAGE, Modality.VIDEO))),
+        Triple("cline-pass/deepseek-v4-pro", "DeepSeek V4 Pro", Triple(1_048_576, 131_072, setOf(Modality.TEXT))),
+        Triple("cline-pass/deepseek-v4.1-flash", "DeepSeek V4.1 Flash", Triple(1_048_576, 131_072, setOf(Modality.TEXT, Modality.IMAGE))),
+        Triple("cline-pass/qwen3.8-max", "Qwen3.8 Max", Triple(1_000_000, 131_072, setOf(Modality.TEXT, Modality.IMAGE, Modality.VIDEO, Modality.PDF))),
+        Triple("cline-pass/qwen3.7-max", "Qwen3.7 Max", Triple(1_000_000, 131_072, setOf(Modality.TEXT))),
+        Triple("cline-pass/qwen3.7-plus", "Qwen3.7 Plus", Triple(1_000_000, 131_072, setOf(Modality.TEXT, Modality.IMAGE, Modality.VIDEO))),
+        Triple("cline-pass/minimax-m3", "MiniMax-M3", Triple(1_048_576, 131_072, setOf(Modality.TEXT, Modality.IMAGE, Modality.VIDEO))),
+        Triple("cline-pass/muse-spark-1.3-contributor", "Muse Spark 1.3 Contributor", Triple(1_048_576, 131_072, setOf(Modality.TEXT, Modality.IMAGE, Modality.VIDEO, Modality.PDF, Modality.AUDIO))),
+        Triple("cline-pass/mimo-v2.5-pro", "MiMo-V2.5-Pro", Triple(1_050_000, 131_072, setOf(Modality.TEXT))),
+        Triple("cline-pass/mimo-v2.5", "MiMo-V2.5", Triple(1_050_000, 131_072, setOf(Modality.TEXT, Modality.IMAGE, Modality.AUDIO, Modality.VIDEO))),
     ).associate { (id, name, spec) ->
         id to ModelInfo(
             id = id,
@@ -197,7 +231,7 @@ object ModelLister {
             providerId = "cline",
             contextTokens = spec.first,
             maxOutputTokens = spec.second,
-            inputs = if (spec.third) setOf(Modality.TEXT, Modality.IMAGE, Modality.AUDIO, Modality.VIDEO) else setOf(Modality.TEXT),
+            inputs = spec.third,
         )
     }
 

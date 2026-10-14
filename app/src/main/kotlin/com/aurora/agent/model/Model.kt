@@ -174,6 +174,10 @@ data class ChatUiState(
     val retryStatus: String? = null,
     /** Model this chat uses instead of the app-wide selection (subagents, or picked in a subagent chat). */
     val modelOverride: ModelInfo? = null,
+    /** Permission mode this chat uses instead of its workspace's; the mode chip sets it for this chat only. */
+    val permissionMode: PermissionMode? = null,
+    /** Reasoning level this chat uses instead of the app-wide default; the chip sets it for this chat only. */
+    val reasoningOverride: ReasoningLevel? = null,
     /** One-off message from the app shown above the composer (e.g. what a rewind restored). */
     val notice: String? = null,
     /** Why the last request read much less from the prompt cache than the one before it (see CachePrint), if it did. */

@@ -202,12 +202,12 @@ class SettingsStore(context: Context) {
     private fun load(): Settings {
         val prompts = prefs.getString("prompts", null)?.let { parsePrompts(it) }?.takeIf { it.isNotEmpty() }
             ?: listOf(PromptProfile("default", "Default", DEFAULT_PROMPT))
-        val baseUrls = prefs.getString("baseUrls", null)?.let { raw ->
+        val baseUrls = (prefs.getString("baseUrls", null)?.let { raw ->
             runCatching {
                 val o = JSONObject(raw)
                 o.keys().asSequence().associateWith { k -> o.getString(k) }
             }.getOrNull()
-        } ?: emptyMap()
+        } ?: emptyMap()).mapValues { (_, v) -> migrateBaseUrl(v) }
         val selected = prefs.getString("selectedModel", null)?.let { raw ->
             runCatching { modelFromJson(JSONObject(raw)) }.getOrNull()
         }
@@ -236,6 +236,16 @@ class SettingsStore(context: Context) {
             perfMode = com.aurora.agent.service.PerfMode.parse(prefs.getString("perfMode", null)).name,
             reasoning = ReasoningLevel.parse(prefs.getString("reasoning", null)),
         )
+    }
+
+    /**
+     * 1.19.4: OpenCode moved its gateways from `…/zen/…` to `…/inference/…`. A saved override that is
+     * exactly one of the old default URLs is remapped on load; anything typed differently stays.
+     */
+    private fun migrateBaseUrl(url: String): String = when (url.trim().trimEnd('/')) {
+        "https://opencode.ai/zen/v1" -> "https://opencode.ai/inference/v1"
+        "https://opencode.ai/zen/go/v1" -> "https://opencode.ai/inference/go/v1"
+        else -> url
     }
 
     private fun persist(s: Settings) {

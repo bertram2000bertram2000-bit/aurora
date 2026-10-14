@@ -206,6 +206,8 @@ class SessionManager(
                 parentChatId = loaded.parentId,
                 projectId = project?.id,
                 modelOverride = project?.model,
+                permissionMode = loaded.permissionMode,
+                reasoningOverride = loaded.reasoningOverride,
                 messages = loaded.messages,
             ),
         ).also { it.reattachJobs() }
@@ -224,6 +226,10 @@ class SessionManager(
         ChatSession(this, initial).also { synchronized(sessions) { sessions[it.id] = it } }
 
     fun session(id: String): ChatSession? = synchronized(sessions) { sessions[id] }
+
+    /** Live chats whose parent is [parentId] — the subagents currently acting for that chat. */
+    fun subagentSessions(parentId: String): List<ChatSession> =
+        synchronized(sessions) { sessions.values.filter { it.state.value.parentChatId == parentId } }
 
     // ---------------------------------------------------------------- navigation
 
@@ -452,6 +458,10 @@ class SessionManager(
                 workspaceId = parent.state.value.workspaceId,
                 projectId = parent.state.value.projectId,
                 modelOverride = model,
+                // The subagent acts for its parent chat: it starts in the parent's mode and level, and setMode keeps
+                // it in step while it runs.
+                permissionMode = parent.currentMode(),
+                reasoningOverride = parent.state.value.reasoningOverride,
             ),
         )
         try {

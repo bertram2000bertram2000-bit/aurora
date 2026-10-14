@@ -71,14 +71,25 @@ fun main() = runBlocking<Unit> {
 
     // 3. ...while the old withContext form only returns after the whole walk (the thread was busy the whole time).
     run {
-        val job = launch { withContext(Dispatchers.IO) { DirectFiles.walk(root, Int.MAX_VALUE) } }
-        delay(maxOf(5L, full / 10))
+        // Warm walk measured here: the cold first walk can be several times slower than a warm one on a busy phone,
+        // and the walk below runs warm — comparing it against the cold number was flaky.
+        val tWarm = now()
+        DirectFiles.walk(root, Int.MAX_VALUE)
+        val warm = now() - tWarm
+        val done = AtomicBoolean(false)
+        val job = launch { withContext(Dispatchers.IO) { DirectFiles.walk(root, Int.MAX_VALUE); done.set(true) } }
+        delay(maxOf(5L, warm / 10))
         val at = now()
         job.cancel()
+        val stillWalking = !done.get()
         job.join()
         val waited = now() - at
         println("   (info) old form: Stop returned after $waited ms (the walk ran on regardless)")
-        ok("the old form really does run on after Stop (what this fix is for)", waited > full / 4 || full < 60, "$waited ms of $full")
+        ok(
+            "the old form really does run on after Stop (what this fix is for)",
+            (stillWalking && waited > maxOf(40L, warm / 4)) || warm < 60,
+            "$waited ms of a $warm ms warm walk (the cold first walk was $full ms)",
+        )
     }
 
     // 4. A content search: after Stop, the worker threads stop opening files.

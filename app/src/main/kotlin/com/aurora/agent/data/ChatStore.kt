@@ -3,6 +3,8 @@ package com.aurora.agent.data
 import android.content.Context
 import com.aurora.agent.model.ChatMessage
 import com.aurora.agent.model.ChatSummary
+import com.aurora.agent.model.PermissionMode
+import com.aurora.agent.model.ReasoningLevel
 import com.aurora.agent.model.Role
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -16,7 +18,16 @@ import java.io.File
  * Saved conversations, one JSON file each in app-private storage, plus a small index for the list.
  * All methods do file IO; call them off the main thread.
  */
-data class LoadedChat(val messages: List<ChatMessage>, val workspaceId: String?, val parentId: String?, val projectId: String? = null)
+data class LoadedChat(
+    val messages: List<ChatMessage>,
+    val workspaceId: String?,
+    val parentId: String?,
+    val projectId: String? = null,
+    /** The chat's own permission mode, when it chose one over its workspace's. */
+    val permissionMode: PermissionMode? = null,
+    /** The chat's own reasoning level, when it chose one over the app-wide default. */
+    val reasoningOverride: ReasoningLevel? = null,
+)
 
 class ChatStore(context: Context) {
     private val dir = File(context.applicationContext.filesDir, "chats").apply { mkdirs() }
@@ -43,6 +54,8 @@ class ChatStore(context: Context) {
         titlePrefix: String = "",
         parentId: String? = null,
         projectId: String? = null,
+        permissionMode: PermissionMode? = null,
+        reasoningOverride: ReasoningLevel? = null,
         memo: MutableMap<ChatMessage, String>? = null,
     ) {
         if (messages.none { it.role == Role.USER }) return
@@ -58,6 +71,8 @@ class ChatStore(context: Context) {
         workspaceId?.let { sb.append(",\"workspace\":").append(JSONObject.quote(it)) }
         parentId?.let { sb.append(",\"parent\":").append(JSONObject.quote(it)) }
         projectId?.let { sb.append(",\"project\":").append(JSONObject.quote(it)) }
+        permissionMode?.let { sb.append(",\"mode\":").append(JSONObject.quote(it.name)) }
+        reasoningOverride?.let { sb.append(",\"reasoning\":").append(JSONObject.quote(it.id)) }
         sb.append(",\"messages\":[")
         messages.forEachIndexed { i, m ->
             if (i > 0) sb.append(',')
@@ -82,6 +97,8 @@ class ChatStore(context: Context) {
             workspaceId = if (o.has("workspace")) o.getString("workspace") else null,
             parentId = if (o.has("parent")) o.getString("parent") else null,
             projectId = if (o.has("project")) o.getString("project") else null,
+            permissionMode = if (o.has("mode")) runCatching { PermissionMode.valueOf(o.getString("mode")) }.getOrNull() else null,
+            reasoningOverride = if (o.has("reasoning")) ReasoningLevel.parse(o.getString("reasoning")) else null,
         )
     }.getOrNull()
 

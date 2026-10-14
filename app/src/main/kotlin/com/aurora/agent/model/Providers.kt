@@ -49,13 +49,16 @@ object Providers {
             "google", "Google Gemini", "Gemini through its OpenAI-compatible endpoint",
             "https://generativelanguage.googleapis.com/v1beta/openai", ApiFormat.OPENAI, "aistudio.google.com/apikey",
         ),
+        // OpenCode moved its gateways behind /inference. The old /zen prefix still answers /models, but
+        // the per-model routes (Gemini's /models/{id}:streamGenerateContent) fall through to the website's
+        // 404 page there — that is the "Wrong base URL" 404 in chats.
         ProviderPreset(
             "opencode", "OpenCode Zen", "OpenCode's pay-as-you-go model gateway",
-            "https://opencode.ai/zen/v1", ApiFormat.OPENAI, "opencode.ai/auth",
+            "https://opencode.ai/inference/v1", ApiFormat.OPENAI, "opencode.ai/auth",
         ),
         ProviderPreset(
             "opencode-go", "OpenCode Go", "OpenCode's subscription plan with open models",
-            "https://opencode.ai/zen/go/v1", ApiFormat.OPENAI, "opencode.ai/auth",
+            "https://opencode.ai/inference/go/v1", ApiFormat.OPENAI, "opencode.ai/auth",
         ),
         ProviderPreset(
             "cline", "Cline", "ClinePass subscription models (no per-token cost) plus Cline's pay-per-token catalog",

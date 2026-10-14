@@ -259,6 +259,8 @@ fun ChatScreen(
     val project = projects.firstOrNull { it.id == state.projectId }
     val clipboard = LocalClipboardManager.current
     val model = state.modelOverride ?: settings.selectedModel
+    // This chat's own reasoning level, or the app-wide default until the chip picks one for it.
+    val reasoning = state.reasoningOverride ?: settings.reasoning
     // How full the model's context is, from what the provider reported for each request (see ContextStats).
     // The ring describes this chat: the model of its latest reply (its window size and prices), not whichever model is
     // selected now. Before the first reply, or when that model is no longer listed, the selected model stands in.
@@ -282,7 +284,8 @@ fun ChatScreen(
         )
     }
     val workspace = wsState.workspaces.firstOrNull { it.id == state.workspaceId }
-    val mode = workspace?.mode ?: demoMode
+    // This chat's own mode first (the chip sets it per chat), then its workspace's, then the default.
+    val mode = state.permissionMode ?: workspace?.mode ?: demoMode
     val isDemo = model?.providerId == Providers.DEMO.id
 
     // Plugin surfaces: quick-action chips over the composer and the model-picker presets. Both read
@@ -452,7 +455,7 @@ fun ChatScreen(
             showMode = workspace != null || isDemo,
             running = state.running,
             onModel = { showPicker = true },
-            reasoning = settings.reasoning,
+            reasoning = reasoning,
             onReasoning = vm::setReasoning,
             onMode = vm::setMode,
             onEmergencyStop = vm::emergencyStop,
@@ -763,7 +766,7 @@ private fun ComposerToolbar(
             glow = if (model == null) Aurora.Amber else null,
         )
 
-        // How hard the model thinks. Changes apply from the next message; each provider gets the fields its API calls this.
+        // How hard the model thinks. Changes apply to this chat only, from its next request on; each provider gets the fields its API calls this.
         if (model != null && model.providerId != Providers.DEMO.id) Box {
             ToolbarChip(
                 label = "Reasoning: " + reasoning.label,

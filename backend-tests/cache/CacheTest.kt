@@ -138,6 +138,22 @@ fun main() {
     ok("an unknown upstream is not a route miss", CachePrint.diagnose(onA.copy(route = null), true, onB, 269_000, 29_000)?.kind == "provider")
     ok("a changed message still outranks the route (Aurora's own bug first)", CachePrint.diagnose(onA, true, CachePrint.of(listOf(user("u1", "other")) + h2.drop(1), "SYS", "TOOLS", "p|m", t0 + 1, false, 300_000L).copy(route = stackB), 269_000, 29_000)?.kind == "message")
 
+    // ---- the shape of a reply id never contains its random part (the 1.19.2 bug: "chatcmpl-RG…" and "chatcmpl-RN…" looked like two servers)
+    val idA = "chatcmpl-RGabcdefghijklmnopqrstuv"
+    val idB = "chatcmpl-RN1234567890abcdefghijkl"
+    ok("two ids of one server have one shape, whatever letters their random part starts with", CachePrint.idShape(idA) == "chatcmpl-#24" && CachePrint.idShape(idB) == "chatcmpl-#24", listOf(CachePrint.idShape(idA), CachePrint.idShape(idB)))
+    ok("a different id length is a different shape", CachePrint.idShape("chatcmpl-" + "x".repeat(29)) != CachePrint.idShape(idA))
+    ok("a bare UUID is a UUID, even when it starts with hex letters and a dash follows", CachePrint.idShape("abcdefab-1234-4d5e-8f90-1234567890ab") == "uuid" && CachePrint.idShape("3f2a1c9e-1b2c-4d5e-8f90-1234567890ab") == "uuid")
+    ok("a prefixed UUID keeps its prefix", CachePrint.idShape("resp_3f2a1c9e-1b2c-4d5e-8f90-1234567890ab") == "resp_uuid", CachePrint.idShape("resp_3f2a1c9e-1b2c-4d5e-8f90-1234567890ab"))
+    ok("an id without a prefix is only its length", CachePrint.idShape("A1b2C3d4E5f6A1b2C3d4E5f6A1b2C3d4E5f6") == "#36", CachePrint.idShape("A1b2C3d4E5f6A1b2C3d4E5f6A1b2C3d4E5f6"))
+    val sameStackA = "model deepseek-v4.1-flash · id ${CachePrint.idShape(idA)} · usage details.cached_tokens,prompt_cache_hit_tokens,prompt_tokens,prompt_tokens_details"
+    val sameStackB = "model deepseek-v4.1-flash · id ${CachePrint.idShape(idB)} · usage details.cached_tokens,prompt_cache_hit_tokens,prompt_tokens,prompt_tokens_details"
+    val fullMiss = CachePrint.diagnose(
+        CachePrint.of(h1, "SYS", "TOOLS", "p|m", t0, false, 300_000L).copy(route = sameStackA), true,
+        CachePrint.of(h2, "SYS", "TOOLS", "p|m", t0 + 5_000L, false, 300_000L).copy(route = sameStackB), 269_000, 0,
+    )
+    ok("a full miss on the same upstream is not blamed on a route change (the screenshot case)", fullMiss?.kind == "provider" && fullMiss.text.contains("identical"), fullMiss)
+
     // ---- where the cache stopped, and whether the request ended with tool pictures
     val pic = Attachment("i1", "file:///shot.jpg", "shot.jpg", "image/jpeg", 10, AttachmentKind.IMAGE)
     val big = listOf(user("u1", "x".repeat(1_000)), reply("a1", tool("c1", "read_file", "y".repeat(50_000))), reply("a2", tool("c2", "screen", "z").copy(images = listOf(pic))))

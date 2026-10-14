@@ -717,8 +717,8 @@ private fun ReasoningCard(
             color = Aurora.InkFaint,
         )
         Text(
-            "Applies from the next message, for every model. A level a model does not accept is lowered one step and tried again " +
-                "(see the Debug log). Claude thinks only when Show thinking is on or a level is chosen here.",
+            "The default for every chat; a chat's own Reasoning chip overrides it for that chat only. A level a model does not " +
+                "accept is lowered one step and tried again (see the Debug log). Claude thinks only when Show thinking is on or a level chosen here.",
             style = MaterialTheme.typography.bodySmall,
             color = Aurora.InkFaint,
         )

@@ -10,6 +10,7 @@ import com.aurora.agent.model.ReasoningLevel
 import com.aurora.agent.model.Usage
 import com.aurora.agent.model.modelKeyOf
 import com.aurora.agent.model.newId
+import com.aurora.agent.session.CachePrint
 import com.aurora.agent.tools.ToolSpec
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -179,7 +180,7 @@ class OpenAiCompatProvider(
                 throw streamError("${preset.name} · ${model.id}", obj, err.optInt("code", 0).takeIf { it > 0 })
             }
             if (routeModel == null) routeModel = obj.str("model")
-            if (routeId == null) routeId = obj.str("id")?.let { idShape(it) }
+            if (routeId == null) routeId = obj.str("id")?.let { CachePrint.idShape(it) }
             if (routeProvider == null) routeProvider = obj.str("provider")
             // Some gateways send usage more than once (and a later copy may leave the cache fields out): keep the largest of each.
             obj.optJSONObject("usage")?.let { u ->
@@ -247,14 +248,6 @@ class OpenAiCompatProvider(
             emit(ModelEvent.ToolCall(id, call.name, call.args.toString().ifBlank { "{}" }))
         }
     }.flowOn(Dispatchers.IO)
-
-    /** The form of a reply id without the unique part: "chatcmpl-" + 29 characters, a bare UUID, and so on. */
-    private fun idShape(id: String): String {
-        val prefix = id.takeWhile { it.isLetter() || it == '-' || it == '_' }.take(16)
-        val rest = id.length - prefix.length
-        val uuid = Regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$").matches(id.removePrefix(prefix))
-        return prefix + if (uuid) "uuid" else "#$rest"
-    }
 
     private fun mergeUsage(a: Usage?, b: Usage): Usage = if (a == null) b else Usage(
         input = maxOf(a.input, b.input),

@@ -157,7 +157,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     }
     fun stop() = session.stop()
 
-    /** Kill switch: stops this chat and every other running one, and drops this chat's folder to Read-only. */
+    /** Kill switch: stops this chat and every other running one, and puts this chat in Read-only. */
     fun emergencyStop() {
         mgr.activity.value.keys.forEach { id -> mgr.session(id)?.stop() }
         session.stop()
@@ -219,10 +219,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     fun removeWorkspace(id: String) = mgr.removeWorkspace(id)
 
-    fun setMode(mode: PermissionMode) {
-        val ws = session.workspace()
-        if (ws != null) workspaceStore.setMode(ws.id, mode) else mgr.setDemoMode(mode)
-    }
+    /** Sets the mode for this chat only (its live subagents follow it); other chats keep their own. */
+    fun setMode(mode: PermissionMode) = session.setMode(mode)
 
     /** A subagent chat keeps its own model; everywhere else the pick becomes the app-wide default. */
     fun selectModel(model: ModelInfo) {
@@ -231,8 +229,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setActivePrompt(id: String) = store.setActivePrompt(id)
 
-    /** How hard models think; used from the next request on. */
-    fun setReasoning(level: com.aurora.agent.model.ReasoningLevel) = store.setReasoning(level)
+    /** How hard this chat's model thinks; kept for this chat only, used from its next request on. */
+    fun setReasoning(level: com.aurora.agent.model.ReasoningLevel) = session.setReasoningOverride(level)
 
     fun refreshModels(providerId: String) {
         viewModelScope.launch { repo.refresh(providerId) }

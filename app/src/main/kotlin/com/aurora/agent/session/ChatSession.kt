@@ -14,6 +14,7 @@ import com.aurora.agent.model.ModelInfo
 import com.aurora.agent.model.PermissionMode
 import com.aurora.agent.model.Providers
 import com.aurora.agent.model.QueuedSteer
+import com.aurora.agent.model.ReasoningLevel
 import com.aurora.agent.model.Role
 import com.aurora.agent.model.TextBlock
 import com.aurora.agent.model.ThinkingBlock
@@ -206,10 +207,22 @@ class ChatSession internal constructor(
 
     fun workspace(): Workspace? = mgr.workspace(_state.value.workspaceId)
 
-    fun currentMode(): PermissionMode = workspace()?.mode ?: mgr.demoMode.value
+    /**
+     * This chat's permission mode: its own choice first (the mode chip sets it for this chat only), then its
+     * workspace's mode, then the default. Chats in one workspace no longer share chip changes.
+     */
+    fun currentMode(): PermissionMode = _state.value.permissionMode ?: workspace()?.mode ?: mgr.demoMode.value
 
     /** The model this chat sends to: its own (subagents, or picked in this chat) or the app's selection. */
     fun model(): ModelInfo? = _state.value.modelOverride ?: mgr.settings().selectedModel
+
+    /** This chat's reasoning level: its own chip choice, or the app-wide default until it picks one. */
+    fun reasoning(): ReasoningLevel = _state.value.reasoningOverride ?: mgr.settings().reasoning
+
+    /** What a provider of this chat gets: the app's settings with this chat's reasoning choice applied. */
+    private fun providerSettings() = mgr.settings().let { s ->
+        _state.value.reasoningOverride?.let { s.copy(reasoning = it) } ?: s
+    }
 
     // ---------------------------------------------------------------- messages
 
@@ -295,7 +308,7 @@ class ChatSession internal constructor(
             val text = StringBuilder()
             var usage: com.aurora.agent.model.Usage? = null
             try {
-                val provider = mgr.providerFor?.invoke(m) ?: ProviderFactory.create(mgr.app, m, mgr.settings(), mgr.store)
+                val provider = mgr.providerFor?.invoke(m) ?: ProviderFactory.create(mgr.app, m, providerSettings(), mgr.store)
                 provider.stream(request, prompt, tools.specs, id).collect { ev ->
                     when (ev) {
                         is ModelEvent.Text -> {
@@ -374,6 +387,18 @@ class ChatSession internal constructor(
     }
 
     fun setModelOverride(model: ModelInfo?) = mutate { it.copy(modelOverride = model) }
+
+    /**
+     * Sets this chat's permission mode, and its live subagents' (they act for this chat). The workspace's mode is
+     * left alone, so changing the mode in one chat never re-modes another chat.
+     */
+    fun setMode(mode: PermissionMode) {
+        mutate { it.copy(permissionMode = mode) }
+        mgr.subagentSessions(id).forEach { it.setMode(mode) }
+    }
+
+    /** Sets this chat's reasoning level; it applies from this chat's next request on. */
+    fun setReasoningOverride(level: ReasoningLevel) = mutate { it.copy(reasoningOverride = level) }
 
     fun setWorkspace(id: String?) {
         if (_state.value.running) return
@@ -838,7 +863,7 @@ class ChatSession internal constructor(
                     }
                     try {
                         val m = model ?: throw ApiException(null, "Choose a model first.")
-                        val provider = mgr.providerFor?.invoke(m) ?: ProviderFactory.create(mgr.app, m, mgr.settings(), mgr.store)
+                        val provider = mgr.providerFor?.invoke(m) ?: ProviderFactory.create(mgr.app, m, providerSettings(), mgr.store)
                         val sent = if (compat) withoutReplay(history) else history
                         // Off the main thread: the first fingerprint of a long chat hashes all of it (later ones only what's new).
                         val sentAt = System.currentTimeMillis()
@@ -1520,7 +1545,7 @@ class ChatSession internal constructor(
     private val saveWorker = mgr.scope.launch(Dispatchers.IO) {
         for (s in saves) {
             val prefix = if (s.parentChatId != null) "↳ " else ""
-            runCatching { mgr.chatStore.save(s.chatId, s.workspaceId, s.messages, prefix, s.parentChatId, s.projectId, saveMemo) }
+            runCatching { mgr.chatStore.save(s.chatId, s.workspaceId, s.messages, prefix, s.parentChatId, s.projectId, s.permissionMode, s.reasoningOverride, saveMemo) }
         }
     }
 
