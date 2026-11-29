@@ -36,6 +36,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.aurora.agent.service.LocationAccess
+import com.aurora.agent.service.BridgeStarter
+import com.aurora.agent.service.TermuxRunner
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -58,11 +60,28 @@ fun AuroraApp() {
     val chatVm: ChatViewModel = viewModel()
     val context = LocalContext.current
 
-    // Needed for the progress notification and approval alerts while the app is in the background.
-    val notifPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    // Request the optional Termux permission once, after the notification prompt has finished.
+    // Sending two Android permission requests at the same time can silently dismiss one.
+    var notificationsResolved by rememberSaveable { mutableStateOf(false) }
+    val notifPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        notificationsResolved = true
+    }
+    val termuxPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) BridgeStarter.onTermuxPermissionGranted(context)
+    }
     LaunchedEffect(Unit) {
         val granted = context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
         if (!granted) notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        else notificationsResolved = true
+    }
+    LaunchedEffect(notificationsResolved) {
+        if (!notificationsResolved || !TermuxRunner.isInstalled(context) || TermuxRunner.hasPermission(context)) return@LaunchedEffect
+        val prefs = context.getSharedPreferences("bridge_starter", android.content.Context.MODE_PRIVATE)
+        // Never nag on every reopen. If Android can't show this custom permission, the user can
+        // grant it at Aurora's App info → Permissions → Additional permissions.
+        if (prefs.getBoolean("termuxPermissionAsked", false)) return@LaunchedEffect
+        prefs.edit().putBoolean("termuxPermissionAsked", true).apply()
+        termuxPermission.launch(TermuxRunner.PERMISSION)
     }
 
     // Location tools and the attach menu ask for the permission through LocationAccess; the dialog lives here.

@@ -8,6 +8,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import rikka.shizuku.Shizuku
@@ -45,6 +46,17 @@ object BridgeStarter {
         listen()
         connectShizuku("app opened")
         startTermux(appContext)
+    }
+
+    /** Retry immediately once the user approves Termux's RUN_COMMAND permission.
+     * The first onStart attempt may still be in flight, so wait for it to finish.
+     */
+    fun onTermuxPermissionGranted(context: Context) {
+        scope.launch {
+            while (termuxBusy.get()) delay(200)
+            termuxTriedAt = 0L
+            startTermux(context.applicationContext)
+        }
     }
 
     /** Registered once per process: Shizuku calls these as soon as its Binder arrives or the permission is answered. */
@@ -86,7 +98,13 @@ object BridgeStarter {
                 val ok = runCatching { TermuxBridge.ensureRunning(context) }
                     .onFailure { DebugLog.info("termux", "Termux bridge check failed at start: ${it.message ?: it.javaClass.simpleName}") }
                     .getOrDefault(false)
-                if (ok) termuxOkAt = System.currentTimeMillis()
+                if (ok) {
+                    termuxOkAt = System.currentTimeMillis()
+                    // Also wake the local search service when Aurora opens. The existing SearXNG
+                    // idle watcher still shuts it down after inactivity to conserve RAM.
+                    val searchUrl = com.aurora.agent.data.AppGraph.store(context).state.value.searxngUrl
+                    Searxng.warmUp(context, searchUrl)
+                }
             } finally {
                 termuxBusy.set(false)
             }

@@ -154,9 +154,10 @@ object TermuxRunner {
      * not the command's own clean-up when it takes too long, and not Termux stopping the command. Before 1.19.2 the bridge was
      * started with `(nohup … &)`, which leaves it in the command's process group, so that clean-up killed it right away.
      */
-    internal const val START_BRIDGE = "[ -f ~/.aurora/bridge.py ] && python -c 'import os,subprocess,sys; " +
+    internal const val START_BRIDGE = "[ -f ~/.aurora/bridge.py ] || { echo AURORA_BRIDGE_NOT_INSTALLED; exit 2; }; " +
+        "python -c 'import os,subprocess,sys; " +
         "subprocess.Popen([sys.executable, os.path.expanduser(\"~/.aurora/bridge.py\")], stdin=subprocess.DEVNULL, " +
-        "stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)'; sleep 1; true"
+        "stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)' && sleep 1"
 
     private suspend fun runViaIntent(context: Context, command: String, workdir: String?, timeoutSec: Int): TermuxResult {
         val id = newId()
@@ -497,9 +498,19 @@ object TermuxBridge {
      */
     suspend fun ensureRunning(context: Context): Boolean {
         if (health(context) != null) return true
-        if (!everSeen(context)) return false // never set up: there is nothing to start
+        // Do not require a previous successful health check. A completed setup may never have
+        // connected if Android held back permission or killed Termux before the first check.
         TermuxRunner.problem(context)?.let { DebugLog.info("termux", "Bridge not started automatically: $it"); return false }
-        runCatching { kotlinx.coroutines.withTimeoutOrNull(25_000) { TermuxRunner.startBridge(context) } }
+        val attempt = runCatching { kotlinx.coroutines.withTimeoutOrNull(25_000) { TermuxRunner.startBridge(context) } }
+            .onFailure { DebugLog.warn("termux", "Bridge start command failed", listOf("error" to (it.message ?: it.javaClass.simpleName))) }
+            .getOrNull()
+        if (attempt == null || attempt.error != null || attempt.exitCode != 0) {
+            DebugLog.info("termux", "Bridge could not be launched", listOf(
+                "exit" to (attempt?.exitCode?.toString() ?: "timeout"),
+                "details" to (attempt?.error ?: attempt?.stderr ?: attempt?.stdout ?: "No result").take(300),
+            ))
+            return false
+        }
         repeat(12) {
             delay(1000)
             if (health(context) != null) { DebugLog.info("termux", "Bridge started when Aurora opened"); return true }

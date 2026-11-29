@@ -274,8 +274,9 @@ fun ToolsCard(settings: Settings, onTimeouts: (Int, Int, Int) -> Unit) {
             }
             if (!permitted) {
                 Text(
-                    "Optional alternative: Termux's \"Run commands\" permission. Not needed with the bridge; Android often hides it " +
-                        "when Termux was installed after Aurora.",
+                    "Grant Termux's \"Run commands\" permission to restart the bridge automatically when Aurora opens. " +
+                        "Android sometimes hides its prompt, especially when Termux was installed after Aurora. " +
+                        "If so, open App settings → Permissions → Additional permissions.",
                     style = MaterialTheme.typography.bodySmall,
                     color = Aurora.InkFaint,
                 )
