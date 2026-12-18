@@ -22,11 +22,14 @@ internal class MemPrefs : SharedPreferences {
 internal class TestContext(val pm: PackageManager, var permission: Boolean) : Context() {
     val prefs = MemPrefs()
     val started = ArrayList<Intent>()
+    val launched = ArrayList<Intent>()
     var onStart: (Intent) -> Unit = {}
+    var onLaunch: (Intent) -> Unit = {}
     override val packageManager get() = pm
     override fun checkSelfPermission(p: String) = if (permission) PackageManager.PERMISSION_GRANTED else PackageManager.PERMISSION_DENIED
     override fun getSharedPreferences(name: String, mode: Int): SharedPreferences = prefs
     override fun startService(i: Intent): android.content.ComponentName? { started.add(i); onStart(i); return null }
+    override fun startActivity(i: Intent) { launched.add(i); onLaunch(i) }
 }
 
 internal class FakeBridge {

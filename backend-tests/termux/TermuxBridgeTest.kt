@@ -85,6 +85,18 @@ fun main() {
     val none = run(ctx)
     ok("Termux missing gives its message", none.error?.contains("isn't installed") == true, none.error.toString())
 
+    // Without the RUN_COMMAND route (Play Store Termux has no such service) the bridge is brought back by opening
+    // Termux: its shell sources ~/.bashrc, which starts ~/.aurora/bridge.py again.
+    bridge.stop()
+    pm.installed = true
+    ctx.permission = false
+    ctx.prefs.m["seen"] = true
+    ctx.launched.clear()
+    ctx.onLaunch = { bridge.start() }
+    val reopened = runBlocking { TermuxBridge.ensureRunning(ctx) }
+    ok("no RUN_COMMAND route: Termux is opened instead", ctx.launched.isNotEmpty())
+    ok("the bridge answers again after Termux starts it", reopened)
+
     println(if (failures == 0) "\nALL PASSED" else "\n$failures FAILED")
     kotlin.system.exitProcess(if (failures == 0) 0 else 1)
 }

@@ -123,7 +123,10 @@ object BridgeStarter {
         val prefs = context.getSharedPreferences("bridge_starter", Context.MODE_PRIVATE)
         if (prefs.getBoolean("phantomOff", false)) return
         val cmd = if (Build.VERSION.SDK_INT >= 32) {
-            "settings put global settings_enable_monitor_phantom_procs false"
+            // Android reads this as an integer; the string "false" makes getInt fall back to the default (on),
+            // so the phantom-process killer stayed active and SIGTERM'd the Termux bridge. 0 really turns it off.
+            // The Doze whitelist keeps Termux (and so the bridge) from being frozen in the background.
+            "settings put global settings_enable_monitor_phantom_procs 0; cmd deviceidle whitelist +com.termux"
         } else {
             "device_config set_sync_disabled_for_tests persistent; device_config put activity_manager max_phantom_processes 2147483647"
         }

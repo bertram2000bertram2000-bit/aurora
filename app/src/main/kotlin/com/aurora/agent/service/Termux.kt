@@ -492,15 +492,36 @@ object TermuxBridge {
         return "ok"
     }
 
+    /** Opens Termux so its shell starts and ~/.bashrc's aurora_bridge_start hook relaunches the bridge. */
+    internal fun openTermux(context: Context): Boolean {
+        val intent = context.packageManager.getLaunchIntentForPackage(TermuxRunner.PACKAGE) ?: return false
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return runCatching { context.startActivity(intent); true }
+            .onFailure { DebugLog.info("termux", "Couldn't open Termux: ${it.message ?: it.javaClass.simpleName}") }
+            .getOrDefault(false)
+    }
+
     /**
      * Makes sure the bridge is running: a no-op when it answers, otherwise starts it through Termux's RUN_COMMAND permission (only
      * if Termux was set up before and the permission is granted) and waits a few seconds for it to answer.
+     *
+     * When that route isn't available (the Play Store build of Termux has no RUN_COMMAND service, or the permission was never
+     * granted) and the bridge has answered before, Termux itself is opened: its shell sources ~/.bashrc, whose
+     * aurora_bridge_start hook starts the bridge again.
      */
     suspend fun ensureRunning(context: Context): Boolean {
         if (health(context) != null) return true
         // Do not require a previous successful health check. A completed setup may never have
         // connected if Android held back permission or killed Termux before the first check.
-        TermuxRunner.problem(context)?.let { DebugLog.info("termux", "Bridge not started automatically: $it"); return false }
+        TermuxRunner.problem(context)?.let { why ->
+            DebugLog.info("termux", "Bridge not started automatically: $why")
+            if (!TermuxBridge.everSeen(context) || !openTermux(context)) return false
+            repeat(10) {
+                delay(1000)
+                if (health(context) != null) { DebugLog.info("termux", "Bridge started after opening Termux"); return true }
+            }
+            return false
+        }
         val attempt = runCatching { kotlinx.coroutines.withTimeoutOrNull(25_000) { TermuxRunner.startBridge(context) } }
             .onFailure { DebugLog.warn("termux", "Bridge start command failed", listOf("error" to (it.message ?: it.javaClass.simpleName))) }
             .getOrNull()
