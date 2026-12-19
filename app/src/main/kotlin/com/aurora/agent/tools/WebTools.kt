@@ -21,7 +21,7 @@ import java.net.URLDecoder
 /**
  * web_search for models without a search of their own, and web_fetch for chats without a
  * workspace (workspace chats have their own). Search asks SearXNG on the phone first and falls
- * back to DuckDuckGo, Bing and Mojeek; none of them needs a key or costs anything.
+ * back to Startpage, DuckDuckGo, Bing and Mojeek; none of them needs a key or costs anything.
  */
 class WebTools(
     private val hub: ConnectorHub,
@@ -108,8 +108,8 @@ class WebTools(
     private class Hit(val title: String, val url: String, val snippet: String)
 
     /**
-     * SearXNG on the phone first (many engines at once, no quota), then the free engines: DuckDuckGo,
-     * DuckDuckGo Lite, Bing (RSS) and Mojeek. They are tried in that order, but an engine that hasn't
+     * SearXNG on the phone first (many engines at once, no quota), then the free engines: Startpage,
+     * DuckDuckGo, DuckDuckGo Lite, Bing (RSS) and Mojeek. They are tried in that order, but an engine that hasn't
      * answered after [HEDGE_MS] no longer holds the rest up: the next one starts alongside it and the first
      * real answer wins (see [Hedge]). A SearXNG that is asleep is started in the background for the next
      * search and never waited for. What each engine answered is kept, so an empty result says why instead of
@@ -127,6 +127,7 @@ class WebTools(
 
         val attempts = ArrayList<Attempt<Hit>>()
         if (sx.ok) attempts += Attempt("SearXNG") { searxng(base, query, n, freshness) } else tried += "SearXNG: " + sx.message
+        attempts += Attempt("Startpage") { startpage(query, n) }
         attempts += Attempt("DuckDuckGo") { duckDuckGo(query, freshness) }
         attempts += Attempt("DuckDuckGo Lite") { duckDuckGoLite(query, freshness) }
         attempts += Attempt("Bing") { bing(query, n, freshness) }
@@ -224,6 +225,31 @@ class WebTools(
         val html = r.text()
         ddgProblem(r, html)?.let { throw ToolError(it) }
         return parseResults(html, "result-link", "result-snippet")
+    }
+
+    /**
+     * Startpage over plain HTTPS GET. It answers phone connections where Google, DuckDuckGo and
+     * Brave refuse (access denied, CAPTCHA, 429), adult queries included, and needs no account or
+     * cookie. Every result block carries its real link in a "display-url" anchor, an <h2> title
+     * and a <p> snippet.
+     */
+    private suspend fun startpage(q: String, n: Int): List<Hit> {
+        val r = page("GET", "https://www.startpage.com/sp/search?query=" + Net.enc(q), browserHeaders("https://www.startpage.com/"))
+        if (r.code == 403 || r.code == 429) throw ToolError("refused the request (HTTP ${r.code})")
+        if (r.code >= 400) throw ToolError("HTTP ${r.code}")
+        val out = ArrayList<Hit>()
+        for (block in r.text().split("<div class=\"result ", "<div class=\"result\">").drop(1)) {
+            val href = Regex("class=\"display-url[^\"]*\"\\s+href=\"(https?://[^\"]+)\"").find(block)?.groupValues?.get(1)
+                ?: Regex("class=\"[^\"]*result-title[^\"]*result-link[^\"]*\"[^>]*href=\"(https?://[^\"]+)\"").find(block)?.groupValues?.get(1)
+                ?: continue
+            val link = href.replace("&amp;", "&")
+            if (out.any { it.url == link }) continue
+            val title = Regex("(?s)<h2[^>]*>(.*?)</h2>").find(block)?.groupValues?.get(1)?.let { clean(it) }.orEmpty().ifBlank { link }
+            val snippet = Regex("(?s)<p[^>]*>(.*?)</p>").find(block)?.groupValues?.get(1)?.let { clean(it) }.orEmpty()
+            out += Hit(title, link, snippet)
+            if (out.size >= n) break
+        }
+        return out
     }
 
     /** Bing's RSS output: plain XML items, no scraping of the result page. */

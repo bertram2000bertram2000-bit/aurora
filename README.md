@@ -108,7 +108,7 @@ An Android AI agent: chat with any model through your own API keys, and let it w
 - Results from connectors are treated as data, never as instructions; binary downloads are saved to a file the agent can read
 
 **Web**
-- The model's own web search when its maker runs one (GPT-4.1/5, o3, Claude, Gemini 3, Grok 4, Perplexity; through OpenRouter with the native engine pinned, or Claude on the Anthropic API). Every other model gets Aurora's free web_search, never OpenRouter's paid fallback. Aurora's search asks SearXNG running in Termux on the phone first (many engines at once, no key or quota; one setup command in Settings, started automatically) and falls back to DuckDuckGo, DuckDuckGo Lite, Bing (RSS) and Mojeek in turn; an empty result lists what each engine answered. Settings → Web search shows why SearXNG isn't running, with its log; web_fetch works in every chat
+- The model's own web search when its maker runs one (GPT-4.1/5, o3, Claude, Gemini 3, Grok 4, Perplexity; through OpenRouter with the native engine pinned, or Claude on the Anthropic API). Every other model gets Aurora's free web_search, never OpenRouter's paid fallback. Aurora's search asks SearXNG running in Termux on the phone first (many engines at once, no key or quota; one setup command in Settings, started automatically) and falls back to Startpage, DuckDuckGo, DuckDuckGo Lite, Bing (RSS) and Mojeek in turn; an empty result lists what each engine answered. Settings → Web search shows why SearXNG isn't running, with its log; web_fetch works in every chat
 - The current date and time ride along with every message, so the model always knows when "now" is
 - The Termux terminal (run_command) in every chat, also without a folder (it starts in the Termux home folder)
 

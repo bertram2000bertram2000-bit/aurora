@@ -41,7 +41,7 @@ data class Settings(
     val maxParallelSubagents: Int,
     /** Use the model's own web search when its provider has one (OpenRouter, Claude) instead of Aurora's. */
     val nativeWebSearch: Boolean = true,
-    /** Aurora's search asks this SearXNG first, then DuckDuckGo, Bing and Mojeek. */
+    /** Aurora's search asks this SearXNG first, then Startpage, DuckDuckGo, Bing and Mojeek. */
     val searxngUrl: String = com.aurora.agent.service.Searxng.DEFAULT_URL,
     /** Settings → Performance: AUTO (decided from the phone's state), MAX or GENTLE. See [com.aurora.agent.service.PerfMode]. */
     val perfMode: String = "AUTO",

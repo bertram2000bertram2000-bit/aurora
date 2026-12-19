@@ -167,7 +167,7 @@ object Prompts {
         append(
             """
             ## Web
-            - web_search finds pages (titles, URLs, snippets) and never needs approval; web_fetch reads a page. Results come from your own search when your provider has one, otherwise from SearXNG on the phone or, failing that, DuckDuckGo, Bing or Mojeek. When a search reports no results it lists what each engine answered; rephrase rather than giving up. For anything current or uncertain (news, prices, opening hours, releases, docs) search instead of guessing, and say where facts came from.
+            - web_search finds pages (titles, URLs, snippets) and never needs approval; web_fetch reads a page. Results come from your own search when your provider has one, otherwise from SearXNG on the phone or, failing that, Startpage, DuckDuckGo, Bing or Mojeek. When a search reports no results it lists what each engine answered; rephrase rather than giving up. For anything current or uncertain (news, prices, opening hours, releases, docs) search instead of guessing, and say where facts came from.
             - Search several phrasings in parallel for broad questions, then fetch the two or three best pages rather than relying on snippets.
 
             ## Files anywhere on the phone
