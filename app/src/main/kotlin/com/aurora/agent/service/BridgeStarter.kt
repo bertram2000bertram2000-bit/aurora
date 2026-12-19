@@ -104,6 +104,8 @@ object BridgeStarter {
                     // idle watcher still shuts it down after inactivity to conserve RAM.
                     val searchUrl = com.aurora.agent.data.AppGraph.store(context).state.value.searxngUrl
                     Searxng.warmUp(context, searchUrl)
+                    // Also bring Tor up (detached, through Termux) so web_search goes through it when it's there.
+                    Tor.warmUp(context)
                 }
             } finally {
                 termuxBusy.set(false)

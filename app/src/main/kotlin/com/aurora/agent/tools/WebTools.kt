@@ -11,6 +11,7 @@ import com.aurora.agent.model.ToolResult
 import com.aurora.agent.model.formatBytes
 import com.aurora.agent.provider.DebugLog
 import com.aurora.agent.service.Searxng
+import com.aurora.agent.service.Tor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -124,6 +125,8 @@ class WebTools(
         val tried = ArrayList<String>()
         val base = settings().searxngUrl
         val tor = Net.torAvailable()
+        // No Tor on 9050? Ask Termux to start it (detached) so a later search goes through Tor.
+        if (!tor) Tor.warmUp(appContext)
         // With Tor on, SearXNG isn't woken: it would query the internet directly with the phone's IP.
         val sx = if (tor) Searxng.Status(false, "skipped: Tor is on") else Searxng.available(appContext, base)
 
