@@ -123,15 +123,26 @@ class WebTools(
 
         val tried = ArrayList<String>()
         val base = settings().searxngUrl
-        val sx = Searxng.available(appContext, base)
+        val tor = Net.torAvailable()
+        // With Tor on, SearXNG isn't woken: it would query the internet directly with the phone's IP.
+        val sx = if (tor) Searxng.Status(false, "skipped: Tor is on") else Searxng.available(appContext, base)
 
         val attempts = ArrayList<Attempt<Hit>>()
-        if (sx.ok) attempts += Attempt("SearXNG") { searxng(base, query, n, freshness) } else tried += "SearXNG: " + sx.message
-        attempts += Attempt("Startpage") { startpage(query, n) }
-        attempts += Attempt("DuckDuckGo") { duckDuckGo(query, freshness) }
-        attempts += Attempt("DuckDuckGo Lite") { duckDuckGoLite(query, freshness) }
-        attempts += Attempt("Bing") { bing(query, n, freshness) }
-        attempts += Attempt("Mojeek") { mojeek(query) }
+        if (tor) {
+            // Tor is up on the phone: Startpage CAPTCHA-blocks Tor exits, so the engines that already
+            // answer through Tor go first.
+            tried += "SearXNG: skipped because Tor is on"
+            attempts += Attempt("DuckDuckGo (Tor)") { duckDuckGo(query, freshness, viaTor = true) }
+            attempts += Attempt("Bing (Tor)") { bing(query, n, freshness, viaTor = true) }
+            attempts += Attempt("DuckDuckGo Lite (Tor)") { duckDuckGoLite(query, freshness, viaTor = true) }
+        } else {
+            if (sx.ok) attempts += Attempt("SearXNG") { searxng(base, query, n, freshness) } else tried += "SearXNG: " + sx.message
+            attempts += Attempt("Startpage") { startpage(query, n) }
+            attempts += Attempt("DuckDuckGo") { duckDuckGo(query, freshness) }
+            attempts += Attempt("DuckDuckGo Lite") { duckDuckGoLite(query, freshness) }
+            attempts += Attempt("Bing") { bing(query, n, freshness) }
+            attempts += Attempt("Mojeek") { mojeek(query) }
+        }
 
         val found = Hedge.firstNonEmpty(attempts, HEDGE_MS)
         tried += found.notes
@@ -182,13 +193,13 @@ class WebTools(
     }
 
     /** One page, following redirects (a POST answered with 301/302/303 continues as GET, like browsers do). */
-    private suspend fun page(method: String, url: String, headers: Map<String, String>, form: List<Pair<String, String>>? = null): NetResponse {
+    private suspend fun page(method: String, url: String, headers: Map<String, String>, form: List<Pair<String, String>>? = null, viaTor: Boolean = false): NetResponse {
         var u = url
         var m = method
         var body: ByteArray? = form?.let { Net.form(it).toByteArray() }
         var h = if (body != null) headers + ("Content-Type" to "application/x-www-form-urlencoded") else headers
         for (hop in 0..5) {
-            val r = Net.request(m, u, h, body, timeoutMs = 15_000, maxBytes = 3_000_000)
+            val r = Net.request(m, u, h, body, timeoutMs = 15_000, maxBytes = 3_000_000, viaTor = viaTor)
             if (!Net.isRedirect(r.code)) return r
             val loc = r.header("location") ?: return r
             u = java.net.URI(u).resolve(loc).toString()
@@ -209,19 +220,19 @@ class WebTools(
         else -> null
     }
 
-    private suspend fun duckDuckGo(q: String, fresh: String?): List<Hit> {
+    private suspend fun duckDuckGo(q: String, fresh: String?, viaTor: Boolean = false): List<Hit> {
         val params = mutableListOf("q" to q, "b" to "")
         fresh?.let { params += "df" to it.first().toString() }
-        val r = page("POST", "https://html.duckduckgo.com/html/", browserHeaders("https://html.duckduckgo.com/"), params)
+        val r = page("POST", "https://html.duckduckgo.com/html/", browserHeaders("https://html.duckduckgo.com/"), params, viaTor)
         val html = r.text()
         ddgProblem(r, html)?.let { throw ToolError(it) }
         return parseResults(html, "result__a", "result__snippet")
     }
 
-    private suspend fun duckDuckGoLite(q: String, fresh: String?): List<Hit> {
+    private suspend fun duckDuckGoLite(q: String, fresh: String?, viaTor: Boolean = false): List<Hit> {
         val params = mutableListOf("q" to q)
         fresh?.let { params += "df" to it.first().toString() }
-        val r = page("POST", "https://lite.duckduckgo.com/lite/", browserHeaders("https://lite.duckduckgo.com/"), params)
+        val r = page("POST", "https://lite.duckduckgo.com/lite/", browserHeaders("https://lite.duckduckgo.com/"), params, viaTor)
         val html = r.text()
         ddgProblem(r, html)?.let { throw ToolError(it) }
         return parseResults(html, "result-link", "result-snippet")
@@ -253,7 +264,7 @@ class WebTools(
     }
 
     /** Bing's RSS output: plain XML items, no scraping of the result page. */
-    private suspend fun bing(q: String, n: Int, fresh: String?): List<Hit> {
+    private suspend fun bing(q: String, n: Int, fresh: String?, viaTor: Boolean = false): List<Hit> {
         val filter = when (fresh) {
             "day" -> "&filters=" + Net.enc("ex1:\"ez1\"")
             "week" -> "&filters=" + Net.enc("ex1:\"ez2\"")
@@ -261,7 +272,7 @@ class WebTools(
             else -> ""
         }
         val url = "https://www.bing.com/search?format=rss&count=${n.coerceAtLeast(10)}&q=" + Net.enc(q) + filter
-        val r = page("GET", url, browserHeaders(null) + ("Accept" to "application/rss+xml,application/xml;q=0.9,*/*;q=0.5"))
+        val r = page("GET", url, browserHeaders(null) + ("Accept" to "application/rss+xml,application/xml;q=0.9,*/*;q=0.5"), viaTor = viaTor)
         if (r.code >= 400) throw ToolError("HTTP ${r.code}")
         val xml = r.text()
         val out = ArrayList<Hit>()

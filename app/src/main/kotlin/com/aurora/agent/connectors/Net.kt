@@ -9,7 +9,9 @@ import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.net.HttpURLConnection
+import java.net.InetSocketAddress
 import java.net.ProtocolException
+import java.net.Proxy
 import java.net.URI
 import java.net.URL
 import java.net.URLEncoder
@@ -37,8 +39,19 @@ class NetException(message: String) : Exception(message)
 internal object Net {
     const val MAX_BODY = 25 * 1024 * 1024
 
-    fun open(url: String, method: String, headers: Map<String, String>, timeoutMs: Int = 60_000): HttpURLConnection {
-        val conn = URL(url).openConnection() as HttpURLConnection
+    /** Tor's SOCKS proxy when tor runs on the phone (Termux tor: 127.0.0.1:9050). */
+    private val torProxy = Proxy(Proxy.Type.SOCKS, InetSocketAddress.createUnresolved("127.0.0.1", 9050))
+
+    /** True when something answers on 127.0.0.1:9050, i.e. a Tor SOCKS proxy is up. */
+    fun torAvailable(): Boolean = runCatching {
+        java.net.Socket().use { s ->
+            s.connect(InetSocketAddress("127.0.0.1", 9050), 400)
+            true
+        }
+    }.getOrDefault(false)
+
+    fun open(url: String, method: String, headers: Map<String, String>, timeoutMs: Int = 60_000, proxy: Proxy? = null): HttpURLConnection {
+        val conn = (if (proxy != null) URL(url).openConnection(proxy) else URL(url).openConnection()) as HttpURLConnection
         conn.connectTimeout = minOf(20_000, timeoutMs)
         conn.readTimeout = timeoutMs
         conn.instanceFollowRedirects = false
@@ -85,8 +98,9 @@ internal object Net {
         body: ByteArray? = null,
         timeoutMs: Int = 60_000,
         maxBytes: Int = MAX_BODY,
+        viaTor: Boolean = false,
     ): NetResponse {
-        val conn = open(url, method, headers, timeoutMs)
+        val conn = open(url, method, headers, timeoutMs, if (viaTor) torProxy else null)
         return cancellable(conn) {
             if (body != null) {
                 conn.doOutput = true
